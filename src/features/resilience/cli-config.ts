@@ -29,7 +29,7 @@ export type CliOptions = {
 export const HELP_TEXT = [
 	"shigma code — TUI поверх omp",
 	"",
-	"Usage: shigma-code [options] [prompt]",
+	"Usage: shigma [options] [prompt]   (alias: shigma-code)",
 	"",
 	"  -c, --continue            продолжить последнюю сессию текущей директории",
 	"  -r, --resume <id>         открыть сессию по id или пути",

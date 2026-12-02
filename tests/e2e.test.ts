@@ -117,6 +117,20 @@ test("tools: Ctrl+O раскрывает существующий !ls и нов�
 	}
 });
 
+test("logs: /logs закрывается по Esc", { timeout: 60_000 }, async () => {
+	const app = await boot();
+	try {
+		await app.type("/logs");
+		await app.key("enter");
+		await app.waitForText("RPC logs");
+		await app.key("escape");
+		const screen = await app.waitFor((lines) => !lines.some((line) => line.includes("RPC logs")));
+		assert.ok(screen.some((line) => line.includes("MCP:")), screen.join("\n"));
+	} finally {
+		await app.close();
+	}
+});
+
 test("generation: живая строка со спиннером, таймером, токенами и esc to cancel", { timeout: 60_000 }, async () => {
 	const app = await boot(100, 34, 1);
 	try {

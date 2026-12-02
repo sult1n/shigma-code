@@ -4,6 +4,7 @@
 	"private": true,
 	"type": "module",
 	"bin": {
+		"shigma": "./src/main.ts",
 		"shigma-code": "./src/main.ts"
 	},
 	"scripts": {

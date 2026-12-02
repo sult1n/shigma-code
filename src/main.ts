@@ -242,6 +242,7 @@ async function main(): Promise<void> {
 		onEditorText: (text) => app.setInput(text),
 	});
 	let modelPicker: ModelPickerModal | undefined;
+	let logs: LogsModal | undefined;
 	const openModelPicker = (): void => {
 		modelPicker?.close();
 		modelPicker = new ModelPickerModal(renderer, theme.colors, {
@@ -586,6 +587,11 @@ async function main(): Promise<void> {
 			themePicker.handleKey(key as never);
 			return;
 		}
+		if (logs) {
+			key.preventDefault();
+			logs.handleKey(key as never);
+			return;
+		}
 		if (app.autocompleteOpen) {
 			if (pressed === "up" || pressed === "down") {
 				key.preventDefault();
@@ -775,7 +781,6 @@ async function main(): Promise<void> {
 
 	// ── watchdog: кольцевой лог, рестарт на той же сессии ──────────────────
 	const watchdogLog = new RingLog(200);
-	let logs: LogsModal | undefined;
 	const openLogs = (): void => {
 		logs?.close();
 		logs = new LogsModal(renderer, themeColorsProxy(), {
