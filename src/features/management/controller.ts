@@ -248,6 +248,7 @@ export class ManagementController {
 		const modal = new ModelPickerModal(this.options.renderer, this.themeValue, {
 			actions: this.actions,
 			initialQuery,
+			keepOpen: this.options.settings?.current.keepMenusOpen ?? true,
 			onChanged: (row, thinking) => this.notice(`Model: ${row.provider}/${row.id}${thinking ? ` · ${thinking}` : ""}`),
 			onClose: () => this.clearModal("model"),
 			onError: (message) => this.notice(`Model: ${message}`),
@@ -262,6 +263,7 @@ export class ManagementController {
 			actions: this.actions,
 			cwd: this.options.cwd,
 			sessionsRoot: this.options.sessionsRoot,
+			keepOpen: this.options.settings?.current.keepMenusOpen ?? true,
 			onSessionChanged: (session) => this.options.onSessionChanged?.(session),
 			onNotice: (message) => this.notice(message),
 			onClose: () => this.clearModal("sessions"),

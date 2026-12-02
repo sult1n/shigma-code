@@ -17,6 +17,8 @@ export type ManagementSettings = {
 	showHeader: boolean;
 	/** Показывать однострочные tool-строки. */
 	showTools: boolean;
+	/** Не закрывать меню выбора после применения модели/сессии. */
+	keepMenusOpen: boolean;
 };
 
 export const DEFAULT_SETTINGS: ManagementSettings = {
@@ -27,6 +29,7 @@ export const DEFAULT_SETTINGS: ManagementSettings = {
 	collapseThinking: true,
 	showHeader: true,
 	showTools: true,
+	keepMenusOpen: true,
 };
 
 export type SettingsStorage = {
@@ -102,6 +105,7 @@ export const SETTING_ROWS: ReadonlyArray<{
 	{ key: "collapseThinking", label: "Collapse thinking", hint: "one line in the feed", kind: "boolean" },
 	{ key: "showHeader", label: "Show header", hint: "mascot, model, cwd", kind: "boolean" },
 	{ key: "showTools", label: "Show tools", hint: "one-line tool rows", kind: "boolean" },
+	{ key: "keepMenusOpen", label: "Keep menus open", hint: "stay open after choosing", kind: "boolean" },
 ];
 
 /** Строки для SettingsModal. */

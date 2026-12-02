@@ -10,7 +10,7 @@
 	"scripts": {
 		"start": "node --experimental-ffi --experimental-strip-types src/main.ts",
 		"mock": "node --experimental-ffi --experimental-strip-types src/main.ts --mock",
-		"test": "node --test tests/**/*.test.ts src/features/**/__tests__/*.test.ts",
+		"test": "node --test \"tests/**/*.test.ts\" \"src/**/__tests__/*.test.ts\"",
 		"test:live": "SHIGMA_LIVE=1 node --test tests/live.test.ts",
 		"typecheck": "tsc --noEmit"
 	},

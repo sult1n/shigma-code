@@ -211,17 +211,13 @@ export function toggleThinkingVisibility(state: UiState): UiState {
 	};
 }
 
-/** Ctrl+O: раскрыть/свернуть все тулзы и блоки ризонинга разом. */
+/** Ctrl+O: только тулзы. Ризонингом управляет Ctrl+T. */
 export function toggleAll(state: UiState): UiState {
 	const expand = !state.defaultToolsExpanded;
 	return {
 		...state,
 		defaultToolsExpanded: expand,
-		blocks: state.blocks.map((block) => {
-			if (block.kind === "tool") return { ...block, expanded: expand };
-			if (block.kind === "thinking") return { ...block, expanded: expand };
-			return block;
-		}),
+		blocks: state.blocks.map((block) => (block.kind === "tool" ? { ...block, expanded: expand } : block)),
 	};
 }
 

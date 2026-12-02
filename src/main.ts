@@ -18,6 +18,7 @@ import { parseInput } from "./format/dock.ts";
 import { COMMAND_HELP, builtinCatalog } from "./format/commands.ts";
 import { RpcActions } from "./features/management/services/rpc-actions.ts";
 import { ManagementController } from "./features/management/controller.ts";
+import { SettingsStore } from "./features/management/services/settings-store.ts";
 import { blocksFromHistory, sessionStateFromSnapshot } from "./features/management/services/session-history.ts";
 import type { SessionSummary } from "./features/management/services/session-store.ts";
 import type { ConfiguredThinkingLevel } from "./features/management/types.ts";
@@ -223,12 +224,23 @@ async function main(): Promise<void> {
 		onNotice: (notice) => app.setNotice(notice.message),
 	});
 
+	const settings = new SettingsStore(
+		{ keepMenusOpen: configStore.config.keepMenusOpen },
+		{
+			load: () => ({ keepMenusOpen: configStore.config.keepMenusOpen }),
+			save: (value) => {
+				configStore.set({ keepMenusOpen: value.keepMenusOpen });
+			},
+		},
+	);
+
 	// Модуль управления: модалки сессий/дерева/MCP/настроек и «тяжёлые» команды.
 	// Свой автокомплит он не использует — список `/` рисует App.
 	const management = new ManagementController({
 		renderer,
 		theme: theme.colors,
 		actions,
+		settings,
 		cwd: args.cwd,
 		themes: registry.names,
 		onTheme: (name) => {
@@ -250,6 +262,7 @@ async function main(): Promise<void> {
 		modelPicker?.close();
 		modelPicker = new ModelPickerModal(renderer, theme.colors, {
 			actions,
+			keepOpen: settings.current.keepMenusOpen,
 			onClose: () => {
 				modelPicker = undefined;
 				app.requestRender();

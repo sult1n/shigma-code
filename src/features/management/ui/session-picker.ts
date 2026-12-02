@@ -30,6 +30,8 @@ export type SessionPickerModalOptions = {
 	onSessionChanged?: (session: SessionSummary | undefined) => void;
 	onNotice?: (message: string) => void;
 	onClose?: () => void;
+	/** Не закрывать список после переключения сессии. */
+	keepOpen?: boolean;
 };
 
 function previewSession(item: PickerItem): PreviewData | undefined {
@@ -270,6 +272,10 @@ export class SessionPickerModal extends ModalPicker {
 			case "opened":
 				this.sessionOptions.onSessionChanged?.(summary);
 				this.sessionOptions.onNotice?.(`Session: ${summary.title || summary.preview || summary.id.slice(0, 8)}`);
+				if (this.sessionOptions.keepOpen) {
+					this.setFooter(`Opened: ${summary.title || summary.preview || summary.id.slice(0, 8)}`);
+					return;
+				}
 				this.dismiss();
 				this.sessionOptions.onClose?.();
 				return;

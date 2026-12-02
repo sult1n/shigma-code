@@ -139,6 +139,7 @@ export type ShigmaConfig = {
 	autoCollapseThinking: boolean;
 	copyOnSelect: boolean;
 	dockExpanded: boolean;
+	keepMenusOpen: boolean;
 };
 
 export const DEFAULT_CONFIG: ShigmaConfig = {
@@ -146,6 +147,7 @@ export const DEFAULT_CONFIG: ShigmaConfig = {
 	autoCollapseThinking: true,
 	copyOnSelect: false,
 	dockExpanded: false,
+	keepMenusOpen: true,
 };
 
 export type ConfigIO = {
@@ -183,7 +185,7 @@ function sanitize(raw: unknown): Partial<ShigmaConfig> {
 	if (typeof record.permissionMode === "string" && PERMISSION_MODES.has(record.permissionMode)) {
 		out.permissionMode = record.permissionMode as PermissionMode;
 	}
-	for (const key of ["hideThinking", "autoCollapseThinking", "copyOnSelect", "dockExpanded"] as const) {
+	for (const key of ["hideThinking", "autoCollapseThinking", "copyOnSelect", "dockExpanded", "keepMenusOpen"] as const) {
 		if (typeof record[key] === "boolean") out[key] = record[key] as boolean;
 	}
 	return out;

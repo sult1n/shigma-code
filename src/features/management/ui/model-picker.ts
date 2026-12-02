@@ -30,6 +30,8 @@ export type ModelPickerModalOptions = {
 	onClose?: () => void;
 	onError?: (message: string) => void;
 	initialQuery?: string;
+	/** Не закрывать пикер после применения модели. */
+	keepOpen?: boolean;
 };
 
 export class ModelPickerModal extends ModalPicker {
@@ -311,6 +313,11 @@ export class ModelPickerModal extends ModalPicker {
 			const thinking = this.pendingThinking.get(modelKey(row)) ?? item.thinkingLevel ?? row.thinkingLevel;
 			await this.actions.setModel(row.provider, row.id, thinking, row.role);
 			this.modalOptions.onChanged?.(row, thinking);
+			if (this.modalOptions.keepOpen) {
+				this.busy = false;
+				this.setFooter(`Applied ${row.provider}/${row.id}`);
+				return;
+			}
 			this.dismiss();
 			this.modalOptions.onClose?.();
 		} catch (error) {
