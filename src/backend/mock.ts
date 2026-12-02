@@ -217,6 +217,7 @@ export class MockBackend implements Backend {
 	/** Транспорт для RpcActions в mock-режиме: отвечает на команды модалок. */
 	readonly transport = (() => {
 		const listeners = new Set<(frame: Record<string, unknown>) => void>();
+		let fresh = false;
 		const emit = (frame: Record<string, unknown>) => {
 			for (const listener of listeners) listener(frame);
 		};
@@ -258,19 +259,28 @@ export class MockBackend implements Backend {
 						thinkingLevel: "high",
 						thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"],
 						autoCompactionEnabled: true,
+						sessionId: fresh ? "mock-new-session" : "mock-demo-session",
+						sessionFile: fresh
+							? "/tmp/mock-new-session.jsonl"
+							: (process.env.SHIGMA_MOCK_SESSION_FILE ?? "/tmp/mock-demo-session.jsonl"),
 					});
 					return;
 				case "get_messages":
 					reply({
-						messages: [
-							{ role: "user", timestamp: "2026-12-02T10:00:00.000Z", content: [{ type: "text", text: "Loaded session history" }] },
-							{ role: "assistant", timestamp: "2026-12-02T10:00:01.000Z", model: "demo/demo-model", content: [{ type: "text", text: "History reply" }] },
-						],
+						messages: fresh
+							? []
+							: [
+									{ role: "user", timestamp: "2026-12-02T10:00:00.000Z", content: [{ type: "text", text: "Loaded session history" }] },
+									{ role: "assistant", timestamp: "2026-12-02T10:00:01.000Z", model: "demo/demo-model", content: [{ type: "text", text: "History reply" }] },
+								],
 					});
 					return;
 				case "get_available_commands":
 					reply({
 						commands: [
+							{ name: "changelog", source: "builtin", description: "show changelog" },
+							{ name: "browser", source: "builtin", description: "open browser" },
+							{ name: "dirs", source: "builtin", description: "manage dirs" },
 							{ name: "deploy", source: "skill", description: "deploy the service" },
 							{ name: "review", source: "mcp", description: "MCP prompt for review" },
 						],
@@ -285,11 +295,17 @@ export class MockBackend implements Backend {
 				case "handoff":
 					reply({ savedPath: "/tmp/shigma-handoff.jsonl" });
 					return;
-				case "set_thinking_level":
-				case "set_model":
+				case "new_session":
+					fresh = true;
+					reply({ sessionId: "mock-new-session", sessionFile: "/tmp/mock-new-session.jsonl" });
+					return;
 				case "open_session":
 				case "switch_session":
-				case "new_session":
+					fresh = false;
+					reply({});
+					return;
+				case "set_thinking_level":
+				case "set_model":
 				case "fork":
 					reply({});
 					return;

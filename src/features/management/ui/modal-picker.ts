@@ -321,6 +321,7 @@ export class ModalPicker extends ModalFrame {
 
 	protected render(): void {
 		if (this.closed) return;
+		this.pageSize = Math.max(3, this.computePageSize());
 		this.ensureFiltered();
 		this.clampScroll();
 		if (this.selectedValue >= this.filteredValue.length && this.filteredValue.length > 0) {

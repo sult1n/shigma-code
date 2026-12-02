@@ -33,6 +33,8 @@ test("UI reference: assistant marker, user plate padding, markdown, no raw text"
 		assert.ok(!text.includes("`"), text);
 		assert.ok(screen.some((line) => line.includes("claudex launches Claude Code")), text);
 		assert.ok(screen.some((line) => line.includes("Tool") && line.includes("What it does")), text);
+		assert.ok(screen.some((line) => line.includes("└ shigma code")), "footer agent is shigma code");
+		assert.ok(!text.includes("└ build"), text);
 
 		// No Cyrillic UI chrome or sample content, no extension widget stub.
 		assert.ok(!hasCyrillic(text), text);

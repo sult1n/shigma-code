@@ -73,6 +73,8 @@ const KEY_SEQUENCES: Record<string, string> = {
 	home: "\x1b[H",
 	end: "\x1b[F",
 	backspace: "\x7f",
+	delete: "\x1b[3~",
+	"ctrl+d": "\x04",
 	space: " ",
 };
 

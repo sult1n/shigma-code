@@ -38,13 +38,16 @@ function normalizeCommand(command: SlashCommandInfo): SlashCommandInfo {
 	return { ...command, aliases: command.aliases ? [...new Set(command.aliases)] : undefined };
 }
 
+/** TUI-команды omp, которые в этом клиенте не исполняются. */
+const DEAD_TUI_COMMANDS = new Set(["changelog", "browser", "dirs"]);
+
 /** Слить встроенные и серверный каталог; серверные записи побеждают по имени. */
 export function buildCommandIndex(catalog: readonly SlashCommandInfo[] = []): CommandIndex {
 	const byName = new Map<string, SlashCommandInfo>();
 	for (const command of BUILTIN_COMMANDS) byName.set(command.name, normalizeCommand(command));
 	for (const command of catalog) {
 		const name = command.name.replace(/^\//, "").replace(/:$/, "");
-		if (!name) continue;
+		if (!name || DEAD_TUI_COMMANDS.has(name)) continue;
 		byName.set(name, normalizeCommand({ ...command, name }));
 	}
 	const commands = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));

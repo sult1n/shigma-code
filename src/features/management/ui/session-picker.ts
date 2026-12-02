@@ -2,6 +2,7 @@
  * `/sessions`: список сессий, переключение, fork, новая сессия и сценарий
  * восстановления, когда сохранённая модель больше недоступна.
  */
+import { rmSync } from "node:fs";
 import type { CliRenderer, KeyEvent } from "@opentui/core";
 import type { ModelPickerResult, PickerItem, ThemeTokens } from "../types.ts";
 import type { RpcActions } from "../services/rpc-actions.ts";
@@ -26,7 +27,7 @@ export type SessionPickerModalOptions = {
 	sessionsRoot?: string;
 	/** Показывать сессии всех проектов. */
 	allProjects?: boolean;
-	onSessionChanged?: (session: SessionSummary) => void;
+	onSessionChanged?: (session: SessionSummary | undefined) => void;
 	onNotice?: (message: string) => void;
 	onClose?: () => void;
 };
@@ -57,13 +58,14 @@ export class SessionPickerModal extends ModalPicker {
 	private pendingFallback: Extract<OpenSessionOutcome, { status: "model_unavailable" }> | undefined;
 	private currentFile: string | undefined;
 	private busy = false;
+	private confirmingDelete: SessionSummary | undefined;
 
 	constructor(renderer: CliRenderer, theme: ThemeTokens, options: SessionPickerModalOptions) {
 		super(renderer, theme, {
 			title: "Sessions",
 			items: [],
 			height: 26,
-			footer: "↑/↓ select · Enter open · n new · f fork · a all projects · r refresh · Esc",
+			footer: "↑/↓ select · Enter open · n new · f fork · a all projects · r refresh · d/Del delete · Esc",
 			footerRight: "/resume",
 			emptyText: "No sessions found",
 			split: true,
@@ -90,7 +92,7 @@ export class SessionPickerModal extends ModalPicker {
 				cwd: this.sessionOptions.cwd,
 				sessionsRoot: this.sessionOptions.sessionsRoot,
 				all: this.allProjects,
-			});
+			}).filter((session) => session.messageCount > 0);
 		} catch (error) {
 			this.setFooter(`Failed to read sessions: ${error instanceof Error ? error.message : String(error)}`);
 			this.sessions = [];
@@ -100,7 +102,7 @@ export class SessionPickerModal extends ModalPicker {
 		this.setItems(this.toItems(), { keepSelection: true });
 		const scope = this.allProjects ? "all projects" : "current project";
 		this.setTitle("Sessions", `${scope} · ${this.sessions.length}`);
-		this.setFooter("↑/↓ select · Enter open · n new · f fork · a all projects · r refresh · Esc");
+		this.setFooter("↑/↓ select · Enter open · n new · f fork · a all projects · r refresh · d/Del delete · Esc");
 	}
 
 	private toItems(): PickerItem[] {
@@ -117,7 +119,27 @@ export class SessionPickerModal extends ModalPicker {
 	}
 
 	private customKey(key: KeyEvent): boolean {
+		if (this.confirmingDelete) {
+			if (key.name === "y") {
+				void this.confirmDelete();
+				return true;
+			}
+			if (key.name === "n" || key.name === "escape") {
+				this.confirmingDelete = undefined;
+				this.setFooter("↑/↓ select · Enter open · n new · f fork · a all projects · r refresh · d/Del delete · Esc");
+				return true;
+			}
+			return true;
+		}
 		if (this.busy) return true;
+		if (this.mode === "sessions") {
+			const deleteKey =
+				key.name === "delete" || (key.ctrl && key.name === "d") || (key.name === "d" && this.query === "");
+			if (deleteKey) {
+				this.askDelete(this.selectedItem);
+				return true;
+			}
+		}
 		if (this.mode === "fallback") {
 			if (key.name === "escape") {
 				this.mode = "sessions";
@@ -157,7 +179,7 @@ export class SessionPickerModal extends ModalPicker {
 			if (result.cancelled) {
 				this.setFooter("switch cancelled by extension");
 			} else {
-				this.sessionOptions.onNotice?.("New session");
+				this.sessionOptions.onSessionChanged?.(undefined);
 				this.dismiss();
 				this.sessionOptions.onClose?.();
 				return;
@@ -184,6 +206,45 @@ export class SessionPickerModal extends ModalPicker {
 			this.setFooter(`Fork error: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		this.busy = false;
+	}
+
+	private askDelete(item: PickerItem | undefined): void {
+		const summary = item?.payload as SessionSummary | undefined;
+		if (!summary) return;
+		this.confirmingDelete = summary;
+		this.setFooter(`Delete session? [y/n]  ${summary.title || summary.preview || summary.id.slice(0, 8)}`);
+	}
+
+	private async confirmDelete(): Promise<void> {
+		const summary = this.confirmingDelete;
+		this.confirmingDelete = undefined;
+		if (!summary) return;
+		try {
+			rmSync(summary.path, { force: true });
+		} catch (error) {
+			this.setFooter(`Delete failed: ${error instanceof Error ? error.message : String(error)}`);
+			return;
+		}
+		const wasActive = this.currentFile === summary.path;
+		this.sessions = this.sessions.filter((session) => session.path !== summary.path);
+		this.setItems(this.toItems(), { keepSelection: false });
+		const scopeLabel = this.allProjects ? "all projects" : "current project";
+		this.setTitle("Sessions", `${scopeLabel} · ${this.sessions.length}`);
+		this.setFooter(`Deleted ${summary.title || summary.preview || summary.id.slice(0, 8)}`);
+		if (!wasActive) return;
+		const next = this.toItems()[0];
+		if (next) {
+			await this.activateItem(next);
+			return;
+		}
+		try {
+			await this.actions.newSession();
+			this.sessionOptions.onSessionChanged?.(undefined);
+			this.dismiss();
+			this.sessionOptions.onClose?.();
+		} catch (error) {
+			this.setFooter(`New session failed: ${error instanceof Error ? error.message : String(error)}`);
+		}
 	}
 
 	private async activateItem(item: PickerItem): Promise<void> {

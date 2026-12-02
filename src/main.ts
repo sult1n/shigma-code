@@ -271,13 +271,13 @@ async function main(): Promise<void> {
 		try {
 			const [messages, snapshot] = await Promise.all([actions.getMessages(), actions.getState()]);
 			const mapped = sessionStateFromSnapshot(snapshot, summary?.cwd ?? args.cwd);
-			const session = { ...previousSession, ...mapped, cwd: mapped.cwd ?? summary?.cwd ?? args.cwd };
+			const session = { ...previousSession, ...mapped, cwd: mapped.cwd ?? summary?.cwd ?? args.cwd, ...(summary ? {} : { contextUsed: 0 }) };
 			const blocks = blocksFromHistory(messages.messages ?? [], { contextWindow: session.contextWindow });
 			state = { ...initialState(), session, blocks };
 			search.setBlocks(state.blocks);
 			app.setState(state);
 			app.scrollToEnd();
-			app.setNotice(summary ? `Session: ${summary.title || summary.preview || summary.id.slice(0, 8)}` : "New session");
+			app.setNotice(summary ? `Session: ${summary.title || summary.preview || summary.id.slice(0, 8)}` : "New session started");
 		} catch (error) {
 			app.setNotice(`Session load failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
@@ -563,7 +563,19 @@ async function main(): Promise<void> {
 				if (await management.handleSlashCommand(name, argument)) return;
 				app.setNotice(`/${name}: not supported`);
 				return;
-			case "new":
+			case "new": {
+				try {
+					const result = await actions.newSession();
+					if (result?.cancelled) {
+						app.setNotice("New session cancelled by extension");
+						return;
+					}
+					await loadSession(undefined);
+				} catch (error) {
+					app.setNotice(`New session failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				return;
+			}
 			case "compact":
 				if (backend.name === "mock") {
 					app.setNotice(`/${name}: unavailable in mock mode`);

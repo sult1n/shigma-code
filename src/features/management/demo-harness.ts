@@ -509,7 +509,8 @@ async function main(): Promise<void> {
 			input = text;
 			renderInput();
 		},
-		onTheme: (name) => setNotice(`Тема: ${name}`),
+		onTheme: (name) => setNotice(`Theme: ${name}`),
+		onSessionChanged: () => setNotice("New session started"),
 		onMcpReconnect,
 	});
 

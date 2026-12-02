@@ -230,6 +230,7 @@ export class ModalFrame {
 
 	get innerHeight(): number {
 		if (this.sheetMode) {
+			if (this.split) return 9;
 			const chrome = 4 + (this.statusText.visible ? 1 : 0);
 			return Math.max(3, this.maxSheetHeight() - chrome);
 		}
@@ -289,8 +290,21 @@ export class ModalFrame {
 		}
 		this.split = next;
 		this.bodyOuter.flexDirection = next ? "row" : "column";
+		this.body.width = next ? "auto" : "100%";
 		this.previewBox.visible = next;
 		this.previewBox.width = "44%";
+		if (this.sheetMode) {
+			if (next) {
+				this.bodyOuter.height = 9;
+				this.body.height = 9;
+				this.previewBox.height = 9;
+			} else {
+				this.bodyOuter.height = "auto";
+				this.body.height = "auto";
+				this.previewBox.height = "auto";
+				this.root.height = "auto";
+			}
+		}
 		this.updateSheetHeight();
 		this.requestRender();
 	}
@@ -385,8 +399,8 @@ export class ModalFrame {
 	/** Для auto-height: не даём коротким спискам занимать пустые строки. */
 	private updateSheetHeight(): void {
 		if (!this.sheetMode) return;
-		// height auto + maxHeight: контент сам решает высоту; maxHeight страхует.
 		this.root.maxHeight = this.maxSheetHeight();
+		if (!this.split) this.root.height = "auto";
 	}
 
 	private updateFooterRule(): void {

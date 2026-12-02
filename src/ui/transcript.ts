@@ -7,7 +7,7 @@
  */
 import type { Block, UiState } from "../state/types.ts";
 import type { ThemeColors } from "../themes/index.ts";
-import { formatContext, formatDuration } from "../state/metrics.ts";
+import { formatContext, formatDuration, formatRate, tokensPerSecond } from "../state/metrics.ts";
 import { parseOmpDiff, summarizeTool, contentRows } from "../format/tools.ts";
 
 export type LinePart = { text: string; fg: string; bg?: string; bold?: boolean };
@@ -373,7 +373,9 @@ function userPromptParts(source: string, first: boolean, colors: ThemeColors): L
 function assistantFooter(block: Extract<Block, { kind: "assistant" }>, colors: ThemeColors, width: number): ViewLine[] {
 	const metrics = block.metrics;
 	if (!metrics) return [];
-	const left = `${metrics.agent ?? metrics.mode} · ${metrics.model} · ${formatDuration(metrics.durationMs)}`;
+	const rate = tokensPerSecond(metrics.outputTokens, metrics.durationMs);
+	const rateText = rate !== undefined ? ` · ${formatRate(rate)}` : "";
+	const left = `shigma code · ${metrics.model} · ${formatDuration(metrics.durationMs)}${rateText}`;
 	const right = formatContext(metrics.contextUsed, metrics.contextLimit);
 	const prefix = "  └ ";
 	const effective = Math.max(20, width - 2);
@@ -454,7 +456,7 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 			}
 			case "thinking": {
 				lines.push(spacer());
-				const elapsed = (block.endedAt ?? now) - block.startedAt;
+				const elapsed = Math.max(1, (block.endedAt ?? now) - block.startedAt);
 				const tokens = Math.max(0, Math.round(block.text.length / 4));
 				lines.push({
 					parts: [
