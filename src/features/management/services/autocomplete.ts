@@ -3,7 +3,7 @@
  * директории с учётом `.gitignore`, без `node_modules` и `.git`.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { join } from "node:path";
 import type { PickerItem, SlashCommandInfo } from "../types.ts";
 import { fuzzyRank, fuzzyScore } from "./fuzzy.ts";
 

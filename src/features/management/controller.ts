@@ -45,6 +45,10 @@ export type ManagementControllerOptions = {
 	onEditorText?: (text: string) => void;
 	/** Called after a session is opened/created; undefined = new session. */
 	onSessionChanged?: (session: import("./services/session-store.ts").SessionSummary | undefined) => void;
+	/** true, пока идёт генерация/стрим; переключение сессии в это время запрещено. */
+	isGenerating?: () => boolean;
+	/** Перезапуск RPC после изменения models.yml. */
+	onModelsChanged?: () => Promise<void> | void;
 	/** Перезапуск RPC-воркера с сохранением сессии (см. applyMcpAndRestart). */
 	onMcpReconnect?: () => Promise<McpReconnectResult>;
 };
@@ -249,6 +253,7 @@ export class ManagementController {
 			actions: this.actions,
 			initialQuery,
 			keepOpen: this.options.settings?.current.keepMenusOpen ?? true,
+			onModelsChanged: this.options.onModelsChanged,
 			onChanged: (row, thinking) => this.notice(`Model: ${row.provider}/${row.id}${thinking ? ` · ${thinking}` : ""}`),
 			onClose: () => this.clearModal("model"),
 			onError: (message) => this.notice(`Model: ${message}`),
@@ -264,6 +269,7 @@ export class ManagementController {
 			cwd: this.options.cwd,
 			sessionsRoot: this.options.sessionsRoot,
 			keepOpen: this.options.settings?.current.keepMenusOpen ?? true,
+			isGenerating: this.options.isGenerating,
 			onSessionChanged: (session) => this.options.onSessionChanged?.(session),
 			onNotice: (message) => this.notice(message),
 			onClose: () => this.clearModal("sessions"),

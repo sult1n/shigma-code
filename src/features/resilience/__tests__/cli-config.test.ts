@@ -9,7 +9,6 @@ import {
 	configPath,
 	loadConfig,
 	parseCliArgs,
-	saveConfig,
 	type ConfigIO,
 } from "../cli-config.ts";
 

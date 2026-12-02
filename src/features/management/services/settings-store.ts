@@ -101,10 +101,6 @@ export const SETTING_ROWS: ReadonlyArray<{
 	{ key: "theme", label: "Theme", hint: "←/→ change theme", kind: "theme" },
 	{ key: "autoCompaction", label: "Auto-compaction", hint: "set_auto_compaction", kind: "boolean" },
 	{ key: "autoRetry", label: "Auto-retry", hint: "set_auto_retry", kind: "boolean" },
-	{ key: "hideThinking", label: "Hide thinking", hint: "Ctrl+T", kind: "boolean" },
-	{ key: "collapseThinking", label: "Collapse thinking", hint: "one line in the feed", kind: "boolean" },
-	{ key: "showHeader", label: "Show header", hint: "mascot, model, cwd", kind: "boolean" },
-	{ key: "showTools", label: "Show tools", hint: "one-line tool rows", kind: "boolean" },
 	{ key: "keepMenusOpen", label: "Keep menus open", hint: "stay open after choosing", kind: "boolean" },
 ];
 

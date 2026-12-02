@@ -11,6 +11,7 @@ import { createCliRenderer } from "@opentui/core";
 import { App, PERMISSION_MODES, type PermissionMode } from "./ui/app.ts";
 import { MockBackend } from "./backend/mock.ts";
 import { OmpRpcBackend } from "./backend/rpc.ts";
+import { TransportProxy } from "./backend/transport-proxy.ts";
 import type { Backend } from "./backend/types.ts";
 import { applyEvent, initialState, toggleAll, toggleDock, toggleThinking, toggleThinkingVisibility, toggleTool } from "./state/reducer.ts";
 import { PromptHistory } from "./state/history.ts";
@@ -19,8 +20,10 @@ import { COMMAND_HELP, builtinCatalog } from "./format/commands.ts";
 import { RpcActions } from "./features/management/services/rpc-actions.ts";
 import { ManagementController } from "./features/management/controller.ts";
 import { SettingsStore } from "./features/management/services/settings-store.ts";
+import { readMcpSnapshot, resolveMcpPaths } from "./features/management/services/mcp-manager.ts";
+import type { McpReconnectResult } from "./features/management/ui/mcp-modal.ts";
 import { blocksFromHistory, sessionStateFromSnapshot } from "./features/management/services/session-history.ts";
-import type { SessionSummary } from "./features/management/services/session-store.ts";
+import { findSession, indexSessions, readSessionSummary, type SessionSummary } from "./features/management/services/session-store.ts";
 import type { ConfiguredThinkingLevel } from "./features/management/types.ts";
 import { ModelPickerModal } from "./features/management/ui/model-picker.ts";
 import { ThemePickerModal, type ThemeChoice } from "./features/management/ui/theme-picker.ts";
@@ -33,7 +36,6 @@ import {
 import { BELL } from "./format/osc52.ts";
 import { estimateStreamTokens, type GenerationStatus } from "./ui/generation-status.ts";
 import { execFileSync } from "node:child_process";
-import { appendFileSync as __log } from "node:fs";
 import { dirname, join } from "node:path";
 import { DEFAULT_THEME, loadThemes, type Theme } from "./themes/index.ts";
 import {
@@ -139,8 +141,16 @@ async function main(): Promise<void> {
 	let theme: Theme = registry.get(themeName);
 
 	const makeBackend = (): Backend =>
-		args.mock ? new MockBackend() : new OmpRpcBackend({ cwd: args.cwd, onUiRequest: (request) => handleUiRequest(request) });
+		args.mock
+			? new MockBackend()
+			: new OmpRpcBackend({
+					cwd: args.cwd,
+					// Диалоги расширений обрабатывает ManagementController через
+					// raw-кадры; backend не должен отвечать за него автоматически.
+					onUiRequest: () => undefined,
+				});
 	let backend: Backend = makeBackend();
+	const transportProxy = new TransportProxy(backend.transport as never);
 
 	let state: UiState = initialState();
 	// Реальная git-ветка рабочей директории: если не репозиторий — сегмента не будет.
@@ -194,10 +204,16 @@ async function main(): Promise<void> {
 			},
 			onModeClick: () => undefined,
 			onRewind: (blockId) => {
-				void backend.rewind?.(blockId).then((text) => {
-					if (text) app.setInput(text);
-					app.setNotice("Rewound: edit and send again");
-				});
+				void backend
+					.rewind?.(blockId)
+					.then((text) => {
+						if (text) app.setInput(text);
+						app.setNotice("Rewound: edit and send again");
+					})
+					.catch((error: unknown) => {
+						watchdogLog.push("error", `rewind: ${error instanceof Error ? error.message : String(error)}`);
+						app.setNotice(`Rewind failed: ${error instanceof Error ? error.message : String(error)}`);
+					});
 			},
 			onJump: (blockId) => app.scrollToBlock(blockId),
 			onToggleDock: () => {
@@ -214,12 +230,18 @@ async function main(): Promise<void> {
 			onNewOutput: () => {
 				app.scrollToEnd();
 			},
+			onSelectionFinished: (text) => {
+				if (!configStore.config.copyOnSelect || !text) return;
+				const result = copyText(text, { env: process.env });
+				app.clearSelection();
+				app.setNotice(result.status);
+			},
 		},
 	);
 
 	let catalog = builtinCatalog();
 	app.initAutocomplete(catalog, args.cwd);
-	const actions = new RpcActions((backend.transport ?? { send() {}, subscribe: () => () => {} }) as never, {
+	const actions = new RpcActions(transportProxy as never, {
 		negotiateV2: false,
 		onNotice: (notice) => app.setNotice(notice.message),
 	});
@@ -234,6 +256,8 @@ async function main(): Promise<void> {
 		},
 	);
 
+	let reconnectMcp: (() => Promise<McpReconnectResult>) | undefined;
+
 	// Модуль управления: модалки сессий/дерева/MCP/настроек и «тяжёлые» команды.
 	// Свой автокомплит он не использует — список `/` рисует App.
 	const management = new ManagementController({
@@ -245,6 +269,7 @@ async function main(): Promise<void> {
 		themes: registry.names,
 		onTheme: (name) => {
 			if (!registry.has(name)) return;
+			configStore.set({ theme: name });
 			themeName = name;
 			theme = registry.get(name);
 			app.setTheme(theme);
@@ -255,6 +280,17 @@ async function main(): Promise<void> {
 		onNotice: (message) => app.setNotice(message),
 		onEditorText: (text) => app.setInput(text),
 		onSessionChanged: (summary) => void loadSession(summary),
+		isGenerating: () => streaming || shellRunning,
+		onModelsChanged: async () => {
+			await watchdog?.restart();
+		},
+		onMcpReconnect: async () =>
+			reconnectMcp
+				? reconnectMcp()
+				: {
+						snapshot: readMcpSnapshot(resolveMcpPaths({ cwd: args.cwd })),
+						activeCount: readMcpSnapshot(resolveMcpPaths({ cwd: args.cwd })).activeCount,
+					},
 	});
 	let modelPicker: ModelPickerModal | undefined;
 	let logs: LogsModal | undefined;
@@ -263,6 +299,9 @@ async function main(): Promise<void> {
 		modelPicker = new ModelPickerModal(renderer, theme.colors, {
 			actions,
 			keepOpen: settings.current.keepMenusOpen,
+			onModelsChanged: async () => {
+				await watchdog?.restart();
+			},
 			onClose: () => {
 				modelPicker = undefined;
 				app.requestRender();
@@ -272,6 +311,37 @@ async function main(): Promise<void> {
 		});
 		app.attachOverlay(modelPicker.root);
 	};
+
+	/** CLI startup: -m model, -c continue, -r resume. */
+	async function applyStartupOptions(): Promise<void> {
+		try {
+			await actions.waitForReady(15_000);
+			if (args.model) {
+				const slash = args.model.indexOf("/");
+				if (slash > 0) {
+					await actions.setModel(args.model.slice(0, slash), args.model.slice(slash + 1));
+					const snapshot = await actions.getState();
+					state = { ...state, session: { ...state.session, ...sessionStateFromSnapshot(snapshot, args.cwd) } };
+					app.setState(state);
+				}
+			}
+			let summary: SessionSummary | undefined;
+			if (args.resume) {
+				summary = args.resume.endsWith(".jsonl")
+					? readSessionSummary(args.resume)
+					: findSession(indexSessions({ all: true }), args.resume);
+				if (!summary) app.setNotice(`Resume target not found: ${args.resume}`);
+			} else if (args.continueSession) {
+				summary = indexSessions({ cwd: args.cwd })[0];
+			}
+			if (summary) {
+				const result = await actions.switchSession(summary.path);
+				if (!result?.cancelled) await loadSession(summary);
+			}
+		} catch (error) {
+			watchdogLog.push("error", `startup options: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
 
 	/** Replace the feed with the selected session history. */
 	async function loadSession(summary?: SessionSummary): Promise<void> {
@@ -306,16 +376,10 @@ async function main(): Promise<void> {
 		},
 	});
 
-	function handleUiRequest(request: { resolve: (value: unknown) => void }): void {
-		// Диалоги расширений: без TUI-пикера отвечаем отказом, чтобы omp не завис.
-		request.resolve(undefined);
-	}
-
 	const history = new PromptHistory({ path: join(dirname(configStore.path), "history.json") });
 	let lastTurnStartedAt: number | undefined;
 	let shellRunning = false;
 	let streaming = false;
-	let lastCtrlC = 0;
 	let lastEsc = 0;
 
 	// ── живая строка генерации ───────────────────────────────────────────────
@@ -371,10 +435,13 @@ async function main(): Promise<void> {
 			app.setNotice("Cancelled");
 			return;
 		}
-		void backend.restoreQueue?.().then((restored) => {
-			const text = restored ? [...restored.steering, ...restored.followUp][0] : undefined;
-			if (text) app.setInput(text);
-		});
+		void backend
+			.restoreQueue?.()
+			.then((restored) => {
+				const text = restored ? [...restored.steering, ...restored.followUp][0] : undefined;
+				if (text) app.setInput(text);
+			})
+			.catch((error: unknown) => watchdogLog.push("error", `restore queue: ${error instanceof Error ? error.message : String(error)}`));
 		backend.abort();
 		streaming = false;
 		shellOnly = false;
@@ -394,7 +461,6 @@ async function main(): Promise<void> {
 				status: (text) => app.setNotice(text),
 			},
 		);
-		lastCtrlC = Date.now();
 	}
 
 	async function submit(raw: string): Promise<void> {
@@ -433,6 +499,7 @@ async function main(): Promise<void> {
 
 	function applyThemeName(name: string): void {
 		if (!registry.has(name)) return;
+		configStore.set({ theme: name });
 		themeName = name;
 		theme = registry.get(name);
 		app.setTheme(theme);
@@ -578,6 +645,10 @@ async function main(): Promise<void> {
 				app.setNotice(`/${name}: not supported`);
 				return;
 			case "new": {
+				if (streaming || shellRunning) {
+					app.setNotice("Wait for the current response or press Esc to cancel");
+					return;
+				}
 				try {
 					const result = await actions.newSession();
 					if (result?.cancelled) {
@@ -602,11 +673,18 @@ async function main(): Promise<void> {
 		}
 	}
 
+	let shuttingDown = false;
 	function shutdown(code: number): void {
-		app.destroy();
-		backend.dispose();
-		renderer.destroy();
-		process.exit(code);
+		if (shuttingDown) return;
+		shuttingDown = true;
+		try {
+			app.destroy();
+			transportProxy.dispose();
+			backend.dispose();
+			renderer.destroy();
+		} finally {
+			process.exit(code);
+		}
 	}
 
 	renderer.keyInput.on("keypress", (key) => {
@@ -692,7 +770,9 @@ async function main(): Promise<void> {
 				return;
 			}
 			if (state.steering.length > 0 || state.followUp.length > 0) {
-				void backend.restoreQueue?.();
+				void backend
+					.restoreQueue?.()
+					.catch((error: unknown) => watchdogLog.push("error", `restore queue: ${error instanceof Error ? error.message : String(error)}`));
 				return;
 			}
 			// Esc+Esc на пустом инпуте — список промптов для отката.
@@ -859,6 +939,7 @@ async function main(): Promise<void> {
 			start: () => {
 				const next = makeBackend();
 				backend = next;
+				transportProxy.attach(next.transport as never);
 				if (next instanceof OmpRpcBackend) next.watchdog = watchdog;
 				bindBackend(next);
 				next.start();
@@ -872,11 +953,34 @@ async function main(): Promise<void> {
 		onState: (value) => app.setRpcState(value as never),
 	});
 	if (backend instanceof OmpRpcBackend) backend.watchdog = watchdog;
+	reconnectMcp = async () => {
+		const started = Date.now();
+		const report = await watchdog!.restart();
+		const snapshot = readMcpSnapshot(resolveMcpPaths({ cwd: args.cwd }));
+		return {
+			snapshot,
+			activeCount: snapshot.activeCount,
+			durationMs: Date.now() - started,
+			sessionRestored: report.sessionRestored,
+		};
+	};
 	if (configStore.loadWarning) watchdogLog.push("warn", configStore.loadWarning);
+
+	process.once("SIGTERM", () => shutdown(0));
+	process.once("SIGINT", () => shutdown(0));
+	process.once("uncaughtException", (error) => {
+		watchdogLog.push("error", `uncaught: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+		shutdown(1);
+	});
+	process.once("unhandledRejection", (reason) => {
+		watchdogLog.push("error", `unhandled rejection: ${reason instanceof Error ? reason.stack ?? reason.message : String(reason)}`);
+		shutdown(1);
+	});
 
 	state = { ...state, session: { ...state.session, branch, cwd: args.cwd } };
 	backend.start();
 	app.setState(state);
+	void applyStartupOptions();
 	if (backend.name === "mock") backend.sendPrompt("");
 	if (args.print) {
 		lastTurnStartedAt = Date.now();

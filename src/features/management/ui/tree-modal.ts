@@ -38,7 +38,6 @@ const KIND_COLOR: Record<EntryKind, keyof ThemeTokens> = {
 
 export class TreeModal extends ModalPicker {
 	readonly ready: Promise<void>;
-	private readonly actions: TreeModalActions;
 	private readonly controller: TreeController;
 	private readonly modalOptions: TreeModalOptions;
 	private rows: TreeRow[] = [];
@@ -59,7 +58,6 @@ export class TreeModal extends ModalPicker {
 			onCancel: () => options.onClose?.(),
 			onKey: (key) => this.customKey(key),
 		});
-		this.actions = options.actions;
 		this.controller = new TreeController(options.actions);
 		this.modalOptions = options;
 		this.ready = this.load();
@@ -94,7 +92,7 @@ export class TreeModal extends ModalPicker {
 		}));
 	}
 
-	protected rowParts(item: PickerItem, selected: boolean): Part[] {
+	protected rowParts(item: PickerItem, _selected: boolean): Part[] {
 		const row = item.payload as TreeRow;
 		const t = this.theme;
 		const parts: Part[] = [

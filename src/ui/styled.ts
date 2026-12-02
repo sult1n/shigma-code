@@ -27,7 +27,4 @@ export function styled(parts: readonly Part[]): StyledText {
 	return new StyledText(chunks);
 }
 
-/** Плоский текст без стилей (для тестов и логов). */
-export function plain(parts: readonly Part[]): string {
-	return parts.map((part) => part.text).join("");
-}
+

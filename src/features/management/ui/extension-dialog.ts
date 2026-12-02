@@ -7,7 +7,7 @@ import type { ExtensionUiRequest, ExtensionUiResponse, PickerItem, ThemeTokens }
 import { buildUiResponse, mustCancelUnsupported, presentationText, type UiDialogResult } from "../services/extension-ui.ts";
 import { InputModal } from "./input-modal.ts";
 import { ModalPicker } from "./modal-picker.ts";
-import type { Part } from "./styled.ts";
+
 
 export type ExtensionDialogOptions = {
 	request: ExtensionUiRequest;

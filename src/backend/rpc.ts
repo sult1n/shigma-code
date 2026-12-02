@@ -65,7 +65,6 @@ export class OmpRpcBackend implements Backend {
 	private readonly options: RpcOptions;
 	private thinkingByIndex = new Map<number, string>();
 	private assistantByIndex = new Map<number, string>();
-	private toolIdByIndex = new Map<number, string>();
 	private turnStartedAt?: number;
 	private lastAssistantId?: string;
 	private contextUsed?: number;
@@ -351,7 +350,7 @@ export class OmpRpcBackend implements Backend {
 			case "subagent_lifecycle":
 			case "subagent_progress":
 			case "subagent_event":
-				this.handleSubagentFrame(type, (frame.payload ?? {}) as Frame);
+				this.handleSubagentFrame((frame.payload ?? {}) as Frame);
 				return;
 			case "available_commands_update": {
 				this.emitCommands(frame.commands);
@@ -575,7 +574,7 @@ export class OmpRpcBackend implements Backend {
 	}
 
 	/** Кадры субагентов: lifecycle/progress/event → dock. */
-	private handleSubagentFrame(kind: string, payload: Frame): void {
+	private handleSubagentFrame(payload: Frame): void {
 		const id = String(payload.id ?? payload.agentId ?? payload.subagentId ?? "agent");
 		const previous = this.subagents.get(id) ?? {};
 		const merged = { ...previous, ...payload };

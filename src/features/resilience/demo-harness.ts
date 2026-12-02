@@ -5,17 +5,9 @@
  *
  *   node --experimental-ffi --experimental-strip-types src/features/resilience/demo-harness.ts --mode selection
  */
-import {
-	BoxRenderable,
-	TextRenderable,
-	createCliRenderer,
-	type CliRenderer,
-	type KeyEvent,
-	type MouseEvent,
-} from "@opentui/core";
+import { BoxRenderable, TextRenderable, createCliRenderer, type KeyEvent, type MouseEvent } from "@opentui/core";
 import {
 	DEFAULT_THEME,
-	type LogEntry,
 	type RpcFrame,
 	type RpcTransport,
 	type RpcWorker,
@@ -26,7 +18,6 @@ import {
 	copyText,
 	finishSelection,
 	performCtrlC,
-	resolveCtrlCAction,
 	TextSelection,
 } from "./selection.ts";
 import { RingLog, RpcWatchdog, restartOnSameSession } from "./rpc-watchdog.ts";
@@ -110,9 +101,7 @@ async function main(): Promise<void> {
 	root.add(status);
 	renderer.root.add(root);
 
-	let statusText = "";
 	const setStatus = (text: string) => {
-		statusText = text;
 		status.content = styled([{ text, fg: theme.accent }]);
 		renderer.requestRender();
 	};

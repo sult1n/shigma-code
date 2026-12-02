@@ -1,11 +1,6 @@
 /** Контракт бэкенда: события внутрь UI, промпты и прерывания наружу. */
 import type { BackendEvent } from "../state/types.ts";
 
-export type UiRequest =
-	| { kind: "select"; title: string; options: string[]; resolve: (value: string | undefined) => void }
-	| { kind: "confirm"; title: string; resolve: (value: boolean) => void }
-	| { kind: "input"; title: string; resolve: (value: string | undefined) => void };
-
 export interface Backend {
 	readonly name: string;
 	start(): void;

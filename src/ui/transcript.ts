@@ -88,19 +88,6 @@ export function columnToIndex(text: string, column: number): number {
 	return index;
 }
 
-/** UTF-16 index → display column. */
-export function indexToColumn(text: string, index: number): number {
-	const limit = Math.max(0, Math.min(index, text.length));
-	let cell = 0;
-	let offset = 0;
-	for (const char of text) {
-		if (offset >= limit) break;
-		cell += charWidth(char.codePointAt(0)!);
-		offset += char.length;
-	}
-	return cell;
-}
-
 export type WrappedSegment = { text: string; start: number; end: number };
 
 /**

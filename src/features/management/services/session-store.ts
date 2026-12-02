@@ -5,7 +5,7 @@
  * Первая строка — фиксированный 256-байтный title-slot (`type: "title"`),
  * затем заголовок `type: "session"`, затем дерево `SessionEntry`.
  */
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { RpcError, type SessionEntry } from "../types.ts";
@@ -464,6 +464,4 @@ export function flattenEntries(entries: readonly SessionEntry[], leafId: string 
 }
 
 /** Проверить, что файл сессии реально существует (перед восстановлением). */
-export function assertSessionFile(path: string): boolean {
-	return existsSync(path);
-}
+

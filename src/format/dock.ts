@@ -1,8 +1,6 @@
 /** Dock above input: однострочная сводка и парсер `!` / `!!`. */
 import type { JobInfo, SubagentInfo, TodoPhase, UiState } from "../state/types.ts";
 
-export type DockSection = "todos" | "agents" | "jobs";
-
 export type DockSummary = {
 	/** Готовые сегменты для склеивания через " · "; пустые не показываем. */
 	segments: string[];

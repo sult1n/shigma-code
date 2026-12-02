@@ -32,6 +32,8 @@ export type SessionPickerModalOptions = {
 	onClose?: () => void;
 	/** Не закрывать список после переключения сессии. */
 	keepOpen?: boolean;
+	/** true, пока идёт генерация; переключение/новая сессия не теряют ответ. */
+	isGenerating?: () => boolean;
 };
 
 function previewSession(item: PickerItem): PreviewData | undefined {
@@ -174,6 +176,10 @@ export class SessionPickerModal extends ModalPicker {
 	}
 
 	private async newSession(): Promise<void> {
+		if (this.sessionOptions.isGenerating?.()) {
+			this.setFooter("Wait for the current response or press Esc to cancel");
+			return;
+		}
 		this.busy = true;
 		this.setFooter("creating session…");
 		try {
@@ -221,13 +227,17 @@ export class SessionPickerModal extends ModalPicker {
 		const summary = this.confirmingDelete;
 		this.confirmingDelete = undefined;
 		if (!summary) return;
+		const wasActive = this.currentFile === summary.path;
+		if (wasActive && this.sessionOptions.isGenerating?.()) {
+			this.setFooter("Wait for the current response or press Esc to cancel");
+			return;
+		}
 		try {
 			rmSync(summary.path, { force: true });
 		} catch (error) {
 			this.setFooter(`Delete failed: ${error instanceof Error ? error.message : String(error)}`);
 			return;
 		}
-		const wasActive = this.currentFile === summary.path;
 		this.sessions = this.sessions.filter((session) => session.path !== summary.path);
 		this.setItems(this.toItems(), { keepSelection: false });
 		const scopeLabel = this.allProjects ? "all projects" : "current project";
@@ -251,6 +261,10 @@ export class SessionPickerModal extends ModalPicker {
 
 	private async activateItem(item: PickerItem): Promise<void> {
 		if (this.busy) return;
+		if (this.sessionOptions.isGenerating?.()) {
+			this.setFooter("Wait for the current response or press Esc to cancel");
+			return;
+		}
 		if (this.mode === "fallback") {
 			await this.chooseFallback(item);
 			return;

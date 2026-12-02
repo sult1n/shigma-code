@@ -6,8 +6,8 @@
 import type { KeyEvent } from "@opentui/core";
 import type { PickerItem, ThemeTokens } from "../types.ts";
 import { ModalFrame, type ModalFrameOptions, type RowView } from "./frame.ts";
-import { fuzzyRank, fuzzyScore } from "../services/fuzzy.ts";
-import { padEnd, plain, styled, truncate, type Part } from "./styled.ts";
+import { fuzzyRank } from "../services/fuzzy.ts";
+import { padEnd, truncate, type Part } from "./styled.ts";
 
 export type PickerActivation = "keyboard" | "mouse";
 
@@ -443,10 +443,4 @@ export class ModalPicker extends ModalFrame {
 	}
 }
 
-/** Размер видимой части для тестов. */
-export function visiblePickerRows(picker: ModalPicker): number {
-	return Math.min(picker.filtered.length, picker["scrollValue"] + picker["pageSize"]) - picker["scrollValue"];
-}
 
-// Экспорт для unit-тестов отрисовки без renderer.
-export { plain, padEnd, fuzzyScore };

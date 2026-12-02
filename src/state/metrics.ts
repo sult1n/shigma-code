@@ -61,6 +61,7 @@ export function cachePercent(cacheRead: number, input: number): number | undefin
 	return Math.round((cacheRead / total) * 100);
 }
 
+
 /** Стоимость в долларах: $0.0001, $1.23. */
 export function formatCost(cost: number | undefined): string {
 	if (cost === undefined || !Number.isFinite(cost)) return "$0.00";

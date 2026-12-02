@@ -2,6 +2,7 @@
  * Watchdog дочернего `omp --mode rpc-ui`: кольцевой лог stderr/RPC-ошибок,
  * понятное состояние обрыва и бесшовный рестарт на той же сессии.
  */
+import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import type { LogEntry, LogLevel, RpcFrame, RpcTransport, RpcWorker } from "./types.ts";
 
@@ -251,7 +252,7 @@ export type RestartSameSessionOptions = {
 /** Один запрос по id с таймаутом. */
 export function requestFrame(transport: RpcTransport, command: { type: string; [key: string]: unknown }, timeoutMs = 10_000): Promise<RpcFrame> {
 	return new Promise((resolve, reject) => {
-		const id = `resilience-${command.type}-${Math.random().toString(36).slice(2, 8)}`;
+		const id = `resilience-${command.type}-${randomUUID().slice(0, 8)}`;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const unsubscribe = transport.subscribe((frame) => {
 			if (frame.type !== "response" || frame.id !== id) return;

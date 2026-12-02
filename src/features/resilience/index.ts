@@ -75,8 +75,6 @@ export {
 	type SaveConfigResult,
 } from "./cli-config.ts";
 
-export { buildTranscriptLines, transcriptText, type TranscriptLineOptions } from "./transcript-lines.ts";
-
 export { LogsModal, formatEntry, type LogsModalOptions } from "./ui/logs-modal.ts";
 export { SearchBar } from "./ui/search-bar.ts";
 export { highlightSegments, styled, type Part } from "./ui/styled.ts";

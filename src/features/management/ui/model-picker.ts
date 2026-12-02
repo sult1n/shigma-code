@@ -32,6 +32,8 @@ export type ModelPickerModalOptions = {
 	initialQuery?: string;
 	/** Не закрывать пикер после применения модели. */
 	keepOpen?: boolean;
+	/** Перезапустить RPC после записи models.yml. */
+	onModelsChanged?: () => Promise<void> | void;
 };
 
 export class ModelPickerModal extends ModalPicker {
@@ -39,7 +41,6 @@ export class ModelPickerModal extends ModalPicker {
 	private readonly actions: ModelPickerActions;
 	private readonly modalOptions: ModelPickerModalOptions;
 	private result: ModelPickerResult = { rows: [], recent: 0, total: 0 };
-	private currentModel: string | undefined;
 	private pendingThinking = new Map<string, ConfiguredThinkingLevel>();
 	private loadToken = 0;
 	private busy = false;
@@ -58,7 +59,7 @@ export class ModelPickerModal extends ModalPicker {
 			subtitle: "Alt+P",
 			items: [],
 			height: 24,
-			footer: "↑/↓ select · Enter use · ←/→ thinking · @role roles · a add · d delete · Esc",
+			footer: "↑/↓ select · Enter use · ←/→ thinking · @role roles · a add · Esc",
 			footerRight: "Alt+P",
 			emptyText: "Model catalog is empty",
 			split: true,
@@ -79,7 +80,6 @@ export class ModelPickerModal extends ModalPicker {
 			const state = await this.actions.getState();
 			const model = state.model;
 			if (model && typeof model === "object") {
-				this.currentModel = model.id ? `${model.provider ?? ""}/${model.id}` : undefined;
 			}
 		} catch {
 			// состояние недоступно — просто без индикатора
@@ -95,7 +95,7 @@ export class ModelPickerModal extends ModalPicker {
 			if (token !== this.loadToken) return;
 			this.result = result;
 			this.setItems(this.toItems(result), { keepSelection: false });
-			this.setFooter("↑/↓ select · Enter use · ←/→ thinking · @role roles · a add · d delete · Esc");
+			this.setFooter("↑/↓ select · Enter use · ←/→ thinking · @role roles · a add · Esc");
 		} catch (error) {
 			if (token !== this.loadToken) return;
 			this.fail(error);
@@ -230,7 +230,7 @@ export class ModelPickerModal extends ModalPicker {
 	private handleAddKey(key: KeyEvent): boolean {
 		if (key.name === "escape") {
 			this.mode = "list";
-			this.setFooter("↑/↓ select · Enter use · ←/→ thinking · @role roles · a add · d delete · Esc");
+			this.setFooter("↑/↓ select · Enter use · ←/→ thinking · @role roles · a add · Esc");
 			this.setFooterRight("Alt+P");
 			this.render();
 			return true;
@@ -298,6 +298,9 @@ export class ModelPickerModal extends ModalPicker {
 			this.setFooterRight("Alt+P");
 			this.setFooter(`Added ${provider}/${id} to models.yml`);
 			this.render();
+			void Promise.resolve(this.modalOptions.onModelsChanged?.())
+				.then(() => this.setFooter(`Added ${provider}/${id} · RPC restarted`))
+				.catch((error: unknown) => this.setFooter(`Added ${provider}/${id} · restart failed: ${error instanceof Error ? error.message : String(error)}`));
 		} catch (error) {
 			this.setFooter(`Failed to write models.yml: ${error instanceof Error ? error.message : String(error)}`);
 		}

@@ -9,7 +9,7 @@
  * --modal model|sessions|tree|mcp|settings|extension|autocomplete|none
  * --scenario missing-model|restart
  */
-import { createCliRenderer, type CliRenderer, type KeyEvent } from "@opentui/core";
+import { createCliRenderer, type KeyEvent } from "@opentui/core";
 import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -451,9 +451,7 @@ async function main(): Promise<void> {
 	setSheetHost(sheet);
 	renderer.root.add(root);
 
-	let noticeText = "";
 	const setNotice = (message: string) => {
-		noticeText = message;
 		notice.content = styled([{ text: message, fg: theme.accent }]);
 		renderer.requestRender();
 	};

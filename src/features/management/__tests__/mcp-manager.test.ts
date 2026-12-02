@@ -6,8 +6,6 @@ import { tmpdir } from "node:os";
 import {
 	applyMcpAndRestart,
 	effectiveMcpServers,
-	readMcpConfigFile,
-	readMcpSnapshot,
 	resolveMcpPaths,
 	setMcpServerEnabled,
 	type McpConfigFile,

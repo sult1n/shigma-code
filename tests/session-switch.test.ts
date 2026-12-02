@@ -45,3 +45,29 @@ test("sessions PTY: sorted by last prompt and Enter replaces the feed", { timeou
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test("sessions PTY: cannot switch while a prompt is streaming", { timeout: 90_000 }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "shigma-race-"));
+	writeSession(root, "old-session", "2026-12-01T10:00:00.000Z", "Old session prompt", Date.now());
+	writeSession(root, "new-session", "2026-12-02T12:00:00.000Z", "New session prompt", Date.now());
+	const app = startPty({ cols: 120, rows: 36, cwd: CWD, delayScale: 1, extraEnv: { PI_CODING_AGENT_DIR: root } });
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("hello");
+		await app.key("enter");
+		await app.waitForText("esc to cancel", 20_000);
+		await app.type("/resume");
+		await app.key("enter");
+		await app.waitForText("Sessions", 20_000);
+		await app.key("enter");
+		let screen = await app.waitForText("Wait for the current response", 20_000);
+		assert.ok(screen.some((line) => line.includes("Sessions")), "sheet stays open while blocked");
+		await app.waitFor((lines) => !lines.some((line) => line.includes("esc to cancel")), 10_000);
+		await app.key("enter");
+		screen = await app.waitForText("Loaded session history", 20_000);
+		assert.ok(screen.some((line) => line.includes("History reply")), screen.join("\n"));
+	} finally {
+		await app.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});

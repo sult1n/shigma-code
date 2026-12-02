@@ -14,13 +14,6 @@ export const initialState = (): UiState => ({
 	followUp: [],
 });
 
-function findLast(state: UiState, predicate: (block: Block) => boolean): Block | undefined {
-	for (let index = state.blocks.length - 1; index >= 0; index -= 1) {
-		const block = state.blocks[index]!;
-		if (predicate(block)) return block;
-	}
-	return undefined;
-}
 
 function replace(state: UiState, id: string, update: (block: Block) => Block): UiState {
 	const index = state.blocks.findIndex((block) => block.id === id);
@@ -219,9 +212,4 @@ export function toggleAll(state: UiState): UiState {
 		defaultToolsExpanded: expand,
 		blocks: state.blocks.map((block) => (block.kind === "tool" ? { ...block, expanded: expand } : block)),
 	};
-}
-
-/** Текущий блок, в который стримится ответ (для метрик и статуса). */
-export function lastAssistant(state: UiState): Block | undefined {
-	return findLast(state, (block) => block.kind === "assistant");
 }

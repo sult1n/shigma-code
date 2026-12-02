@@ -8,10 +8,9 @@ import {
 	TextRenderable,
 	TextareaRenderable,
 	type CliRenderer,
-	type KeyEvent,
 	type MouseEvent,
 } from "@opentui/core";
-import type { Block, SessionState, UiState } from "../state/types.ts";
+import type { Block, UiState } from "../state/types.ts";
 import { contextBar, contextBarTone, contextPercent, formatTokens } from "../state/metrics.ts";
 import { dockLine } from "../format/dock.ts";
 import { AutocompleteController } from "../features/management/services/autocomplete.ts";
@@ -51,6 +50,8 @@ export type AppHandlers = {
 	onToggleDock(): void;
 	onKillJob(jobId: string): void;
 	onNewOutput(): void;
+	/** Выделение мышью завершено (для copyOnSelect). */
+	onSelectionFinished?(text: string): void;
 	/** R в /prompts: откат к промпту (navigate_tree). */
 	onRewind?(blockId: string): void;
 	onJump?(blockId: string): void;
@@ -124,7 +125,6 @@ export class App {
 	private downPoint?: { x: number; y: number };
 	private downSelectionPoint?: { row: number; col: number };
 	private downLine?: number;
-	private downAt = 0;
 
 	// ── живая строка генерации ───────────────────────────────────────────────
 	private generation?: GenerationStatus;
@@ -347,11 +347,7 @@ export class App {
 		this.renderer.requestRender?.();
 	}
 
-	copySelection(): string {
-		const text = this.selectedText();
-		if (text) this.clearSelection();
-		return text;
-	}
+
 
 	/** Текст текущего выделения. */
 	selectedText(): string {
@@ -726,14 +722,7 @@ export class App {
 		this.handlers.onSubmit(text);
 	}
 
-	handleKey(key: KeyEvent): void {
-		const name = key.name.toLowerCase();
-		if (key.ctrl && name === "d") return this.handlers.onToggleDock();
-		if (key.ctrl && name === "t") return this.handlers.onToggleThinkingVisibility();
-		if (key.ctrl && name === "o") return this.handlers.onToggleAll();
-		if (name === "tab" && key.shift) return this.handlers.onCycleMode();
-		if (name === "escape" || (key.ctrl && name === "c")) return this.handlers.onAbort();
-	}
+
 
 	destroy(): void {
 		if (this.ticker) clearInterval(this.ticker);
@@ -1080,7 +1069,6 @@ export class App {
 		this.downPoint = { x: event.x, y: event.y };
 		this.downSelectionPoint = point;
 		this.downLine = point.row;
-		this.downAt = Date.now();
 	}
 
 	private updateSelection(event: MouseEvent): void {
@@ -1110,6 +1098,8 @@ export class App {
 			if (point) this.selection.finish(point);
 			else this.selection.finish();
 			this.applySelectionHighlight();
+			const text = this.selectedText();
+			if (text) this.handlers.onSelectionFinished?.(text);
 		} else {
 			// Короткий клик (<= 1 клетки) — действие блока, а не выделение.
 			const index = this.downLine ?? -1;
