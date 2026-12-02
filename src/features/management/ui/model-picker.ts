@@ -322,7 +322,7 @@ export class ModelPickerModal extends ModalPicker {
 
 	private fail(error: unknown): void {
 		const message = error instanceof Error ? error.message : String(error);
-		this.setFooter(`Ошибка: ${message}`);
+		this.setFooter(`Error: ${message}`);
 		this.modalOptions.onError?.(message);
 	}
 

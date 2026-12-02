@@ -189,25 +189,207 @@ function textParts(text: string, fg: string, bold = false): LinePart[] {
 	return text.length > 0 ? [{ text, fg, bold }] : [];
 }
 
+/** Небольшой инлайн-парсер markdown: код в бэктиках и **жирный**. */
+export type InlineToken = { text: string; code?: boolean; bold?: boolean };
+
+function pushInlineToken(out: InlineToken[], text: string, code: boolean, bold: boolean): void {
+	if (!text) return;
+	const previous = out[out.length - 1];
+	if (previous && previous.code === (code || undefined) && previous.bold === (bold || undefined)) {
+		previous.text += text;
+		return;
+	}
+	out.push({ text, code: code || undefined, bold: bold || undefined });
+}
+
+function parseInline(text: string, bold: boolean): InlineToken[] {
+	const out: InlineToken[] = [];
+	let buffer = "";
+	const flush = () => {
+		pushInlineToken(out, buffer, false, bold);
+		buffer = "";
+	};
+	let index = 0;
+	while (index < text.length) {
+		const char = text[index]!;
+		if (char === "`") {
+			const end = text.indexOf("`", index + 1);
+			if (end < 0) {
+				buffer += char;
+				index += 1;
+				continue;
+			}
+			flush();
+			pushInlineToken(out, text.slice(index + 1, end), true, bold);
+			index = end + 1;
+			continue;
+		}
+		if (char === "*" && text[index + 1] === "*") {
+			const end = text.indexOf("**", index + 2);
+			if (end < 0) {
+				buffer += "**";
+				index += 2;
+				continue;
+			}
+			flush();
+			for (const token of parseInline(text.slice(index + 2, end), true)) {
+				pushInlineToken(out, token.text, token.code === true, token.bold === true);
+			}
+			index = end + 2;
+			continue;
+		}
+		buffer += char;
+		index += 1;
+	}
+	flush();
+	return out;
+}
+
+/** Разобрать инлайн-markdown в токены без символов разметки. */
+export function parseInlineMarkdown(text: string): InlineToken[] {
+	return parseInline(text, false);
+}
+
+function inlineTokensToParts(tokens: readonly InlineToken[], colors: ThemeColors): LinePart[] {
+	return tokens
+		.filter((token) => token.text.length > 0)
+		.map((token) => ({
+			text: token.text,
+			fg: token.code ? colors.inlineCode : colors.fg,
+			...(token.bold ? { bold: true } : {}),
+		}));
+}
+
+/** Разметить одну строку инлайн-markdown цветами темы. */
+export function inlineMarkdownParts(text: string, colors: ThemeColors): LinePart[] {
+	return inlineTokensToParts(parseInlineMarkdown(text), colors);
+}
+
+/** Разбить строку таблицы на ячейки без крайних `|`. */
+export function splitTableRow(line: string): string[] {
+	let trimmed = line.trim();
+	if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
+	if (trimmed.endsWith("|")) trimmed = trimmed.slice(0, -1);
+	return trimmed.split("|").map((cell) => cell.trim());
+}
+
+/** Строка-разделитель markdown-таблицы (`|---|:--:|`). */
+export function isTableSeparator(line: string): boolean {
+	const trimmed = line.trim();
+	if (!trimmed.includes("|")) return false;
+	const cells = splitTableRow(trimmed);
+	return cells.length > 0 && cells.every((cell) => /^:?-{1,}:?$/.test(cell));
+}
+
+function tableCellWidth(cell: string): number {
+	return displayWidth(parseInlineMarkdown(cell).map((token) => token.text).join(""));
+}
+
+function renderTableRow(cells: readonly string[], widths: readonly number[], colors: ThemeColors, header: boolean): LinePart[] {
+	const parts: LinePart[] = [];
+	cells.forEach((cell, index) => {
+		if (index > 0) {
+			parts.push({ text: " ", fg: colors.dim });
+			parts.push({ text: "│", fg: colors.dim });
+			parts.push({ text: " ", fg: colors.dim });
+		}
+		const tokens = parseInlineMarkdown(cell);
+		const used = displayWidth(tokens.map((token) => token.text).join(""));
+		for (const token of tokens) {
+			parts.push({
+				text: token.text,
+				fg: token.code ? colors.inlineCode : colors.fg,
+				...(header || token.bold ? { bold: true } : {}),
+			});
+		}
+		const pad = Math.max(0, (widths[index] ?? used) - used);
+		if (pad > 0) parts.push({ text: " ".repeat(pad), fg: colors.fg, ...(header ? { bold: true } : {}) });
+	});
+	return parts;
+}
+
+/** Отрисовать таблицу: колонки выровнены, разделитель — dim `│`, шапка жирная. */
+export function renderMarkdownTable(rows: readonly (readonly string[])[], colors: ThemeColors): LinePart[][] {
+	const columnCount = Math.max(1, ...rows.map((row) => row.length));
+	const normalized = rows.map((row) => Array.from({ length: columnCount }, (_, index) => row[index] ?? ""));
+	const widths = Array.from({ length: columnCount }, (_, column) =>
+		Math.max(1, ...normalized.map((row) => tableCellWidth(row[column] ?? ""))),
+	);
+	return normalized.map((row, index) => renderTableRow(row, widths, colors, index === 0));
+}
+
+/**
+ * Markdown ассистента → логические строки частей. Возвращает строки до
+ * переноса: вызывающий пропускает их через addWrapped/wrapLineText, поэтому
+ * soft-wrap и координаты выделения остаются корректными.
+ */
+export function renderMarkdownLines(text: string, colors: ThemeColors): LinePart[][] {
+	const source = text.split("\n");
+	const out: LinePart[][] = [];
+	let inCode = false;
+	for (let index = 0; index < source.length; index += 1) {
+		const line = source[index]!;
+		if (line.trimStart().startsWith("```")) {
+			inCode = !inCode;
+			continue;
+		}
+		if (inCode) {
+			out.push(textParts(line, colors.codeBlock));
+			continue;
+		}
+		if (line.includes("|") && index + 1 < source.length && isTableSeparator(source[index + 1]!)) {
+			const rows: string[][] = [splitTableRow(line)];
+			let cursor = index + 2;
+			while (cursor < source.length) {
+				const candidate = source[cursor]!;
+				if (isTableSeparator(candidate)) {
+					cursor += 1;
+					continue;
+				}
+				if (!candidate.trim() || !candidate.includes("|")) break;
+				rows.push(splitTableRow(candidate));
+				cursor += 1;
+			}
+			for (const row of renderMarkdownTable(rows, colors)) out.push(row);
+			index = cursor - 1;
+			continue;
+		}
+		out.push(inlineMarkdownParts(line, colors));
+	}
+	return out;
+}
+
+function userPadding(bg: string): ViewLine {
+	return { parts: [], text: "", gutter: 0, selectable: false, softWrap: false, kind: "user", bg };
+}
+
+function userPromptParts(source: string, first: boolean, colors: ThemeColors): LinePart[] {
+	return [
+		{ text: first ? "> " : "  ", fg: first ? colors.accent : colors.muted },
+		...textParts(source, colors.fg),
+	];
+}
+
 function assistantFooter(block: Extract<Block, { kind: "assistant" }>, colors: ThemeColors, width: number): ViewLine[] {
 	const metrics = block.metrics;
 	if (!metrics) return [];
 	const left = `${metrics.agent ?? metrics.mode} · ${metrics.model} · ${formatDuration(metrics.durationMs)}`;
 	const right = formatContext(metrics.contextUsed, metrics.contextLimit);
+	const prefix = "  └ ";
 	const effective = Math.max(20, width - 2);
-	const total = displayWidth(left) + displayWidth(right) + 3;
+	const total = displayWidth(left) + displayWidth(right) + displayWidth(prefix) + 1;
 	if (total <= effective) {
-		const gap = Math.max(1, effective - displayWidth(left) - displayWidth(right) - 2);
+		const gap = Math.max(1, effective - displayWidth(left) - displayWidth(right) - displayWidth(prefix));
 		return [
 			{
 				parts: [
-					{ text: "└ ", fg: colors.dim },
+					{ text: prefix, fg: colors.dim },
 					{ text: left, fg: colors.muted },
 					{ text: " ".repeat(gap), fg: colors.bg },
 					{ text: right, fg: colors.dim },
 				],
-				text: `└ ${left}${" ".repeat(gap)}${right}`,
-				gutter: 0,
+				text: `${prefix}${left}${" ".repeat(gap)}${right}`,
+				gutter: 2,
 				selectable: true,
 				softWrap: false,
 				blockId: block.id,
@@ -217,18 +399,24 @@ function assistantFooter(block: Extract<Block, { kind: "assistant" }>, colors: T
 	}
 	return [
 		{
-			parts: [{ text: `└ ${left}`, fg: colors.muted }],
-			text: `└ ${left}`,
-			gutter: 0,
+			parts: [
+				{ text: prefix, fg: colors.dim },
+				{ text: left, fg: colors.muted },
+			],
+			text: `${prefix}${left}`,
+			gutter: 2,
 			selectable: true,
 			softWrap: false,
 			blockId: block.id,
 			kind: "assistant",
 		},
 		{
-			parts: [{ text: `  ${right}`, fg: colors.dim }],
-			text: `  ${right}`,
-			gutter: 0,
+			parts: [
+				{ text: "    ", fg: colors.dim },
+				{ text: right, fg: colors.dim },
+			],
+			text: `    ${right}`,
+			gutter: 4,
 			selectable: true,
 			softWrap: false,
 			blockId: block.id,
@@ -249,12 +437,19 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 		switch (block.kind) {
 			case "user": {
 				lines.push(spacer());
-				addWrapped(lines, textParts(block.text, colors.fg), {
-					width: textWidth,
-					blockId: block.id,
-					kind: "user",
-					bg: colors.userBg,
+				lines.push(userPadding(colors.userBg));
+				const logical = block.text.split("\n");
+				logical.forEach((source, index) => {
+					addWrapped(lines, userPromptParts(source, index === 0, colors), {
+						width: textWidth - 2,
+						gutter: 2,
+						blockId: block.id,
+						kind: "user",
+						bg: colors.userBg,
+						continuationIndent: 2,
+					});
 				});
+				lines.push(userPadding(colors.userBg));
 				break;
 			}
 			case "thinking": {
@@ -324,13 +519,17 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 			}
 			case "assistant": {
 				lines.push(spacer());
-				for (const source of block.text.split("\n")) {
-					addWrapped(lines, textParts(source, colors.fg), {
-						width: textWidth,
+				const rendered = renderMarkdownLines(block.text, colors);
+				rendered.forEach((parts, index) => {
+					const prefix: LinePart = { text: index === 0 ? "● " : "  ", fg: colors.fg };
+					addWrapped(lines, [prefix, ...parts], {
+						width: textWidth - 2,
+						gutter: 2,
 						blockId: block.id,
 						kind: "assistant",
+						continuationIndent: 2,
 					});
-				}
+				});
 				for (const footerLine of assistantFooter(block, colors, textWidth)) lines.push(footerLine);
 				break;
 			}

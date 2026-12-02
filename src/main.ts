@@ -18,6 +18,8 @@ import { parseInput } from "./format/dock.ts";
 import { COMMAND_HELP, builtinCatalog } from "./format/commands.ts";
 import { RpcActions } from "./features/management/services/rpc-actions.ts";
 import { ManagementController } from "./features/management/controller.ts";
+import { blocksFromHistory, sessionStateFromSnapshot } from "./features/management/services/session-history.ts";
+import type { SessionSummary } from "./features/management/services/session-store.ts";
 import type { ConfiguredThinkingLevel } from "./features/management/types.ts";
 import { ModelPickerModal } from "./features/management/ui/model-picker.ts";
 import { ThemePickerModal, type ThemeChoice } from "./features/management/ui/theme-picker.ts";
@@ -193,7 +195,7 @@ async function main(): Promise<void> {
 			onRewind: (blockId) => {
 				void backend.rewind?.(blockId).then((text) => {
 					if (text) app.setInput(text);
-					app.setNotice("Rewound: правьте и отправьте снова");
+					app.setNotice("Rewound: edit and send again");
 				});
 			},
 			onJump: (blockId) => app.scrollToBlock(blockId),
@@ -236,10 +238,11 @@ async function main(): Promise<void> {
 			app.setTheme(theme);
 			renderer.setBackgroundColor?.(theme.colors.bg);
 			management.setTheme(theme.colors);
-			app.setNotice(`Тема: ${name}`);
+			app.setNotice(`Theme: ${name}`);
 		},
 		onNotice: (message) => app.setNotice(message),
 		onEditorText: (text) => app.setInput(text),
+		onSessionChanged: (summary) => void loadSession(summary),
 	});
 	let modelPicker: ModelPickerModal | undefined;
 	let logs: LogsModal | undefined;
@@ -256,6 +259,29 @@ async function main(): Promise<void> {
 		});
 		app.attachOverlay(modelPicker.root);
 	};
+
+	/** Replace the feed with the selected session history. */
+	async function loadSession(summary?: SessionSummary): Promise<void> {
+		const previousSession = state.session;
+		state = { ...initialState(), session: { ...previousSession, ...(summary ? { cwd: summary.cwd } : {}) } };
+		search.setBlocks(state.blocks);
+		app.setState(state);
+		app.scrollToEnd();
+		app.setNotice(summary ? "Loading session…" : "Opening new session…");
+		try {
+			const [messages, snapshot] = await Promise.all([actions.getMessages(), actions.getState()]);
+			const mapped = sessionStateFromSnapshot(snapshot, summary?.cwd ?? args.cwd);
+			const session = { ...previousSession, ...mapped, cwd: mapped.cwd ?? summary?.cwd ?? args.cwd };
+			const blocks = blocksFromHistory(messages.messages ?? [], { contextWindow: session.contextWindow });
+			state = { ...initialState(), session, blocks };
+			search.setBlocks(state.blocks);
+			app.setState(state);
+			app.scrollToEnd();
+			app.setNotice(summary ? `Session: ${summary.title || summary.preview || summary.id.slice(0, 8)}` : "New session");
+		} catch (error) {
+			app.setNotice(`Session load failed: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
 
 	const searchBar = new SearchBar(renderer, theme.colors);
 	const search = new SearchBarController(state.blocks, {
@@ -535,18 +561,18 @@ async function main(): Promise<void> {
 				// Модалки и RPC-команды модуля управления (sessions/tree/MCP/settings,
 				// fork/handoff/export). Возвращает false, если команда не его.
 				if (await management.handleSlashCommand(name, argument)) return;
-				app.setNotice(`/${name}: не поддержано`);
+				app.setNotice(`/${name}: not supported`);
 				return;
 			case "new":
 			case "compact":
 				if (backend.name === "mock") {
-					app.setNotice(`/${name}: в mock-режиме недоступно`);
+					app.setNotice(`/${name}: unavailable in mock mode`);
 					return;
 				}
 				await (backend as OmpRpcBackend).slash(name, argument);
 				return;
 			default:
-				app.setNotice(`Неизвестная команда /${name}`);
+				app.setNotice(`Unknown command /${name}`);
 		}
 	}
 

@@ -92,7 +92,7 @@ export class SessionPickerModal extends ModalPicker {
 				all: this.allProjects,
 			});
 		} catch (error) {
-			this.setFooter(`Не удалось прочитать сессии: ${error instanceof Error ? error.message : String(error)}`);
+			this.setFooter(`Failed to read sessions: ${error instanceof Error ? error.message : String(error)}`);
 			this.sessions = [];
 		}
 		this.mode = "sessions";
@@ -151,37 +151,37 @@ export class SessionPickerModal extends ModalPicker {
 
 	private async newSession(): Promise<void> {
 		this.busy = true;
-		this.setFooter("создаю сессию…");
+		this.setFooter("creating session…");
 		try {
 			const result = await this.actions.newSession();
 			if (result.cancelled) {
-				this.setFooter("переход отменён расширением");
+				this.setFooter("switch cancelled by extension");
 			} else {
-				this.sessionOptions.onNotice?.("Новая сессия");
+				this.sessionOptions.onNotice?.("New session");
 				this.dismiss();
 				this.sessionOptions.onClose?.();
 				return;
 			}
 		} catch (error) {
-			this.setFooter(`Ошибка: ${error instanceof Error ? error.message : String(error)}`);
+			this.setFooter(`Error: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		this.busy = false;
 	}
 
 	private async forkSession(): Promise<void> {
 		this.busy = true;
-		this.setFooter("форкаю сессию…");
+		this.setFooter("forking session…");
 		try {
 			const result = await this.actions.fork();
-			if (result.cancelled) this.setFooter("fork отменён (сессия не сохранена или занята)");
+			if (result.cancelled) this.setFooter("fork cancelled (session not saved or busy)");
 			else {
-				this.sessionOptions.onNotice?.("Сессия форкнута");
+				this.sessionOptions.onNotice?.("Session forked");
 				this.dismiss();
 				this.sessionOptions.onClose?.();
 				return;
 			}
 		} catch (error) {
-			this.setFooter(`Ошибка fork: ${error instanceof Error ? error.message : String(error)}`);
+			this.setFooter(`Fork error: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		this.busy = false;
 	}
@@ -195,7 +195,7 @@ export class SessionPickerModal extends ModalPicker {
 		const summary = item.payload as SessionSummary | undefined;
 		if (!summary) return;
 		this.busy = true;
-		this.setFooter(`открываю ${summary.id.slice(0, 8)}…`);
+		this.setFooter(`opening ${summary.id.slice(0, 8)}…`);
 		const outcome = await openSessionSafely(
 			{ sessionFile: summary.path, sessionDir: summary.path.slice(0, summary.path.lastIndexOf("/")) },
 			{ actions: this.actions },
@@ -213,10 +213,10 @@ export class SessionPickerModal extends ModalPicker {
 				this.sessionOptions.onClose?.();
 				return;
 			case "cancelled":
-				this.setFooter("переключение отменено расширением");
+				this.setFooter("switch cancelled by extension");
 				return;
 			case "failed":
-				this.setFooter(`Ошибка: ${outcome.error}`);
+				this.setFooter(`Error: ${outcome.error}`);
 				return;
 			case "model_unavailable":
 				await this.showFallback(outcome);
@@ -235,7 +235,7 @@ export class SessionPickerModal extends ModalPicker {
 			result = await this.actions.getModelPicker(undefined, 30);
 		} catch (error) {
 			this.busy = false;
-			this.setFooter(`Не удалось получить модели: ${error instanceof Error ? error.message : String(error)}`);
+			this.setFooter(`Failed to load models: ${error instanceof Error ? error.message : String(error)}`);
 			return;
 		}
 		const items: PickerItem[] = result.rows.map((row) => ({
@@ -255,24 +255,24 @@ export class SessionPickerModal extends ModalPicker {
 		const row = item.payload as { provider?: string; id?: string } | undefined;
 		if (!request || !row?.provider || !row.id) return;
 		this.busy = true;
-		this.setFooter(`открываю с ${row.provider}/${row.id}…`);
+		this.setFooter(`opening with ${row.provider}/${row.id}…`);
 		const outcome = await request.chooseFallback(row.provider, row.id);
 		const summary = this.sessions.find((session) => session.path === request.sessionFile);
 		if (summary) await this.handleOutcome(outcome, summary);
 		else {
 			this.busy = false;
 			if (outcome.status === "opened") {
-				this.sessionOptions.onNotice?.(`Открыто с ${row.provider}/${row.id}`);
+				this.sessionOptions.onNotice?.(`Opened with ${row.provider}/${row.id}`);
 				this.dismiss();
 				this.sessionOptions.onClose?.();
-			} else if (outcome.status === "failed") this.setFooter(`Ошибка: ${outcome.error}`);
+			} else if (outcome.status === "failed") this.setFooter(`Error: ${outcome.error}`);
 			else this.setFooter("Model is still unavailable");
 		}
 	}
 
 	protected rowParts(item: PickerItem, selected: boolean): import("./styled.ts").Part[] {
 		const parts = super.rowParts(item, selected);
-		if (item.current) parts.push({ text: "  текущая", fg: this.theme.success });
+		if (item.current) parts.push({ text: "  current", fg: this.theme.success });
 		return parts;
 	}
 }

@@ -1,0 +1,47 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { startPty } from "./harness/pty.ts";
+
+const CWD = fileURLToPath(new URL("..", import.meta.url));
+
+function writeSession(root: string, id: string, promptAt: string, title: string, mtime: number): void {
+	const bucket = join(root, "sessions", "--app--");
+	mkdirSync(bucket, { recursive: true });
+	const lines = [
+		JSON.stringify({ type: "session", id, cwd: CWD, timestamp: promptAt }),
+		JSON.stringify({ type: "message", timestamp: promptAt, message: { role: "user", content: [{ type: "text", text: title }] } }),
+		JSON.stringify({ type: "message", timestamp: promptAt, message: { role: "assistant", model: "demo/demo-model", content: [{ type: "text", text: `${title} reply` }] } }),
+	];
+	const path = join(bucket, `${id}.jsonl`);
+	writeFileSync(path, `${lines.join("\n")}\n`);
+	utimesSync(path, new Date(mtime), new Date(mtime));
+}
+
+test("sessions PTY: sorted by last prompt and Enter replaces the feed", { timeout: 90_000 }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "shigma-sessions-pty-"));
+	writeSession(root, "old-session", "2026-12-01T10:00:00.000Z", "Old session prompt", Date.now());
+	writeSession(root, "new-session", "2026-12-02T12:00:00.000Z", "New session prompt", Date.now() - 120_000);
+	const app = startPty({ cols: 120, rows: 36, cwd: CWD, delayScale: 0.1, extraEnv: { PI_CODING_AGENT_DIR: root } });
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("/resume");
+		await app.key("enter");
+		let screen = await app.waitFor((lines) => lines.some((line) => line.includes("Old session prompt")) && lines.some((line) => line.includes("New session prompt")));
+		const newRow = screen.findIndex((line) => line.includes("New session prompt"));
+		const oldRow = screen.findIndex((line) => line.includes("Old session prompt"));
+		assert.ok(newRow >= 0 && newRow < oldRow, `new prompt first:\n${screen.join("\n")}`);
+
+		await app.key("enter");
+		screen = await app.waitFor((lines) => lines.some((line) => line.includes("Loaded session history")), 20_000);
+		assert.ok(screen.some((line) => line.includes("History reply")), screen.join("\n"));
+		assert.ok(!screen.some((line) => line.includes("claudex launches")), "old feed cleared");
+		assert.ok(screen[screen.length - 1]!.includes("MCP:"), screen.join("\n"));
+	} finally {
+		await app.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});

@@ -7,7 +7,7 @@ import type { Backend } from "./types.ts";
 
 type Step = { delay: number; event: BackendEvent };
 
-const TABLE = ["| Тул | Что делает |", "| --- | --- |", "| `read` | читает файл |", "| `bash` | запускает команду |"].join("\n");
+const TABLE = ["| Tool | What it does |", "| --- | --- |", "| `read` | reads a file |", "| `bash` | runs a command |"].join("\n");
 const CODE = ["alias claudex='CLAUDE_CODE_SUBAGENT_MODEL=gpt-5.6-sol \\", "  claude --model gpt-5.6-sol'"].join("\n");
 
 function script(): Step[] {
@@ -40,8 +40,8 @@ function script(): Step[] {
 			event: {
 				type: "commands_update",
 				commands: [
-					{ name: "deploy", source: "skill", description: "задеплоить сервис" },
-					{ name: "review", source: "mcp", description: "MCP prompt для ревью" },
+					{ name: "deploy", source: "skill", description: "deploy the service" },
+					{ name: "review", source: "mcp", description: "MCP prompt for review" },
 				],
 			},
 		},
@@ -53,10 +53,10 @@ function script(): Step[] {
 					{
 						name: "Todos",
 						tasks: [
-							{ content: "Разобрать ~/.zshrc", status: "completed" },
-							{ content: "Понять, что делает claudex", status: "completed" },
-							{ content: "Объяснить пользователю", status: "in_progress" },
-							{ content: "Проверить диффы", status: "pending" },
+							{ content: "Inspect ~/.zshrc", status: "completed" },
+							{ content: "Understand what claudex does", status: "completed" },
+							{ content: "Explain to the user", status: "in_progress" },
+							{ content: "Review the diffs", status: "pending" },
 						],
 					},
 				],
@@ -66,7 +66,7 @@ function script(): Step[] {
 			delay: 0,
 			event: {
 				type: "subagent_update",
-				agent: { id: "sa-1", name: "explore", role: "explore", status: "running", action: "читает ~/.zshrc", tools: 3, startedAt: Date.now() },
+				agent: { id: "sa-1", name: "explore", role: "explore", status: "running", action: "reading ~/.zshrc", tools: 3, startedAt: Date.now() },
 			},
 		},
 		{
@@ -76,11 +76,11 @@ function script(): Step[] {
 				job: { id: "job-1", command: "bun test --watch", status: "running", startedAt: Date.now() },
 			},
 		},
-		{ delay: 0, event: { type: "user_message", id: "u1", text: "Что такое claudex и как он работает?" } },
+		{ delay: 0, event: { type: "user_message", id: "u1", text: "What is claudex and how does it work?" } },
 
 		{ delay: at(80), event: { type: "thinking_start", id: "th1", at: 1000 } },
-		{ delay: at(60), event: { type: "thinking_delta", id: "th1", delta: "Пользователь спрашивает про `claudex` — обёртку над Claude Code.\n" } },
-		{ delay: at(60), event: { type: "thinking_delta", id: "th1", delta: "Нужно прочитать ~/.zshrc и найти алиас." } },
+		{ delay: at(60), event: { type: "thinking_delta", id: "th1", delta: "The user asks about `claudex`, a wrapper around Claude Code.\n" } },
+		{ delay: at(60), event: { type: "thinking_delta", id: "th1", delta: "I should read ~/.zshrc and find the alias." } },
 		{ delay: at(80), event: { type: "thinking_end", id: "th1", at: 5800 } },
 
 		{ delay: at(60), event: { type: "tool_call", id: "t1", name: "read", args: { path: "/home/sandbox/.zshrc", offset: 110, limit: 9 } } },
@@ -119,11 +119,11 @@ function script(): Step[] {
 		},
 
 		{ delay: at(80), event: { type: "assistant_start", id: "a1", at: 6000 } },
-		{ delay: at(70), event: { type: "assistant_text", id: "a1", delta: "`claudex` запускает **Claude Code** с моделью GPT-5.6 Sol:\n\n" } },
+		{ delay: at(70), event: { type: "assistant_text", id: "a1", delta: "`claudex` launches **Claude Code** with GPT-5.6 Sol:\n\n" } },
 		{ delay: at(70), event: { type: "assistant_text", id: "a1", delta: `\`\`\`sh\n${CODE}\n\`\`\`\n\n` } },
-		{ delay: at(70), event: { type: "assistant_text", id: "a1", delta: "Переменные действуют только на этот вызов.\n\n" } },
+		{ delay: at(70), event: { type: "assistant_text", id: "a1", delta: "The variables apply only to this invocation.\n\n" } },
 		{ delay: at(70), event: { type: "assistant_text", id: "a1", delta: `${TABLE}\n\n` } },
-		{ delay: at(70), event: { type: "assistant_text", id: "a1", delta: "Коротко: алиас на `claude --model gpt-5.6-sol`." } },
+		{ delay: at(70), event: { type: "assistant_text", id: "a1", delta: "In short: an alias for `claude --model gpt-5.6-sol`." } },
 		{ delay: at(80), event: { type: "assistant_end", id: "a1", at: 9800 } },
 
 		{
@@ -137,7 +137,7 @@ function script(): Step[] {
 			delay: at(10),
 			event: {
 				type: "subagent_update",
-				agent: { id: "sa-1", name: "explore", role: "explore", status: "done", action: "готово", tools: 5, startedAt: Date.now() - 5000 },
+				agent: { id: "sa-1", name: "explore", role: "explore", status: "done", action: "done", tools: 5, startedAt: Date.now() - 5000 },
 			},
 		},
 		{
@@ -260,11 +260,19 @@ export class MockBackend implements Backend {
 						autoCompactionEnabled: true,
 					});
 					return;
+				case "get_messages":
+					reply({
+						messages: [
+							{ role: "user", timestamp: "2026-12-02T10:00:00.000Z", content: [{ type: "text", text: "Loaded session history" }] },
+							{ role: "assistant", timestamp: "2026-12-02T10:00:01.000Z", model: "demo/demo-model", content: [{ type: "text", text: "History reply" }] },
+						],
+					});
+					return;
 				case "get_available_commands":
 					reply({
 						commands: [
-							{ name: "deploy", source: "skill", description: "задеплоить сервис" },
-							{ name: "review", source: "mcp", description: "MCP prompt для ревью" },
+							{ name: "deploy", source: "skill", description: "deploy the service" },
+							{ name: "review", source: "mcp", description: "MCP prompt for review" },
 						],
 					});
 					return;
@@ -309,7 +317,7 @@ export class MockBackend implements Backend {
 	}
 
 	async rewind(entryId: string): Promise<string | undefined> {
-		return `промпт ${entryId}`;
+		return `prompt ${entryId}`;
 	}
 
 	dispose(): void {

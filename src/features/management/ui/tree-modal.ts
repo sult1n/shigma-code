@@ -54,7 +54,7 @@ export class TreeModal extends ModalPicker {
 			items: [],
 			height: 28,
 			footer: "↑/↓ select · Enter jump · s summary · S custom summary · l label · a abort summary · Esc",
-			emptyText: "В сессии пока нет сообщений",
+			emptyText: "No messages in this session",
 			onActivate: (item) => void this.jump(item),
 			onCancel: () => options.onClose?.(),
 			onKey: (key) => this.customKey(key),
@@ -77,9 +77,9 @@ export class TreeModal extends ModalPicker {
 				if (index >= 0) this.selectIndex(index);
 			}
 			this.setTitle("Session tree", `${this.rows.length} entries · ${this.source}`);
-			this.setFooter("↑/↓ — выбор · Enter — перейти · s — с summary · S — свой промпт · l — метка · a — прервать summary · Esc");
+			this.setFooter("↑/↓ select · Enter jump · s summary · S custom summary · l label · a abort summary · Esc");
 		} catch (error) {
-			this.setFooter(`Не удалось загрузить дерево: ${error instanceof Error ? error.message : String(error)}`);
+			this.setFooter(`Failed to load tree: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 
@@ -103,7 +103,7 @@ export class TreeModal extends ModalPicker {
 		];
 		if (row.label) parts.push({ text: `[${row.label}] `, fg: t.accent, bold: true });
 		parts.push({ text: `${row.kind}: `, fg: t[KIND_COLOR[row.kind]] });
-		parts.push({ text: row.preview || "(пусто)", fg: row.active ? t.fg : t.muted });
+		parts.push({ text: row.preview || "(empty)", fg: row.active ? t.fg : t.muted });
 		return parts;
 	}
 
@@ -156,7 +156,7 @@ export class TreeModal extends ModalPicker {
 			title: "Label",
 			subtitle: row.entry.id,
 			initial: row.label ?? "",
-			placeholder: "пусто — снять метку",
+			placeholder: "empty — clear label",
 			onSubmit: (value) => {
 				this.input = undefined;
 				void this.applyLabel(row.entry.id, value.trim() || undefined);
@@ -173,7 +173,7 @@ export class TreeModal extends ModalPicker {
 			await this.load(entryId);
 			this.modalOptions.onNotice?.(label ? `Label: ${label}` : "Label cleared");
 		} catch (error) {
-			this.setFooter(`Не удалось поставить метку: ${error instanceof Error ? error.message : String(error)}`);
+			this.setFooter(`Failed to set label: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 
@@ -181,7 +181,7 @@ export class TreeModal extends ModalPicker {
 		this.input = new InputModal(this.renderer, this.theme, {
 			title: "Abandoned branch summary",
 			subtitle: "custom prompt for summarization",
-			placeholder: "например: оставь только решения и открытые вопросы",
+			placeholder: "e.g. keep only decisions and open questions",
 			multiline: true,
 			onSubmit: (value) => {
 				this.input = undefined;
@@ -195,14 +195,14 @@ export class TreeModal extends ModalPicker {
 
 	private abortSummary(): void {
 		if (!this.busy && !this.summarizing) {
-			this.setFooter("Суммаризация не запущена");
+			this.setFooter("Summarization was not started");
 			return;
 		}
 		try {
 			this.controller.abortSummary();
-			this.setFooter("Суммаризация прервана");
+			this.setFooter("Summarization aborted");
 		} catch (error) {
-			this.setFooter(`Не удалось прервать: ${error instanceof Error ? error.message : String(error)}`);
+			this.setFooter(`Failed to abort: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		this.summarizing = false;
 		this.busy = false;
@@ -217,7 +217,7 @@ export class TreeModal extends ModalPicker {
 		this.busy = true;
 		this.summarizing = options.summarize === true;
 		this.setFooter(
-			this.summarizing ? "суммаризирую брошенную ветку… Esc — прервать" : `перехожу к ${row.entry.id}…`,
+			this.summarizing ? "summarizing abandoned branch… Esc to abort" : `jumping to ${row.entry.id}…`,
 		);
 		const outcome = await this.controller.jump(row.entry.id, options);
 		this.busy = false;
@@ -232,16 +232,16 @@ export class TreeModal extends ModalPicker {
 				this.modalOptions.onClose?.();
 				return;
 			case "cancelled":
-				this.setFooter(outcome.aborted ? "summary прерван, лист не сдвинут" : "переход отменён");
+				this.setFooter(outcome.aborted ? "summary aborted, leaf not moved" : "jump cancelled");
 				return;
 			case "busy":
-				this.setFooter("Сессия занята: дождитесь ответа или прервите генерацию");
+				this.setFooter("Session busy: wait for completion or abort generation");
 				return;
 			case "unsupported":
-				this.setFooter("Этот ask-результат нельзя переоткрыть через RPC");
+				this.setFooter("This ask result cannot be reopened over RPC");
 				return;
 			case "failed":
-				this.setFooter(`Ошибка: ${outcome.error}`);
+				this.setFooter(`Error: ${outcome.error}`);
 		}
 	}
 

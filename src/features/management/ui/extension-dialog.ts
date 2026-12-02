@@ -73,7 +73,7 @@ export class ExtensionDialogModal {
 				items,
 				height: 10,
 				initialIndex: 1,
-				footer: "↑/↓ — выбор · Enter — подтвердить · y/n · Esc — отмена",
+				footer: "↑/↓ select · Enter confirm · y/n · Esc cancel",
 				onActivate: (item) => this.respond({ kind: "confirmed", confirmed: item.id === "yes" }),
 				onCancel: () => this.respond({ kind: "cancelled" }),
 				onKey: (key) => {
@@ -110,8 +110,8 @@ export class ExtensionDialogModal {
 			height: Math.min(26, Math.max(10, optionsList.length + 6)),
 			initialIndex: request.initialIndex ?? 0,
 			footer: isCheckbox
-				? "↑/↓ — выбор · Space — отметить · Enter — отправить · Esc — отмена"
-				: "↑/↓ — выбор · Enter — выбрать · Esc — отмена",
+				? "↑/↓ select · Space toggle · Enter submit · Esc cancel"
+				: "↑/↓ select · Enter choose · Esc cancel",
 			onActivate: (item) => this.selectOption(item, isCheckbox, checked, markable),
 			onCancel: () => this.respond({ kind: "cancelled" }),
 			onKey: (key, picker) => {

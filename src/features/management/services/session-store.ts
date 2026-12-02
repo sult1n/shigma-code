@@ -17,8 +17,12 @@ export type SessionSummary = {
 	cwd: string;
 	/** ISO timestamp из заголовка. */
 	timestamp: string;
-	/** mtime в мс — для сортировки «свежие сверху». */
+	/** mtime файла (не используется для сортировки списка). */
 	modified: number;
+	/** Время создания сессии (header timestamp). */
+	createdAt: number;
+	/** Время последнего отправленного пользователем промпта. */
+	lastUserPromptAt?: number;
 	size: number;
 	title?: string;
 	model?: string;
@@ -133,6 +137,15 @@ function normalizeWhitespace(text: string): string {
 	return text.replace(/\s+/g, " ").trim();
 }
 
+function timestampOf(value: unknown, fallback: number): number {
+	if (typeof value === "number" && Number.isFinite(value)) return value;
+	if (typeof value === "string") {
+		const parsed = Date.parse(value);
+		if (Number.isFinite(parsed)) return parsed;
+	}
+	return fallback;
+}
+
 function previewOf(text: string, max = 120): string {
 	const clean = normalizeWhitespace(text);
 	return clean.length <= max ? clean : `${clean.slice(0, max - 1)}…`;
@@ -172,6 +185,7 @@ export function readSessionSummary(path: string, maxFileBytes = 4 * 1024 * 1024)
 	let firstAssistant = "";
 	let messageCount = 0;
 	let start = 0;
+	let lastUserPromptAt: number | undefined;
 
 	for (let index = 0; index < lines.length; index += 1) {
 		const line = lines[index]!.trim();
@@ -201,7 +215,10 @@ export function readSessionSummary(path: string, maxFileBytes = 4 * 1024 * 1024)
 			const message = (record.message ?? {}) as Record<string, unknown>;
 			const role = typeof message.role === "string" ? message.role : "";
 			const text = textFromContent(message.content);
-			if (role === "user" && !firstPrompt) firstPrompt = text;
+			if (role === "user") {
+				lastUserPromptAt = timestampOf(record.timestamp ?? message.timestamp, stat.mtimeMs);
+				if (!firstPrompt) firstPrompt = text;
+			}
 			if (role === "assistant" && !firstAssistant) firstAssistant = text;
 			if (role === "assistant" && typeof message.model === "string" && message.model) model = message.model;
 			if (role === "assistant" && typeof message.thinkingLevel === "string") thinkingLevel = message.thinkingLevel;
@@ -227,12 +244,15 @@ export function readSessionSummary(path: string, maxFileBytes = 4 * 1024 * 1024)
 	if (typeof header.title === "string" && header.title.trim()) title = title || header.title.trim();
 	if (start === 0 && messageCount === 0 && !title) return undefined;
 
+	const createdAt = timestampOf(header.timestamp, stat.mtimeMs);
 	return {
 		path,
 		id: header.id,
 		cwd: header.cwd,
 		timestamp: typeof header.timestamp === "string" ? header.timestamp : new Date(stat.mtimeMs).toISOString(),
 		modified: stat.mtimeMs,
+		createdAt,
+		lastUserPromptAt,
 		size: stat.size,
 		title,
 		model,
@@ -285,7 +305,14 @@ export function indexSessions(options: SessionIndexOptions = {}): SessionSummary
 		const summary = readSessionSummary(file, options.maxFileBytes);
 		if (summary) summaries.push(summary);
 	}
-	summaries.sort((a, b) => b.modified - a.modified);
+	summaries.sort((a, b) => {
+		const aPrompt = a.lastUserPromptAt;
+		const bPrompt = b.lastUserPromptAt;
+		if (aPrompt !== undefined && bPrompt !== undefined && aPrompt !== bPrompt) return bPrompt - aPrompt;
+		if (aPrompt !== undefined && bPrompt === undefined) return -1;
+		if (aPrompt === undefined && bPrompt !== undefined) return 1;
+		return b.createdAt - a.createdAt;
+	});
 	return summaries.slice(0, limit);
 }
 
@@ -303,8 +330,8 @@ export function formatSessionRow(summary: SessionSummary): { title: string; desc
 		return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 	})();
 	const project = summary.cwd.split(/[\\/]+/).filter(Boolean).pop() ?? summary.cwd;
-	const title = summary.title || summary.preview || "(пустая сессия)";
-	const description = [stamp, project, summary.model ?? "модель ?", `${summary.messageCount} сообщ.`].join(" · ");
+	const title = summary.title || summary.preview || "(empty session)";
+	const description = [stamp, project, summary.model ?? "model ?", `${summary.messageCount} msgs`].join(" · ");
 	return { title, description };
 }
 
@@ -374,7 +401,7 @@ export async function openSessionSafely(target: OpenSessionTarget, deps: OpenSes
 				if (result.cancelled) return { status: "cancelled", sessionDir };
 				return { status: "opened", sessionDir, sessionFile: target.sessionFile };
 			}
-			if (!sessionDir) return { status: "failed", sessionDir, error: "не указан sessionDir или sessionFile" };
+			if (!sessionDir) return { status: "failed", sessionDir, error: "sessionDir or sessionFile is required" };
 			const result = await deps.actions.openSession(sessionDir, provider, modelId);
 			if (result.cancelled) return { status: "cancelled", sessionDir };
 			return {

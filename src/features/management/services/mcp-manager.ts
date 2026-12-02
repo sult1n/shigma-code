@@ -123,7 +123,7 @@ export function readMcpConfigFile(path: string, scope: McpScope, source: McpSour
 		return base;
 	}
 	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-		base.error = "корень mcp.json должен быть объектом";
+		base.error = "mcp.json root must be an object";
 		return base;
 	}
 	const record = parsed as Record<string, unknown>;
@@ -135,7 +135,7 @@ export function readMcpConfigFile(path: string, scope: McpScope, source: McpSour
 			}
 		}
 	} else if (servers !== undefined) {
-		base.error = "mcpServers должен быть объектом";
+		base.error = "mcpServers must be an object";
 	}
 	base.enabledServers = stringList(record.enabledServers);
 	base.disabledServers = stringList(record.disabledServers);
@@ -317,14 +317,14 @@ export type SetMcpEnabledResult = {
 	const paths = options.paths ?? resolveMcpPaths();
 	const before = readMcpSnapshot(paths);
 	const target = before.servers.find((server) => server.name === options.name);
-	if (!target) throw new Error(`MCP-сервер не найден: ${options.name}`);
+	if (!target) throw new Error(`MCP server not found: ${options.name}`);
 
 	const owned = target.source === "primary" && target.sourcePath === (target.scope === "user" ? paths.user : paths.project);
 	if (owned) {
 		const record = readJsonObject(target.sourcePath);
 		const servers = ensureServers(record);
 		const config = servers[options.name];
-		if (!config) throw new Error(`MCP-сервер не найден в ${target.sourcePath}: ${options.name}`);
+		if (!config) throw new Error(`MCP server not found in ${target.sourcePath}: ${options.name}`);
 		config.enabled = options.enabled;
 		writeJsonAtomic(target.sourcePath, record);
 		// Убираем устаревший user- override, иначе он перебьёт прямое значение.
@@ -405,13 +405,13 @@ export async function applyMcpAndRestart(options: McpRestartOptions): Promise<Mc
 			await oldActions.waitForReady(options.readyTimeoutMs ?? 10_000);
 			sessionFile = (await oldActions.getState()).sessionFile;
 		} catch (error) {
-			options.log?.(`не удалось прочитать sessionFile: ${error instanceof Error ? error.message : String(error)}`);
+			options.log?.(`failed to read sessionFile: ${error instanceof Error ? error.message : String(error)}`);
 		} finally {
 			oldActions.dispose();
 		}
 	}
 
-	options.log?.("останавливаю RPC-воркер");
+	options.log?.("stopping RPC worker");
 	await options.current.stop(timeoutMs);
 
 	const worker = await options.start();
@@ -432,7 +432,7 @@ export async function applyMcpAndRestart(options: McpRestartOptions): Promise<Mc
 				restored = true;
 			}
 		} catch (error) {
-			options.log?.(`open_session не удался, пробую switch_session: ${error instanceof Error ? error.message : String(error)}`);
+			options.log?.(`open_session failed, trying switch_session: ${error instanceof Error ? error.message : String(error)}`);
 			await actions.switchSession(sessionFile);
 			restored = true;
 		}
@@ -441,7 +441,7 @@ export async function applyMcpAndRestart(options: McpRestartOptions): Promise<Mc
 	}
 
 	const snapshot = readMcpSnapshot(paths);
-	options.log?.(`MCP: активно ${snapshot.activeCount} из ${snapshot.servers.length}`);
+	options.log?.(`MCP: ${snapshot.activeCount} active of ${snapshot.servers.length}`);
 	return {
 		snapshot,
 		activeCount: snapshot.activeCount,

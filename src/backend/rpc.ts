@@ -111,7 +111,7 @@ export class OmpRpcBackend implements Backend {
 		});
 		child.on("exit", (code, signal) => {
 			this.watchdog?.handleExit(code, signal ?? undefined, this.disposed);
-			if (!this.disposed) this.emit({ type: "notice", level: code === 0 ? "info" : "error", text: `omp завершился (код ${code})` });
+			if (!this.disposed) this.emit({ type: "notice", level: code === 0 ? "info" : "error", text: `omp exited (code ${code})` });
 		});
 		this.watchdog?.markSpawned();
 		this.send({ type: "negotiate_protocol", protocolVersion: PROTOCOL_VERSION });
@@ -134,7 +134,7 @@ export class OmpRpcBackend implements Backend {
 	/** `!cmd` → bash (excludeFromContext:false), `!!cmd` → true, если хост поддерживает. */
 	shell(command: string, options: { excludeFromContext: boolean }): void {
 		if (options.excludeFromContext && !this.supportsExclude) {
-			this.emit({ type: "notice", level: "warn", text: "omp не поддерживает bash excludeFromContext" });
+			this.emit({ type: "notice", level: "warn", text: "omp does not support bash excludeFromContext" });
 			return;
 		}
 		const id = this.nextId("shell");
@@ -204,7 +204,7 @@ export class OmpRpcBackend implements Backend {
 				this.send({ type: "get_entries", id: this.nextId("entries") });
 				return;
 			default:
-				this.emit({ type: "notice", level: "warn", text: `/${name} не поддержан` });
+				this.emit({ type: "notice", level: "warn", text: `/${name} is not supported` });
 		}
 	}
 
@@ -273,7 +273,7 @@ export class OmpRpcBackend implements Backend {
 		try {
 			frame = JSON.parse(line) as Frame;
 		} catch {
-			this.options.log?.(`битый кадр: ${line.slice(0, 120)}`);
+			this.options.log?.(`bad frame: ${line.slice(0, 120)}`);
 			return;
 		}
 		this.handleFrame(frame);
@@ -620,7 +620,7 @@ export class OmpRpcBackend implements Backend {
 		const command = String(frame.command ?? "");
 		if (frame.success === false) {
 			const error = (frame.error ?? {}) as Frame;
-			this.emit({ type: "notice", level: "error", text: `${command}: ${String(error.message ?? "ошибка")}` });
+			this.emit({ type: "notice", level: "error", text: `${command}: ${String(error.message ?? "error")}` });
 			return;
 		}
 		const data = (frame.data ?? {}) as Frame;
@@ -677,7 +677,7 @@ export class OmpRpcBackend implements Backend {
 		if (command === "get_model_picker") {
 			const data = (frame.data ?? {}) as Frame;
 			const rows = Array.isArray(data.rows) ? data.rows : [];
-			this.emit({ type: "notice", level: "info", text: `Моделей: ${rows.length}` });
+			this.emit({ type: "notice", level: "info", text: `Models: ${rows.length}` });
 		}
 	}
 }

@@ -5,17 +5,29 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
 	AutocompleteController,
+	BUILTIN_COMMANDS,
 	applyCompletion,
 	autocompleteWindow,
 	buildCommandIndex,
 	buildFileIndex,
 	commandItems,
 	detectTrigger,
+	fileItems,
 	searchCommands,
 	searchFiles,
 } from "../services/autocomplete.ts";
+import {
+	AUTOCOMPLETE_DEFAULT_WIDTH,
+	AUTOCOMPLETE_FOOTER_HINT,
+	AUTOCOMPLETE_TITLE_WIDTH,
+	autocompleteFooterCount,
+	autocompletePopupWidth,
+	autocompleteRowParts,
+	autocompleteTitleWidth,
+} from "../ui/autocomplete-popup.ts";
 import { fuzzyScore } from "../services/fuzzy.ts";
 import { builtinCatalog, SUPPORTED_COMMANDS } from "../../../format/commands.ts";
+import { DEFAULT_THEME_TOKENS } from "../types.ts";
 
 test("fuzzy: subsequence, границы слов и регистр", () => {
 	assert.ok((fuzzyScore("mod", "model") ?? -1) > (fuzzyScore("mod", "сommodore") ?? -1));
@@ -35,6 +47,43 @@ test("каталог: все слэш-команды и алиасы, котор
 		assert.ok(names.has(name), `/${name} есть в каталоге автокомплита`);
 		assert.ok(SUPPORTED_COMMANDS.has(name), `/${name} обрабатывается commandFrom`);
 	}
+});
+
+test("каталог: видимые имена и описания только на английском", () => {
+	const cyrillic = /[\u0400-\u04ff]/;
+	for (const command of [...builtinCatalog(), ...BUILTIN_COMMANDS]) {
+		assert.doesNotMatch(command.name, cyrillic, `имя /${command.name}`);
+		assert.doesNotMatch(command.description ?? "", cyrillic, `описание /${command.name}`);
+	}
+	const directory = fileItems(
+		[{ path: "/w/src", relative: "src", name: "src", isDir: true }],
+		"",
+	)[0];
+	assert.equal(directory?.description, "directory");
+});
+
+test("autocomplete popup: ширина, строка и подсказка совпадают с макетом", () => {
+	assert.equal(AUTOCOMPLETE_DEFAULT_WIDTH, 72);
+	assert.equal(autocompletePopupWidth(120), 72);
+	assert.equal(autocompletePopupWidth(60), 56);
+	assert.equal(autocompleteFooterCount(0, 26), "1/26 ↑ ↓");
+	assert.equal(autocompleteFooterCount(25, 26), "26/26 ↑ ↓");
+	assert.equal(AUTOCOMPLETE_FOOTER_HINT, "Tab complete · Enter run · Esc hide");
+	assert.equal(autocompleteTitleWidth("slash", ["/model", "/sessions"]), AUTOCOMPLETE_TITLE_WIDTH);
+	assert.equal(autocompleteTitleWidth("mention", ["src/features/management"]), "src/features/management".length);
+
+	const item = { id: "cmd:model", title: "/model", description: "select model and thinking level" };
+	const parts = autocompleteRowParts(item, true, 71, DEFAULT_THEME_TOKENS);
+	assert.equal(parts[0]?.text, "▸ ");
+	assert.equal(parts[0]?.fg, DEFAULT_THEME_TOKENS.accent);
+	assert.equal(parts[1]?.text, "/model".padEnd(AUTOCOMPLETE_TITLE_WIDTH));
+	assert.equal(parts[1]?.bold, true);
+	assert.equal(parts[2]?.fg, DEFAULT_THEME_TOKENS.muted);
+	assert.match(parts[2]?.text ?? "", /^  select model/);
+
+	const idle = autocompleteRowParts(item, false, 71, DEFAULT_THEME_TOKENS);
+	assert.equal(idle[0]?.text, "  ");
+	assert.equal(idle[1]?.bold, false);
 });
 
 test("autocomplete: / открывает список сразу, /models есть в каталоге", () => {
@@ -117,7 +166,7 @@ test("autocomplete: контроллер принимает /model и @file", ()
 	});
 	const slash = controller.update("/mod");
 	assert.equal(slash?.items[0]?.title, "/model");
-	assert.match(slash?.items[0]?.description ?? "", /модель/);
+	assert.match(slash?.items[0]?.description ?? "", /select model/);
 	const accepted = controller.accept("/mod");
 	assert.deepEqual(accepted, { text: "/model ", cursor: 7 });
 

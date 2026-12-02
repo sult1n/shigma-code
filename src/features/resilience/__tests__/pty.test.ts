@@ -142,7 +142,7 @@ test("PTY crash: RPC disconnected → R рестарт на той же сесс
 		await app.key("l");
 		await app.wait((s) => s.has("RPC logs"));
 		await app.key("end");
-		await app.wait((s) => s.has("omp завершился"));
+		await app.wait((s) => s.has("omp exited"));
 	} finally {
 		await app.close();
 	}

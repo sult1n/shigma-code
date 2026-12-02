@@ -33,7 +33,7 @@ export class InputModal extends ModalFrame {
 			height: options.multiline ? 14 : 9,
 			footer:
 				options.footer ??
-				(options.multiline ? "Enter — новая строка · Ctrl+Enter — отправить · Esc — отмена" : "Enter — применить · Esc — отмена"),
+				(options.multiline ? "Enter newline · Ctrl+Enter submit · Esc cancel" : "Enter apply · Esc cancel"),
 		});
 		this.inputOptions = options;
 		this.value = options.initial ?? "";

@@ -71,4 +71,6 @@ test("extension UI: presentation и обязательная отмена form/a
 	assert.equal(mustCancelUnsupported({ id: "1", method: "select", title: "" }), false);
 	assert.equal(presentationText({ id: "1", method: "notify", title: "t", message: "hello" }), "hello");
 	assert.equal(presentationText({ id: "1", method: "open_url", title: "t", url: "https://x" }), "https://x");
+	assert.equal(presentationText({ id: "1", method: "setWidget", title: "" }), "");
+	assert.equal(presentationText({ id: "1", method: "setWidget", title: "", text: "Build passed" }), "Build passed");
 });

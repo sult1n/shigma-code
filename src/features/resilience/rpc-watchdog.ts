@@ -162,7 +162,7 @@ export class RpcWatchdog {
 			this.update({ status: "stopped", exitCode: code, signal });
 			return;
 		}
-		this.log.push("error", `omp завершился: code=${code ?? "null"}${signal ? ` signal=${signal}` : ""}`);
+		this.log.push("error", `omp exited: code=${code ?? "null"}${signal ? ` signal=${signal}` : ""}`);
 		this.update({ status: "disconnected", exitCode: code, signal, error: `exit code ${code ?? "null"}` });
 	}
 
@@ -191,28 +191,28 @@ export class RpcWatchdog {
 	async restart(): Promise<RestartReport> {
 		if (this.restarting) return this.restarting;
 		if (!this.options.restarter) {
-			const report: RestartReport = { ok: false, sessionRestored: false, error: "restarter не подключён", durationMs: 0 };
+			const report: RestartReport = { ok: false, sessionRestored: false, error: "restarter is not connected", durationMs: 0 };
 			this.update({ status: "disconnected", error: report.error });
 			return report;
 		}
 		const started = this.now();
 		this.update({ status: "restarting" });
-		this.log.push("info", "перезапуск RPC на той же сессии");
+		this.log.push("info", "restarting RPC on the same session");
 		this.restarting = (async () => {
 			try {
 				const report = await this.options.restarter!(undefined);
 				if (report.ok) {
 					this.update({ status: "ready", restarts: this.state.restarts + 1, error: undefined, readyAt: this.now() });
-					this.log.push("info", `RPC перезапущен за ${report.durationMs} мс${report.sessionRestored ? ", сессия восстановлена" : ""}`);
+					this.log.push("info", `RPC restarted in ${report.durationMs}ms${report.sessionRestored ? ", session restored" : ""}`);
 				} else {
 					this.update({ status: "disconnected", error: report.error ?? "restart failed" });
-					this.log.push("error", `рестарт не удался: ${report.error ?? "unknown"}`);
+					this.log.push("error", `restart failed: ${report.error ?? "unknown"}`);
 				}
 				return report;
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				this.update({ status: "disconnected", error: message });
-				this.log.push("error", `рестарт не удался: ${message}`);
+				this.log.push("error", `restart failed: ${message}`);
 				return { ok: false, sessionRestored: false, error: message, durationMs: this.now() - started };
 			} finally {
 				this.restarting = undefined;
@@ -320,7 +320,7 @@ export async function restartOnSameSession(options: RestartSameSessionOptions): 
 	try {
 		await options.current.stop();
 	} catch (error) {
-		options.log?.push("warn", `старый RPC не остановился: ${error instanceof Error ? error.message : String(error)}`);
+		options.log?.push("warn", `old RPC did not stop: ${error instanceof Error ? error.message : String(error)}`);
 	}
 
 	const worker = await options.start();
@@ -367,7 +367,7 @@ export async function restartOnSameSession(options: RestartSameSessionOptions): 
 					durationMs: Date.now() - started,
 				};
 			}
-			options.log?.push("warn", `open_session не удался, сработал switch_session: ${error instanceof Error ? error.message : String(error)}`);
+			options.log?.push("warn", `open_session failed, switch_session succeeded: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 	return {

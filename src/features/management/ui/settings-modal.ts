@@ -68,7 +68,7 @@ export class SettingsModal extends ModalPicker {
 			const next = cycleTheme(current, this.modalOptions.themes, direction);
 			this.update({ theme: next });
 			this.modalOptions.onTheme?.(next);
-			this.modalOptions.onNotice?.(`Тема: ${next}`);
+			this.modalOptions.onNotice?.(`Theme: ${next}`);
 			return;
 		}
 		const key = row.key as keyof ManagementSettings;
@@ -78,7 +78,7 @@ export class SettingsModal extends ModalPicker {
 			if (key === "autoCompaction") await this.modalOptions.actions?.setAutoCompaction(next);
 			if (key === "autoRetry") await this.modalOptions.actions?.setAutoRetry(next);
 		} catch (error) {
-			this.setFooter(`RPC не применил ${row.label}: ${error instanceof Error ? error.message : String(error)}`);
+			this.setFooter(`RPC did not apply ${row.label}: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 

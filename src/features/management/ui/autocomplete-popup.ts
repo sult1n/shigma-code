@@ -8,7 +8,45 @@
 import { BoxRenderable, TextRenderable, type CliRenderer, type MouseEvent } from "@opentui/core";
 import type { PickerItem, ThemeTokens } from "../types.ts";
 import { autocompleteWindow, type AutocompleteState } from "../services/autocomplete.ts";
-import { rule, styled, truncate, type Part } from "./styled.ts";
+import { padEnd, rule, styled, truncate, type Part } from "./styled.ts";
+
+export const AUTOCOMPLETE_DEFAULT_WIDTH = 72;
+export const AUTOCOMPLETE_TITLE_WIDTH = 15;
+export const AUTOCOMPLETE_FOOTER_HINT = "Tab complete · Enter run · Esc hide";
+
+/** Ширина попапа: 72 колонки или на четыре меньше renderer'а, если он уже. */
+export function autocompletePopupWidth(rendererWidth: number, preferred = AUTOCOMPLETE_DEFAULT_WIDTH): number {
+	return Math.max(1, Math.min(preferred, Math.floor(rendererWidth) - 4));
+}
+
+export function autocompleteFooterCount(selected: number, total: number): string {
+	return `${selected + 1}/${total} ↑ ↓`;
+}
+
+/** Команды выравниваем по 15ch, пути файлов не обрезаем без нужды. */
+export function autocompleteTitleWidth(kind: "slash" | "mention", titles: readonly string[]): number {
+	if (kind === "slash") return AUTOCOMPLETE_TITLE_WIDTH;
+	const longest = titles.reduce((max, title) => Math.max(max, title.length), 0);
+	return Math.min(40, Math.max(AUTOCOMPLETE_TITLE_WIDTH, longest));
+}
+
+/** Чистые части строки popup — для отрисовки и тестов. */
+export function autocompleteRowParts(
+	item: PickerItem,
+	selected: boolean,
+	innerWidth: number,
+	theme: ThemeTokens,
+	titleWidth = AUTOCOMPLETE_TITLE_WIDTH,
+): Part[] {
+	const title = padEnd(item.title, titleWidth);
+	const room = Math.max(0, innerWidth - 2 - 2 - titleWidth - 2);
+	const parts: Part[] = [
+		{ text: selected ? "▸ " : "  ", fg: theme.accent, bold: selected },
+		{ text: title, fg: theme.fg, bold: selected },
+	];
+	if (item.description) parts.push({ text: `  ${truncate(item.description, room)}`, fg: theme.muted });
+	return parts;
+}
 
 export type AutocompletePopupOptions = {
 	width?: number;
@@ -43,7 +81,7 @@ export class AutocompletePopup {
 			position: "absolute",
 			zIndex: 150,
 			flexDirection: "column",
-			width: Math.min(options.width ?? 62, Math.max(20, renderer.width - 4)),
+			width: autocompletePopupWidth(renderer.width, options.width),
 			height: 3,
 			// Не рамка: только тонкая акцентная полоса слева.
 			border: ["left"],
@@ -97,6 +135,7 @@ export class AutocompletePopup {
 		this.root.height = items.length + 2;
 		this.layout(items.length + 2);
 		const surface = surfaceColor(this.theme);
+		const titleWidth = autocompleteTitleWidth(this.state.trigger.kind, items.map((item) => item.title));
 
 		const separator = new TextRenderable(this.renderer, {
 			content: rule(this.innerWidth),
@@ -119,14 +158,7 @@ export class AutocompletePopup {
 				paddingX: 1,
 				backgroundColor: isSelected ? this.theme.userBg : surface,
 			});
-			const parts: Part[] = [
-				{ text: isSelected ? "▸ " : "  ", fg: this.theme.accent, bold: isSelected },
-				{ text: item.title, fg: this.theme.fg, bold: true },
-			];
-			if (item.description) {
-				const room = Math.max(0, this.innerWidth - 2 - 2 - item.title.length - 2);
-				parts.push({ text: `  ${truncate(item.description, room)}`, fg: this.theme.muted });
-			}
+			const parts = autocompleteRowParts(item, isSelected, this.innerWidth, this.theme, titleWidth);
 			row.add(new TextRenderable(this.renderer, { content: styled(parts), wrapMode: "none", truncate: true }));
 			row.onMouseDown = () => this.options.onPick?.(item, absoluteIndex);
 			row.onMouseScroll = (event: MouseEvent) => {
@@ -146,16 +178,13 @@ export class AutocompletePopup {
 		});
 		footer.add(
 			new TextRenderable(this.renderer, {
-				content: styled([{ text: `${visible.selected + 1}/${this.state.items.length}`, fg: this.theme.dim }]),
+				content: styled([{ text: autocompleteFooterCount(visible.selected, this.state.items.length), fg: this.theme.dim }]),
 				wrapMode: "none",
 			}),
 		);
 		footer.add(
 			new TextRenderable(this.renderer, {
-				content: styled([
-					{ text: "↑ ↓ · ", fg: this.theme.dim },
-					{ text: "Tab", fg: this.theme.muted },
-				]),
+				content: styled([{ text: AUTOCOMPLETE_FOOTER_HINT, fg: this.theme.muted }]),
 				wrapMode: "none",
 			}),
 		);
@@ -174,8 +203,7 @@ export class AutocompletePopup {
 		if (this.destroyed) return;
 		const height = Math.max(3, explicitHeight ?? this.root.height);
 		const composerRows = this.composerRowsValue ?? this.options.composerRows ?? 3;
-		const maxWidth = Math.max(20, this.renderer.width - 4);
-		this.root.width = Math.min(this.options.width ?? 62, maxWidth);
+		this.root.width = autocompletePopupWidth(this.renderer.width, this.options.width);
 		this.root.left = 2;
 		// Разделитель всегда во всю внутреннюю ширину, в том числе после resize.
 		if (this.separator) this.separator.content = rule(this.innerWidth);

@@ -43,6 +43,8 @@ export type ManagementControllerOptions = {
 	onTheme?: (theme: string) => void;
 	onNotice?: (message: string) => void;
 	onEditorText?: (text: string) => void;
+	/** Called after a session is opened/created; undefined = new session. */
+	onSessionChanged?: (session: import("./services/session-store.ts").SessionSummary | undefined) => void;
 	/** Перезапуск RPC-воркера с сохранением сессии (см. applyMcpAndRestart). */
 	onMcpReconnect?: () => Promise<McpReconnectResult>;
 };
@@ -131,33 +133,33 @@ export class ManagementController {
 			case "new":
 				return this.run(async () => {
 					const result = await this.actions.newSession();
-					this.notice(result.cancelled ? "Новая сессия отменена расширением" : "Новая сессия");
+					this.notice(result.cancelled ? "New session cancelled by extension" : "New session");
 				});
 			case "fork":
 				return this.run(async () => {
 					const result = await this.actions.fork();
-					this.notice(result.cancelled ? "Fork отменён" : "Сессия форкнута");
+					this.notice(result.cancelled ? "Fork cancelled" : "Session forked");
 				});
 			case "compact":
 				return this.run(async () => {
-					this.notice("Сжимаю контекст…");
+					this.notice("Compacting context…");
 					await this.actions.compact(argument || undefined);
-					this.notice("Контекст сжат");
+					this.notice("Context compacted");
 				});
 			case "clear":
 				return this.run(async () => {
 					const result = await this.actions.clearContext();
-					this.notice(`Контекст очищен (${result.droppedCount} сообщений)`);
+					this.notice(`Context cleared (${result.droppedCount} messages)`);
 				});
 			case "export":
 				return this.run(async () => {
 					const result = await this.actions.exportHtml(argument || undefined);
-					this.notice(`Экспорт: ${result.path}`);
+					this.notice(`Export: ${result.path}`);
 				});
 			case "handoff":
 				return this.run(async () => {
 					const result = await this.actions.handoff(argument || undefined);
-					this.notice(result?.savedPath ? `Handoff: ${result.savedPath}` : "Handoff завершён");
+					this.notice(result?.savedPath ? `Handoff: ${result.savedPath}` : "Handoff complete");
 				});
 			default:
 				return false;
@@ -260,7 +262,7 @@ export class ManagementController {
 			actions: this.actions,
 			cwd: this.options.cwd,
 			sessionsRoot: this.options.sessionsRoot,
-			onSessionChanged: (session) => this.notice(`Session: ${session.title || session.preview || session.id.slice(0, 8)}`),
+			onSessionChanged: (session) => this.options.onSessionChanged?.(session),
 			onNotice: (message) => this.notice(message),
 			onClose: () => this.clearModal("sessions"),
 		});

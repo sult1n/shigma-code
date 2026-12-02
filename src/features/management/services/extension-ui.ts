@@ -92,11 +92,14 @@ export function presentationText(request: ExtensionUiRequest): string {
 		case "setTitle":
 			return request.title;
 		case "set_editor_text":
-			return "extension: текст в инпут";
+			return "extension: text inserted into input";
 		case "open_url":
 			return request.url ?? request.title;
-		case "setWidget":
-			return "extension widget";
+		case "setWidget": {
+			const candidates = [request.text, request.widget, request.content, request.message];
+			const value = candidates.find((item): item is string => typeof item === "string" && item.trim().length > 0);
+			return value ?? "";
+		}
 		default:
 			return request.title;
 	}

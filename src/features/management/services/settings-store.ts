@@ -95,13 +95,13 @@ export const SETTING_ROWS: ReadonlyArray<{
 	hint: string;
 	kind: "boolean" | "theme";
 }> = [
-	{ key: "theme", label: "Тема", hint: "←/→ сменить тему", kind: "theme" },
+	{ key: "theme", label: "Theme", hint: "←/→ change theme", kind: "theme" },
 	{ key: "autoCompaction", label: "Auto-compaction", hint: "set_auto_compaction", kind: "boolean" },
 	{ key: "autoRetry", label: "Auto-retry", hint: "set_auto_retry", kind: "boolean" },
-	{ key: "hideThinking", label: "Скрыть thinking", hint: "Ctrl+T", kind: "boolean" },
-	{ key: "collapseThinking", label: "Сворачивать thinking", hint: "одна строка в ленте", kind: "boolean" },
-	{ key: "showHeader", label: "Показывать шапку", hint: "маскот, модель, cwd", kind: "boolean" },
-	{ key: "showTools", label: "Показывать тулзы", hint: "однострочные tool-строки", kind: "boolean" },
+	{ key: "hideThinking", label: "Hide thinking", hint: "Ctrl+T", kind: "boolean" },
+	{ key: "collapseThinking", label: "Collapse thinking", hint: "one line in the feed", kind: "boolean" },
+	{ key: "showHeader", label: "Show header", hint: "mascot, model, cwd", kind: "boolean" },
+	{ key: "showTools", label: "Show tools", hint: "one-line tool rows", kind: "boolean" },
 ];
 
 /** Строки для SettingsModal. */

@@ -60,7 +60,7 @@ test("design 120x36: /models — borderless bottom sheet + split preview", { tim
 		assert.ok(!hasCorner(screen), screen.join("\n"));
 		assert.ok(screen.some((line) => line.includes("Endpoint")), screen.join("\n"));
 		assert.ok(screen.some((line) => line.includes("Thinking")), screen.join("\n"));
-		assert.ok(screen.some((line) => line.includes("Что такое claudex")), "лента видна над шторкой");
+		assert.ok(screen.some((line) => line.includes("What is claudex")), "лента видна над шторкой");
 		const info = bottomInfo(screen);
 		assert.ok(info.first.includes("deepseek/"), info.first);
 		assert.ok(info.second.includes("MCP:"), info.second);
@@ -135,7 +135,7 @@ test("design: autocomplete is borderless", { timeout: 60_000 }, async () => {
 		await app.type("/");
 		const screen = await app.waitForText("/compact");
 		assert.ok(!hasCorner(screen), screen.join("\n"));
-		assert.ok(screen.some((line) => line.includes("↑ ↓ · Tab")), screen.join("\n"));
+		assert.ok(screen.some((line) => line.includes("Tab complete · Enter run · Esc hide")), screen.join("\n"));
 	} finally {
 		await app.close();
 		rmSync(agentRoot, { recursive: true, force: true });

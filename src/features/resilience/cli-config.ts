@@ -27,19 +27,19 @@ export type CliOptions = {
 };
 
 export const HELP_TEXT = [
-	"shigma code — TUI поверх omp",
+	"shigma code — TUI over omp",
 	"",
 	"Usage: shigma [options] [prompt]   (alias: shigma-code)",
 	"",
-	"  -c, --continue            продолжить последнюю сессию текущей директории",
-	"  -r, --resume <id>         открыть сессию по id или пути",
-	"  -m, --model <provider/id> стартовая модель",
-	"  -p, --print <prompt>      одноразовый prompt (print-режим)",
-	"      --theme <id>          тема оформления",
-	"      --mock                детерминированный mock-бэкенд",
-	"      --config <path>       путь к config.json",
-	"  -h, --help                эта справка",
-	"  -v, --version             версия",
+	"  -c, --continue            continue the latest session in this directory",
+	"  -r, --resume <id>         open a session by id or path",
+	"  -m, --model <provider/id> starting model",
+	"  -p, --print <prompt>      one-shot prompt (print mode)",
+	"      --theme <id>          color theme",
+	"      --mock                deterministic mock backend",
+	"      --config <path>       config.json path",
+	"  -h, --help                show this help",
+	"  -v, --version             print version",
 ].join("\n");
 
 function valueOf(arg: string): { key: string; value?: string } {
@@ -62,7 +62,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
 		if (inline !== undefined) return { value: inline, next: index };
 		const candidate = argv[index + 1];
 		if (candidate === undefined || candidate.startsWith("-")) {
-			options.errors.push(`${flag} требует значение`);
+			options.errors.push(`${flag} requires a value`);
 			return { next: index };
 		}
 		return { value: candidate, next: index + 1 };
@@ -121,7 +121,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
 				options.version = true;
 				break;
 			default:
-				if (raw.startsWith("-")) options.errors.push(`неизвестный флаг ${raw}`);
+				if (raw.startsWith("-")) options.errors.push(`unknown flag ${raw}`);
 				else options.positional.push(raw);
 		}
 	}

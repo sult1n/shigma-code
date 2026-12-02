@@ -110,7 +110,7 @@ export class RpcActions {
 							const pending = this.pending.get(id);
 							if (!pending) return;
 							this.pending.delete(id);
-							reject(new RpcError(command.type, `таймаут ${timeoutMs} мс`, "timeout"));
+							reject(new RpcError(command.type, `timeout ${timeoutMs} ms`, "timeout"));
 						}, timeoutMs)
 					: undefined;
 			if (timer && typeof timer === "object" && "unref" in timer) timer.unref();
@@ -179,7 +179,7 @@ export class RpcActions {
 				timeoutMs > 0
 					? setTimeout(() => {
 							this.readyWaiters.delete(onReady);
-							reject(new RpcError("ready", `таймаут ${timeoutMs} мс`, "timeout"));
+							reject(new RpcError("ready", `timeout ${timeoutMs} ms`, "timeout"));
 						}, timeoutMs)
 					: undefined;
 			if (timer && typeof timer === "object" && "unref" in timer) timer.unref();
@@ -195,7 +195,7 @@ export class RpcActions {
 		this.disposed = true;
 		for (const pending of this.pending.values()) {
 			if (pending.timer) clearTimeout(pending.timer);
-			pending.reject(new RpcError(pending.command, "клиент закрыт", "disposed"));
+			pending.reject(new RpcError(pending.command, "client closed", "disposed"));
 		}
 		this.pending.clear();
 		this.readyWaiters.clear();
@@ -440,7 +440,7 @@ export class RpcActions {
 	private toError(frame: RpcFrame): RpcErrorType {
 		const command = typeof frame.command === "string" ? frame.command : "command";
 		const raw = frame.error;
-		let message = "неизвестная ошибка";
+		let message = "unknown error";
 		if (typeof raw === "string") message = raw;
 		else if (raw && typeof raw === "object" && typeof (raw as { message?: unknown }).message === "string") {
 			message = (raw as { message: string }).message;

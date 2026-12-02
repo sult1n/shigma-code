@@ -134,7 +134,7 @@ test("PTY /sessions: n создаёт новую сессию", async () => {
 	try {
 		await app.wait((s) => s.has("Рефакторинг авторизации"));
 		await app.key("n");
-		await app.wait((s) => s.has("Новая сессия"));
+		await app.wait((s) => s.has("New session"));
 	} finally {
 		await app.close();
 	}
@@ -168,7 +168,7 @@ test("PTY /mcp: статусы, Space и рестарт RPC на той же с�
 		await app.wait((s) => s.has("alpha: disabled"));
 		await app.key("r");
 		const after = await app.wait((s) => s.has("Active MCP: 0"));
-		assert.ok(after.has("сессия восстановлена"), after.lines().join("\n"));
+		assert.ok(after.has("session restored"), after.lines().join("\n"));
 	} finally {
 		await app.close();
 	}

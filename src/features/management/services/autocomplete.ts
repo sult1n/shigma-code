@@ -11,21 +11,21 @@ import { fuzzyRank, fuzzyScore } from "./fuzzy.ts";
 
 /** Встроенные команды omp, которые имеет смысл показывать в `/`. */
 export const BUILTIN_COMMANDS: readonly SlashCommandInfo[] = [
-	{ name: "model", source: "builtin", aliases: ["switch"], description: "выбрать модель и thinking level (Alt+P)" },
-	{ name: "sessions", source: "builtin", aliases: ["resume"], description: "список сессий, переключение" },
-	{ name: "tree", source: "builtin", description: "дерево веток диалога" },
-	{ name: "mcp", source: "builtin", description: "MCP-серверы: вкл/выкл и переподключение" },
-	{ name: "settings", source: "builtin", description: "тема, compaction, thinking, отображение" },
-	{ name: "new", source: "builtin", description: "новая сессия" },
-	{ name: "fork", source: "builtin", description: "форк текущей сессии" },
-	{ name: "compact", source: "builtin", description: "сжать контекст" },
-	{ name: "clear", source: "builtin", description: "очистить контекст на месте" },
-	{ name: "handoff", source: "builtin", description: "передать сессию в новую" },
-	{ name: "export", source: "builtin", description: "экспорт сессии в HTML" },
-	{ name: "name", source: "builtin", description: "переименовать сессию" },
-	{ name: "theme", source: "builtin", description: "сменить тему" },
-	{ name: "help", source: "builtin", description: "справка" },
-	{ name: "quit", source: "builtin", aliases: ["q", "exit"], description: "выход" },
+	{ name: "model", source: "builtin", aliases: ["switch"], description: "select model and thinking level (Alt+P)" },
+	{ name: "sessions", source: "builtin", aliases: ["resume"], description: "list and switch sessions" },
+	{ name: "tree", source: "builtin", description: "conversation branch tree" },
+	{ name: "mcp", source: "builtin", description: "MCP servers: toggle and reconnect" },
+	{ name: "settings", source: "builtin", description: "theme, compaction, thinking, display" },
+	{ name: "new", source: "builtin", description: "new session" },
+	{ name: "fork", source: "builtin", description: "fork current session" },
+	{ name: "compact", source: "builtin", description: "compact context" },
+	{ name: "clear", source: "builtin", description: "clear context in place" },
+	{ name: "handoff", source: "builtin", description: "hand off to a new session" },
+	{ name: "export", source: "builtin", description: "export session to HTML" },
+	{ name: "name", source: "builtin", description: "rename session" },
+	{ name: "theme", source: "builtin", description: "switch theme" },
+	{ name: "help", source: "builtin", description: "help" },
+	{ name: "quit", source: "builtin", aliases: ["q", "exit"], description: "quit" },
 ];
 
 export type CommandIndex = {
@@ -257,7 +257,7 @@ export function fileItems(files: readonly FileEntry[], query: string, limit = 30
 	return searchFiles(files, query, limit).map(({ entry }) => ({
 		id: `file:${entry.relative}`,
 		title: entry.relative,
-		description: entry.isDir ? "каталог" : undefined,
+		description: entry.isDir ? "directory" : undefined,
 		badge: entry.name,
 		payload: entry,
 	}));

@@ -92,7 +92,7 @@ export class McpModal extends ModalPicker {
 		}
 		if (key.name === "R" || (key.shift && key.name === "r")) {
 			this.reload();
-			this.setFooter("Список MCP обновлён из конфигов");
+			this.setFooter("MCP list refreshed from configs");
 			return true;
 		}
 		return false;
@@ -117,14 +117,14 @@ export class McpModal extends ModalPicker {
 				`${server.name}: ${next ? "enabled" : "disabled"} · ${result.mode === "entry" ? "in mcp.json" : "in user list"} · applies after r`,
 			);
 		} catch (error) {
-			this.setFooter(`Ошибка записи MCP: ${error instanceof Error ? error.message : String(error)}`);
+			this.setFooter(`MCP write error: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 
 	private async reconnect(): Promise<void> {
 		if (this.busy) return;
 		this.busy = true;
-		this.setFooter("перезапускаю RPC-воркер и возвращаю сессию…");
+		this.setFooter("restarting RPC worker and restoring session…");
 		try {
 			if (!this.modalOptions.onReconnect) {
 				this.reload();
@@ -136,12 +136,12 @@ export class McpModal extends ModalPicker {
 			this.setItems(this.snapshot.servers.map(serverItem), { keepSelection: true });
 			this.setTitle("MCP", `${this.snapshot.activeCount} active · ${this.snapshot.disabledCount} disabled`);
 			this.modalOptions.onSnapshot?.(this.snapshot);
-			const duration = result.durationMs !== undefined ? ` · ${result.durationMs} мс` : "";
-			const restored = result.sessionRestored === false ? " · сессия не восстановлена" : " · сессия восстановлена";
+			const duration = result.durationMs !== undefined ? ` · ${result.durationMs}ms` : "";
+			const restored = result.sessionRestored === false ? " · session not restored" : " · session restored";
 			this.setFooter(`RPC restarted${duration}${restored}. Active MCP: ${result.activeCount}`);
-			this.modalOptions.onNotice?.(`MCP: активно ${result.activeCount}`);
+			this.modalOptions.onNotice?.(`MCP: ${result.activeCount} active`);
 		} catch (error) {
-			this.setFooter(`Рестарт не удался: ${error instanceof Error ? error.message : String(error)}`);
+			this.setFooter(`Restart failed: ${error instanceof Error ? error.message : String(error)}`);
 		} finally {
 			this.busy = false;
 		}
@@ -160,7 +160,7 @@ export class McpModal extends ModalPicker {
 			{ text: `  ${source}`, fg: t.muted },
 			{ text: `  ${status}`, fg: server.enabled ? t.success : t.warn },
 		];
-		if (server.shadowed) parts.push({ text: "  перекрыт", fg: t.dim });
+		if (server.shadowed) parts.push({ text: "  shadowed", fg: t.dim });
 		return parts;
 	}
 }
