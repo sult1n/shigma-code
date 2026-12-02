@@ -49,6 +49,8 @@ export function autocompleteRowParts(
 }
 
 export type AutocompletePopupOptions = {
+	/** Если задан — попап живёт в обычном flex-потоке перед композером. */
+	host?: BoxRenderable;
 	width?: number;
 	maxVisible?: number;
 	/** Сколько строк занимает композер (для позиционирования). */
@@ -78,18 +80,19 @@ export class AutocompletePopup {
 		this.theme = theme;
 		this.options = options;
 		this.root = new BoxRenderable(renderer, {
-			position: "absolute",
-			zIndex: 150,
+			position: options.host ? undefined : "absolute",
+			zIndex: options.host ? 0 : 150,
 			flexDirection: "column",
 			width: autocompletePopupWidth(renderer.width, options.width),
-			height: 3,
+			height: 0,
 			// Не рамка: только тонкая акцентная полоса слева.
 			border: ["left"],
 			borderColor: theme.accent,
 			backgroundColor: surfaceColor(theme),
 			visible: false,
 		});
-		renderer.root.add(this.root);
+		if (options.host) options.host.add(this.root);
+		else renderer.root.add(this.root);
 		this.resizeHandler = () => this.layout();
 		renderer.on("resize", this.resizeHandler);
 	}
@@ -111,6 +114,7 @@ export class AutocompletePopup {
 	hide(): void {
 		this.state = null;
 		this.root.visible = false;
+		this.root.height = 0;
 		this.renderer.requestRender();
 	}
 
@@ -122,6 +126,7 @@ export class AutocompletePopup {
 	private render(): void {
 		if (!this.state || this.state.items.length === 0) {
 			this.root.visible = false;
+			this.root.height = 0;
 			this.renderer.requestRender();
 			return;
 		}
@@ -194,21 +199,31 @@ export class AutocompletePopup {
 		this.layout(items.length + 2);
 	}
 
+	private get popupWidth(): number {
+		return autocompletePopupWidth(this.renderer.width, this.options.width);
+	}
+
 	private get innerWidth(): number {
 		// Только левая граница (1 колонка), без горизонтальных отступов у коробки.
-		return Math.max(1, this.root.width - 1);
+		return Math.max(1, this.popupWidth - 1);
 	}
 
 	private layout(explicitHeight?: number): void {
 		if (this.destroyed) return;
 		const height = Math.max(3, explicitHeight ?? this.root.height);
-		const composerRows = this.composerRowsValue ?? this.options.composerRows ?? 3;
-		this.root.width = autocompletePopupWidth(this.renderer.width, this.options.width);
-		this.root.left = 2;
+		this.root.width = this.popupWidth;
 		// Разделитель всегда во всю внутреннюю ширину, в том числе после resize.
 		if (this.separator) this.separator.content = rule(this.innerWidth);
-		// Нижняя строка попапа — непосредственно над верхней линией композера.
-		this.root.top = Math.max(1, this.renderer.height - composerRows - height);
+		if (this.options.host) {
+			this.root.left = undefined;
+			this.root.top = undefined;
+			this.root.height = height;
+		} else {
+			const composerRows = this.composerRowsValue ?? this.options.composerRows ?? 3;
+			this.root.left = 2;
+			// Нижняя строка попапа — непосредственно над верхней линией композера.
+			this.root.top = Math.max(1, this.renderer.height - composerRows - height);
+		}
 		this.renderer.requestRender();
 	}
 

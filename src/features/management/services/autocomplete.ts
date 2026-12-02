@@ -39,7 +39,124 @@ function normalizeCommand(command: SlashCommandInfo): SlashCommandInfo {
 }
 
 /** TUI-команды omp, которые в этом клиенте не исполняются. */
-const DEAD_TUI_COMMANDS = new Set(["changelog", "browser", "dirs"]);
+const DEAD_TUI_COMMANDS = new Set([
+	"add-dir",
+	"advisor",
+	"app",
+	"auth",
+	"browser",
+	"changelog",
+	"computer",
+	"config",
+	"dirs",
+	"editor",
+	"login",
+	"logout",
+	"plugins",
+	"themes",
+	"update",
+	"upgrade",
+]);
+
+/** Порядок встроенных команд shigma-code при пустом query. */
+const BUILTIN_ORDER = [
+	"model",
+	"sessions",
+	"thinking",
+	"mcp",
+	"prompts",
+	"tree",
+	"theme",
+	"settings",
+	"logs",
+	"clear",
+	"copy",
+	"find",
+	"new",
+	"quit",
+] as const;
+
+/** Алиасы встроенных команд: держим рядом с каноническим именем. */
+const BUILTIN_ALIAS_TARGETS: Readonly<Record<string, string>> = {
+	exit: "quit",
+	models: "model",
+	q: "quit",
+	resume: "sessions",
+	rewind: "prompts",
+	switch: "model",
+};
+
+const BUILTIN_ORDER_INDEX = new Map<string, number>(
+	BUILTIN_ORDER.map((name, index) => [name, index] as const),
+);
+const BUILTIN_CANONICAL_NAMES = new Set<string>([
+	...BUILTIN_ORDER,
+	...BUILTIN_COMMANDS.map((command) => command.name),
+]);
+
+function isBuiltinCommand(command: SlashCommandInfo): boolean {
+	return (
+		command.source === "builtin" ||
+		BUILTIN_CANONICAL_NAMES.has(command.name) ||
+		BUILTIN_ALIAS_TARGETS[command.name] !== undefined
+	);
+}
+
+/**
+ * Разложить команды для пустого `/`: сначала канонические builtins в заданном
+ * порядке, затем остальные builtins, затем skill/mcp/file-команды по алфавиту.
+ * Алиасы (в том числе отдельными записями каталога) идут сразу за canonical.
+ */
+function orderCommands(commands: readonly SlashCommandInfo[]): SlashCommandInfo[] {
+	const aliasTargets = new Map<string, string>(Object.entries(BUILTIN_ALIAS_TARGETS));
+	for (const command of commands) {
+		for (const alias of command.aliases ?? []) {
+			if (alias === command.name || BUILTIN_CANONICAL_NAMES.has(alias)) continue;
+			if (!aliasTargets.has(alias)) aliasTargets.set(alias, command.name);
+		}
+	}
+
+	const groups = new Map<string, SlashCommandInfo[]>();
+	for (const command of commands) {
+		const key = aliasTargets.get(command.name) ?? command.name;
+		const group = groups.get(key);
+		if (group) group.push(command);
+		else groups.set(key, [command]);
+	}
+
+	const ordered = [...groups.entries()].sort(([keyA, groupA], [keyB, groupB]) => {
+		const builtinA = groupA.some(isBuiltinCommand);
+		const builtinB = groupB.some(isBuiltinCommand);
+		if (builtinA !== builtinB) return builtinA ? -1 : 1;
+		if (builtinA) {
+			const rankA = BUILTIN_ORDER_INDEX.get(keyA);
+			const rankB = BUILTIN_ORDER_INDEX.get(keyB);
+			if (rankA !== rankB) {
+				if (rankA === undefined) return 1;
+				if (rankB === undefined) return -1;
+				return rankA - rankB;
+			}
+		}
+		return keyA.localeCompare(keyB);
+	});
+
+	const result: SlashCommandInfo[] = [];
+	for (const [key, group] of ordered) {
+		group.sort((a, b) => {
+			if (a.name === key) return -1;
+			if (b.name === key) return 1;
+			return a.name.localeCompare(b.name);
+		});
+		result.push(...group);
+	}
+	// `/models` — главная видимая точка входа в каталог, ставим её первой.
+	const modelsIndex = result.findIndex((command) => command.name === "models");
+	if (modelsIndex > 0) {
+		const [models] = result.splice(modelsIndex, 1);
+		if (models) result.unshift(models);
+	}
+	return result;
+}
 
 /** Слить встроенные и серверный каталог; серверные записи побеждают по имени. */
 export function buildCommandIndex(catalog: readonly SlashCommandInfo[] = []): CommandIndex {
@@ -50,7 +167,7 @@ export function buildCommandIndex(catalog: readonly SlashCommandInfo[] = []): Co
 		if (!name || DEAD_TUI_COMMANDS.has(name)) continue;
 		byName.set(name, normalizeCommand({ ...command, name }));
 	}
-	const commands = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+	const commands = orderCommands([...byName.values()]);
 	return {
 		commands,
 		searchText(command) {

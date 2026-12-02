@@ -133,7 +133,7 @@ test("design: autocomplete is borderless", { timeout: 60_000 }, async () => {
 	const app = await boot(120, 36, agentRoot);
 	try {
 		await app.type("/");
-		const screen = await app.waitForText("/compact");
+		const screen = await app.waitForText("Tab complete · Enter run · Esc hide");
 		assert.ok(!hasCorner(screen), screen.join("\n"));
 		assert.ok(screen.some((line) => line.includes("Tab complete · Enter run · Esc hide")), screen.join("\n"));
 	} finally {

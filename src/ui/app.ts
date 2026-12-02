@@ -82,6 +82,8 @@ export class App {
 	private readonly generationText: TextRenderable;
 	/** Bottom Sheet: сюда монтируются все меню, между лентой и композером. */
 	private readonly sheetDock: BoxRenderable;
+	/** Flex-хост автокомплита: строго перед композером, без парящего зазора. */
+	private readonly autocompleteDock: BoxRenderable;
 	private follow = true;
 	private lastSubmit?: { text: string; at: number };
 	private rpcState?: { status: string; exitCode?: number; restarts?: number };
@@ -269,6 +271,12 @@ export class App {
 			backgroundColor: theme.colors.surface,
 		});
 		setSheetHost(this.sheetDock);
+		this.autocompleteDock = new BoxRenderable(renderer, {
+			flexDirection: "column",
+			width: "100%",
+			flexShrink: 0,
+			backgroundColor: theme.colors.bg,
+		});
 
 		this.content.onMouseScroll = (event: MouseEvent) => this.onWheel(event);
 		this.root.add(this.scroll);
@@ -277,6 +285,7 @@ export class App {
 		this.root.add(this.generationRow);
 		this.root.add(this.noticeRow);
 		this.root.add(this.sheetDock);
+		this.root.add(this.autocompleteDock);
 		this.root.add(this.composer);
 		this.root.add(status);
 		renderer.root.add(this.root);
@@ -511,6 +520,7 @@ export class App {
 		this.autocomplete = new AutocompleteController({ cwd });
 		this.autocomplete.setCatalog(catalog as SlashCommandInfo[]);
 		this.popup = new AutocompletePopup(this.renderer, this.themeValue.colors, {
+			host: this.autocompleteDock,
 			composerRows: this.bottomRows(),
 			onPick: (item) => {
 				if (!this.autocomplete?.selectById(item.id)) return;
@@ -588,6 +598,7 @@ export class App {
 		this.scroll.backgroundColor = theme.colors.bg;
 		this.content.backgroundColor = theme.colors.bg;
 		this.sheetDock.backgroundColor = theme.colors.surface;
+		this.autocompleteDock.backgroundColor = theme.colors.bg;
 		this.renderTranscript();
 		this.renderStatus();
 	}

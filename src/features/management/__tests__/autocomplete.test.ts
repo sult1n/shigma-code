@@ -108,6 +108,67 @@ test("autocomplete: / связывает встроенные и серверн�
 	assert.equal(items[0]?.title, "/settings");
 });
 
+test("autocomplete: мёртвые TUI-команды omp не попадают в индекс", () => {
+	const dead = [
+		"add-dir", "advisor", "computer", "changelog", "browser", "dirs", "themes",
+		"editor", "app", "plugins", "auth", "login", "logout", "config", "update", "upgrade",
+	];
+	const index = buildCommandIndex(dead.map((name) => ({ name, source: "builtin" })));
+	const names = new Set(index.commands.map((command) => command.name));
+	for (const name of dead) {
+		assert.ok(!names.has(name), `/${name} не показывается в автокомплите`);
+	}
+});
+
+test("autocomplete: shigma-code builtins идут первыми в заданном порядке", () => {
+	const index = buildCommandIndex(builtinCatalog());
+	assert.deepEqual(
+		index.commands.map((command) => command.name).slice(0, 18),
+		[
+			"models", "model", "sessions", "resume", "thinking", "mcp", "prompts", "rewind",
+			"tree", "theme", "settings", "logs", "clear", "copy", "find", "new", "quit", "exit",
+		],
+	);
+});
+
+test("autocomplete: custom-команды не обгоняют builtins и идут по алфавиту", () => {
+	const index = buildCommandIndex([
+		...builtinCatalog(),
+		{ name: "deploy", source: "skill", description: "deploy service" },
+		{ name: "review", source: "mcp", description: "review changes" },
+		{ name: "aaa", source: "other", description: "first custom" },
+	]);
+	const names = index.commands.map((command) => command.name);
+	const lastBuiltin = Math.max(...BUILTIN_COMMANDS.map((command) => names.indexOf(command.name)));
+	assert.ok(names.indexOf("aaa") > lastBuiltin);
+	assert.deepEqual(names.slice(-3), ["aaa", "deploy", "review"]);
+	assert.notEqual(names[0], "aaa", "custom-команда не может быть первой при пустом query");
+});
+
+test("autocomplete: алиасы стоят рядом с канонической командой", () => {
+	const index = buildCommandIndex([
+		...builtinCatalog(),
+		{ name: "deploy", source: "skill", description: "deploy service", aliases: ["ship"] },
+		{ name: "ship", source: "skill", description: "deploy alias" },
+	]);
+	const names = index.commands.map((command) => command.name);
+	assert.equal(names.indexOf("model"), names.indexOf("models") + 1);
+	assert.equal(names.indexOf("resume"), names.indexOf("sessions") + 1);
+	assert.equal(names.indexOf("rewind"), names.indexOf("prompts") + 1);
+	assert.equal(names.indexOf("exit"), names.indexOf("quit") + 1);
+	assert.equal(names.indexOf("ship"), names.indexOf("deploy") + 1);
+});
+
+test("autocomplete: fuzzy-поиск продолжает находить custom-команды", () => {
+	const index = buildCommandIndex([
+		...builtinCatalog(),
+		{ name: "deploy", source: "skill", description: "deploy service" },
+	]);
+	assert.equal(searchCommands(index, "dpl")[0]?.name, "deploy");
+	assert.equal(searchCommands(index, "deploy")[0]?.name, "deploy");
+	assert.equal(commandItems(index, "dpl")[0]?.title, "/deploy");
+});
+
 test("autocomplete: триггеры / и @", () => {
 	assert.deepEqual(detectTrigger("/mo", 3), { kind: "slash", query: "mo", start: 0, end: 3 });
 	assert.deepEqual(detectTrigger("hello @src/mo", 13), { kind: "mention", query: "src/mo", start: 6, end: 13 });
