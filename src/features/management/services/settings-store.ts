@@ -29,7 +29,7 @@ export const DEFAULT_SETTINGS: ManagementSettings = {
 	collapseThinking: true,
 	showHeader: true,
 	showTools: true,
-	keepMenusOpen: true,
+	keepMenusOpen: false,
 };
 
 export type SettingsStorage = {

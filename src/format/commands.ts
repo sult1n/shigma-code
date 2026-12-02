@@ -5,7 +5,7 @@ type Builtin = { name: string; aliases?: string[]; description: string };
 
 const BUILTINS: readonly Builtin[] = [
 	{ name: "model", aliases: ["models"], description: "select model and thinking level (Alt+P)" },
-	{ name: "thinking", description: "reasoning effort level" },
+	{ name: "thinking", aliases: ["effort"], description: "reasoning effort level" },
 	{ name: "sessions", aliases: ["resume"], description: "list and switch sessions" },
 	{ name: "new", description: "new session" },
 	{ name: "fork", description: "fork current session" },

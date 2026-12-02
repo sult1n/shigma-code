@@ -198,8 +198,8 @@ export class ModalPicker extends ModalFrame {
 			return true;
 		}
 		if (key.name === "escape") {
-			if (this.queryValue) this.setQuery("");
-			else this.close();
+			// Esc всегда закрывает меню, даже если в фильтре остался текст.
+			this.close();
 			return true;
 		}
 		if (key.name === "return" || key.name === "enter") {

@@ -359,10 +359,6 @@ export function renderMarkdownLines(text: string, colors: ThemeColors): LinePart
 	return out;
 }
 
-function userPadding(bg: string): ViewLine {
-	return { parts: [], text: "", gutter: 0, selectable: false, softWrap: false, kind: "user", bg };
-}
-
 function userPromptParts(source: string, first: boolean, colors: ThemeColors): LinePart[] {
 	return [
 		{ text: first ? "> " : "  ", fg: first ? colors.accent : colors.muted },
@@ -439,7 +435,6 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 		switch (block.kind) {
 			case "user": {
 				lines.push(spacer());
-				lines.push(userPadding(colors.userBg));
 				const logical = block.text.split("\n");
 				logical.forEach((source, index) => {
 					addWrapped(lines, userPromptParts(source, index === 0, colors), {
@@ -451,7 +446,6 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 						continuationIndent: 2,
 					});
 				});
-				lines.push(userPadding(colors.userBg));
 				break;
 			}
 			case "thinking": {

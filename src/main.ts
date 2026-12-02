@@ -124,7 +124,7 @@ async function main(): Promise<void> {
 		return;
 	}
 	if (args.version) {
-		console.log("shigma code 19.4.1");
+		console.log("shigma code 19.4.2");
 		return;
 	}
 	if (args.errors.length > 0) {
@@ -160,7 +160,7 @@ async function main(): Promise<void> {
 	const app = new App(
 		renderer,
 		theme,
-		{ version: "19.4.1", cwd: args.cwd },
+		{ version: "19.4.2", cwd: args.cwd },
 		{
 			onSubmit: (text) => void submit(text),
 			onAbort: () => {
@@ -548,7 +548,8 @@ async function main(): Promise<void> {
 			case "rewind":
 				app.openPrompts(state.blocks);
 				return;
-			case "thinking": {
+			case "thinking":
+			case "effort": {
 				const raw = argument.trim();
 				if (!raw) {
 					setTimeout(() => void openThinkingPicker(), 0);

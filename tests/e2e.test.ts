@@ -60,6 +60,18 @@ test("/thinking: пикер без аргумента, ошибка на hui, п
 	}
 });
 
+test("/effort is an alias for /thinking", { timeout: 60_000 }, async () => {
+	const app = await boot();
+	try {
+		await app.type("/effort max");
+		await app.key("enter");
+		const screen = await app.waitForText("thinking: max");
+		assert.ok(screen.some((line) => line.includes("• max")), screen.join("\n"));
+	} finally {
+		await app.close();
+	}
+});
+
 test("thinking: свёрнуто ровно 1 строка без превью; клик и Ctrl+T раскрывают тело", { timeout: 90_000 }, async () => {
 	const app = await boot();
 	try {

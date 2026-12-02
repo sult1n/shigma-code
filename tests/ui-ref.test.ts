@@ -10,7 +10,7 @@ function hasCyrillic(text: string): boolean {
 	return /[\u0400-\u04FF]/.test(text);
 }
 
-test("UI reference: assistant marker, user plate padding, markdown, no raw text", { timeout: 90_000 }, async () => {
+test("UI reference: assistant marker, user plate rows, markdown, no raw text", { timeout: 90_000 }, async () => {
 	const app = startPty({ cols: 120, rows: 40, cwd: CWD, delayScale: 0.1 });
 	try {
 		await app.waitForText("MCP:", 20_000);
@@ -19,12 +19,12 @@ test("UI reference: assistant marker, user plate padding, markdown, no raw text"
 
 		// Assistant marker on the first answer line.
 		assert.ok(screen.some((line) => line.includes("● claudex launches")), text);
-		// User prompt plate anchors with > and has user-bg padding above/below.
+		// User prompt plate anchors with > and has user-bg exactly on its text row.
 		const userRow = screen.findIndex((line) => line.includes("> What is claudex"));
 		assert.ok(userRow > 0, text);
 		assert.ok((await app.bgCount(userRow, USER_BG)) > 0, "user row background");
-		assert.ok((await app.bgCount(userRow - 1, USER_BG)) > 0, "top padding background");
-		assert.ok((await app.bgCount(userRow + 1, USER_BG)) > 0, "bottom padding background");
+		assert.equal(await app.bgCount(userRow - 1, USER_BG), 0, "no top padding background");
+		assert.equal(await app.bgCount(userRow + 1, USER_BG), 0, "no bottom padding background");
 
 		// Markdown: no raw table separators, fences or inline backticks.
 		assert.ok(!text.includes("|---|"), text);

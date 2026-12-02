@@ -147,7 +147,7 @@ export const DEFAULT_CONFIG: ShigmaConfig = {
 	autoCollapseThinking: true,
 	copyOnSelect: false,
 	dockExpanded: false,
-	keepMenusOpen: true,
+	keepMenusOpen: false,
 };
 
 export type ConfigIO = {

@@ -123,9 +123,9 @@ test("autocomplete: мёртвые TUI-команды omp не попадают 
 test("autocomplete: shigma-code builtins идут первыми в заданном порядке", () => {
 	const index = buildCommandIndex(builtinCatalog());
 	assert.deepEqual(
-		index.commands.map((command) => command.name).slice(0, 18),
+		index.commands.map((command) => command.name).slice(0, 19),
 		[
-			"models", "model", "sessions", "resume", "thinking", "mcp", "prompts", "rewind",
+			"models", "model", "sessions", "resume", "thinking", "effort", "mcp", "prompts", "rewind",
 			"tree", "theme", "settings", "logs", "clear", "copy", "find", "new", "quit", "exit",
 		],
 	);
