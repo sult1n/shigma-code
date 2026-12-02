@@ -1,0 +1,792 @@
+#!/usr/bin/env node
+/**
+ * shigma-code: минималистичный TUI над бэкендом omp.
+ *
+ *   shigma-code [--mock] [--cwd DIR] [--theme NAME]
+ *
+ * --mock     детерминированная тестовая сессия без модели
+ * по умолчанию: omp --mode rpc-ui (JSONL, protocol v2)
+ */
+import { createCliRenderer } from "@opentui/core";
+import { App, PERMISSION_MODES, type PermissionMode } from "./ui/app.ts";
+import { MockBackend } from "./backend/mock.ts";
+import { OmpRpcBackend } from "./backend/rpc.ts";
+import type { Backend } from "./backend/types.ts";
+import { applyEvent, initialState, toggleAll, toggleDock, toggleThinking, toggleThinkingVisibility, toggleTool } from "./state/reducer.ts";
+import { PromptHistory } from "./state/history.ts";
+import { parseInput } from "./format/dock.ts";
+import { COMMAND_HELP, builtinCatalog } from "./format/commands.ts";
+import { RpcActions } from "./features/management/services/rpc-actions.ts";
+import { ManagementController } from "./features/management/controller.ts";
+import type { ConfiguredThinkingLevel } from "./features/management/types.ts";
+import { ModelPickerModal } from "./features/management/ui/model-picker.ts";
+import {
+	THINKING_FALLBACK_LEVELS,
+	ThinkingPickerModal,
+	loadThinkingLevels,
+	validateThinkingLevel,
+} from "./features/management/ui/thinking-picker.ts";
+import { BELL } from "./format/osc52.ts";
+import { estimateStreamTokens, type GenerationStatus } from "./ui/generation-status.ts";
+import { execFileSync } from "node:child_process";
+import { appendFileSync as __log } from "node:fs";
+import { dirname, join } from "node:path";
+import { DEFAULT_THEME, loadThemes, type Theme } from "./themes/index.ts";
+import {
+	ConfigStore,
+	SearchBar,
+	SearchBarController,
+	HELP_TEXT,
+	LogsModal,
+	RingLog,
+	RpcWatchdog,
+	copyText,
+	parseCliArgs,
+	performCtrlC,
+	restartOnSameSession,
+} from "./features/resilience/index.ts";
+import type { UiState } from "./state/types.ts";
+
+type Args = {
+	mock: boolean;
+	cwd: string;
+	theme?: string;
+	print?: string;
+	model?: string;
+	resume?: string;
+	continueSession: boolean;
+	errors: string[];
+	help: boolean;
+	version: boolean;
+	configPath?: string;
+};
+
+/** CLI-флаги модуля resilience + `--cwd`, которого в нём нет. */
+function parseArgs(argv: readonly string[]): Args {
+	// `--cwd` — наш собственный флаг: модуль CLI о нём не знает, поэтому
+	// вынимаем его до разбора, иначе в errors попадёт «неизвестный флаг».
+	let cwd = process.cwd();
+	const rest: string[] = [];
+	for (let index = 0; index < argv.length; index += 1) {
+		const arg = argv[index]!;
+		if (arg === "--cwd") {
+			cwd = argv[++index] ?? cwd;
+			continue;
+		}
+		if (arg.startsWith("--cwd=")) {
+			cwd = arg.slice("--cwd=".length);
+			continue;
+		}
+		rest.push(arg);
+	}
+	const cli = parseCliArgs(rest);
+	return {
+		mock: cli.mock,
+		cwd,
+		theme: cli.theme,
+		print: cli.print,
+		model: cli.model,
+		resume: cli.resume,
+		continueSession: cli.continue,
+		errors: cli.errors,
+		help: cli.help,
+		version: cli.version,
+		configPath: cli.configPath,
+	};
+}
+
+/** Текущая ветка git или undefined (не репозиторий). */
+function readGitBranch(cwd: string): string | undefined {
+	try {
+		const branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+			cwd,
+			stdio: ["ignore", "pipe", "ignore"],
+			timeout: 1500,
+		})
+			.toString()
+			.trim();
+		return branch && branch !== "HEAD" ? branch : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+
+
+async function main(): Promise<void> {
+	const args = parseArgs(process.argv.slice(2));
+	if (args.help) {
+		console.log(HELP_TEXT);
+		return;
+	}
+	if (args.version) {
+		console.log("shigma code 19.4.0");
+		return;
+	}
+	if (args.errors.length > 0) {
+		console.error(args.errors.join("\n"));
+		process.exitCode = 2;
+		return;
+	}
+	const registry = loadThemes();
+	const configStore = new ConfigStore({ path: args.configPath });
+	let themeName = args.theme ?? configStore.config.theme ?? DEFAULT_THEME;
+	if (!registry.has(themeName)) themeName = DEFAULT_THEME;
+	let theme: Theme = registry.get(themeName);
+
+	const makeBackend = (): Backend =>
+		args.mock ? new MockBackend() : new OmpRpcBackend({ cwd: args.cwd, onUiRequest: (request) => handleUiRequest(request) });
+	let backend: Backend = makeBackend();
+
+	let state: UiState = initialState();
+	// Реальная git-ветка рабочей директории: если не репозиторий — сегмента не будет.
+	const branch = readGitBranch(args.cwd);
+	let modeIndex = 0;
+
+	const renderer = await createCliRenderer({
+		screenMode: "alternate-screen",
+		useMouse: true,
+		autoFocus: false,
+		backgroundColor: theme.colors.bg,
+		exitOnCtrlC: false,
+		targetFps: 30,
+	});
+
+	const themeColorsProxy = () => theme.colors;
+	const app = new App(
+		renderer,
+		theme,
+		{ version: "19.4.0", cwd: args.cwd },
+		{
+			onSubmit: (text) => void submit(text),
+			onAbort: () => {
+				if (backend.name !== "mock" || state.blocks.length === 0) backend.abort();
+				else backend.abort();
+			},
+			onQuit: () => shutdown(0),
+			onToggleThinking: (id) => {
+				state = toggleThinking(state, id);
+				search.setBlocks(state.blocks);
+			app.setState(state);
+			},
+			onToggleTool: (id) => {
+				state = toggleTool(state, id);
+				search.setBlocks(state.blocks);
+			app.setState(state);
+			},
+			onToggleThinkingVisibility: () => {
+				state = toggleThinkingVisibility(state);
+				search.setBlocks(state.blocks);
+			app.setState(state);
+			},
+			onToggleAll: () => {
+				state = toggleAll(state);
+				search.setBlocks(state.blocks);
+			app.setState(state);
+			},
+			onCycleMode: () => {
+				modeIndex = (modeIndex + 1) % PERMISSION_MODES.length;
+				app.setMode(PERMISSION_MODES[modeIndex] as PermissionMode);
+			},
+			onModeClick: () => undefined,
+			onRewind: (blockId) => {
+				void backend.rewind?.(blockId).then((text) => {
+					if (text) app.setInput(text);
+					app.setNotice("Rewound: правьте и отправьте снова");
+				});
+			},
+			onJump: (blockId) => app.scrollToBlock(blockId),
+			onToggleDock: () => {
+				state = toggleDock(state);
+				search.setBlocks(state.blocks);
+			app.setState(state);
+			},
+			onKillJob: (jobId) => {
+				backend.abortShell?.();
+				state = { ...state, jobs: state.jobs.map((job) => (job.id === jobId ? { ...job, status: "done" as const } : job)) };
+				search.setBlocks(state.blocks);
+			app.setState(state);
+			},
+			onNewOutput: () => {
+				app.scrollToEnd();
+			},
+		},
+	);
+
+	let catalog = builtinCatalog();
+	app.initAutocomplete(catalog, args.cwd);
+	const actions = new RpcActions((backend.transport ?? { send() {}, subscribe: () => () => {} }) as never, {
+		negotiateV2: false,
+		onNotice: (notice) => app.setNotice(notice.message),
+	});
+
+	// Модуль управления: модалки сессий/дерева/MCP/настроек и «тяжёлые» команды.
+	// Свой автокомплит он не использует — список `/` рисует App.
+	const management = new ManagementController({
+		renderer,
+		theme: theme.colors,
+		actions,
+		cwd: args.cwd,
+		themes: registry.names,
+		onTheme: (name) => {
+			if (!registry.has(name)) return;
+			theme = registry.get(name);
+			app.setTheme(theme);
+			renderer.setBackgroundColor?.(theme.colors.bg);
+			management.setTheme(theme.colors);
+			app.setNotice(`Тема: ${name}`);
+		},
+		onNotice: (message) => app.setNotice(message),
+		onEditorText: (text) => app.setInput(text),
+	});
+	let modelPicker: ModelPickerModal | undefined;
+	const openModelPicker = (): void => {
+		modelPicker?.close();
+		modelPicker = new ModelPickerModal(renderer, theme.colors, {
+			actions,
+			onClose: () => {
+				modelPicker = undefined;
+				app.requestRender();
+			},
+			onChanged: (row) => app.setNotice(`Модель: ${row.provider}/${row.id}`),
+			onError: (message) => app.setNotice(`Модель: ${message}`),
+		});
+		app.attachOverlay(modelPicker.root);
+	};
+
+	const searchBar = new SearchBar(renderer, theme.colors);
+	const search = new SearchBarController(state.blocks, {
+		onChange: (value) => {
+			searchBar.setState(value);
+			const current = search.search.current;
+			if (value.open && current) app.scrollToBlock(current.blockId);
+			app.requestRender();
+		},
+	});
+
+	function handleUiRequest(request: { resolve: (value: unknown) => void }): void {
+		// Диалоги расширений: без TUI-пикера отвечаем отказом, чтобы omp не завис.
+		request.resolve(undefined);
+	}
+
+	const history = new PromptHistory({ path: join(dirname(configStore.path), "history.json") });
+	let lastTurnStartedAt: number | undefined;
+	let shellRunning = false;
+	let streaming = false;
+	let lastCtrlC = 0;
+	let lastEsc = 0;
+
+	// ── живая строка генерации ───────────────────────────────────────────────
+	let generationActive = false;
+	let generationStartedAt = 0;
+	let generationTokens = 0;
+	let generationAction = "Thinking";
+	let shellOnly = false;
+
+	function beginGeneration(action = "Thinking"): void {
+		generationActive = true;
+		generationStartedAt = Date.now();
+		generationTokens = 0;
+		generationAction = action;
+		shellOnly = action === "Running bash";
+		app.setGeneration({ action, startedAt: generationStartedAt, tokens: 0 });
+	}
+
+	function updateGeneration(status?: GenerationStatus): void {
+		if (!generationActive) {
+			app.setGeneration(undefined);
+			return;
+		}
+		if (status) generationAction = status.action;
+		app.setGeneration({
+			action: generationAction,
+			startedAt: generationStartedAt,
+			tokens: generationTokens,
+		});
+	}
+
+	function addGenerationTokens(text: string | undefined): void {
+		if (!text) return;
+		generationTokens += estimateStreamTokens(text);
+	}
+
+	function endGeneration(): void {
+		generationActive = false;
+		shellOnly = false;
+		app.setGeneration(undefined);
+	}
+
+	/** Выход только по /quit, /exit или Ctrl+C: гасим backend и терминал. */
+	function quitApp(): void {
+		shutdown(0);
+	}
+
+	function cancelWork(): void {
+		endGeneration();
+		if (shellRunning) {
+			backend.abortShell?.();
+			shellRunning = false;
+			app.setNotice("Cancelled");
+			return;
+		}
+		void backend.restoreQueue?.().then((restored) => {
+			const text = restored ? [...restored.steering, ...restored.followUp][0] : undefined;
+			if (text) app.setInput(text);
+		});
+		backend.abort();
+		streaming = false;
+		shellOnly = false;
+		app.setNotice("Cancelled");
+	}
+
+	/** Ctrl+C по матрице resilience: copy → abort → clear input → exit. */
+	function handleCtrlC(): void {
+		performCtrlC(
+			{ selectionText: app.hasSelection() ? app.selectedText() : "", isStreaming: streaming || shellRunning, inputText: app.getInput() },
+			{
+				copy: (text) => copyText(text, { env: process.env }),
+				clearSelection: () => app.clearSelection(),
+				abort: () => cancelWork(),
+				clearInput: () => app.setInput(""),
+				exit: () => quitApp(),
+				status: (text) => app.setNotice(text),
+			},
+		);
+		lastCtrlC = Date.now();
+	}
+
+	async function submit(raw: string): Promise<void> {
+		const parsed = parseInput(raw);
+		if (parsed.kind === "command") {
+			await commandFrom(parsed.name, parsed.argument);
+			history.add(raw);
+			return;
+		}
+		if (parsed.kind === "bash") {
+			if (!parsed.command) return;
+			shellRunning = true;
+			beginGeneration("Running bash");
+			if (backend.shell) backend.shell(parsed.command, { excludeFromContext: parsed.excludeFromContext });
+			history.add(raw);
+			return;
+		}
+		if (!parsed.text) return;
+		history.add(parsed.text);
+		lastTurnStartedAt = Date.now();
+		streaming = true;
+		beginGeneration("Thinking");
+		backend.sendPrompt(parsed.text);
+	}
+
+	async function applyThinkingLevel(level: ConfiguredThinkingLevel | string): Promise<void> {
+		try {
+			await actions.setThinkingLevel(level as ConfiguredThinkingLevel);
+			state = { ...state, session: { ...state.session, thinkingLevel: String(level) } };
+			app.setState(state);
+			app.setNotice(`thinking: ${level}`);
+		} catch (error) {
+			app.setNotice(`thinking: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+
+	let thinkingPicker: ThinkingPickerModal | undefined;
+	const openThinkingPicker = async (): Promise<void> => {
+		try {
+			const levels = await loadThinkingLevels(actions);
+			thinkingPicker?.close();
+			thinkingPicker = new ThinkingPickerModal(renderer, theme.colors, {
+				levels,
+				current: state.session.thinkingLevel,
+				onSelect: (level) => void applyThinkingLevel(level),
+				onClose: () => {
+					thinkingPicker = undefined;
+					app.requestRender();
+				},
+			});
+			app.attachOverlay(thinkingPicker.root);
+			app.setNotice("");
+		} catch (error) {
+			// loadThinkingLevels не бросает, но оставляем безопасный путь.
+			thinkingPicker = new ThinkingPickerModal(renderer, theme.colors, {
+				levels: THINKING_FALLBACK_LEVELS,
+				current: state.session.thinkingLevel,
+				onSelect: (level) => void applyThinkingLevel(level),
+				onClose: () => {
+					thinkingPicker = undefined;
+					app.requestRender();
+				},
+			});
+			app.attachOverlay(thinkingPicker.root);
+			app.setNotice(error instanceof Error ? error.message : String(error));
+		}
+	};
+
+	async function commandFrom(name: string, argument: string): Promise<void> {
+		switch (name) {
+			case "quit":
+			case "exit":
+			case "q":
+				shutdown(0);
+				return;
+			case "help":
+				app.setNotice(COMMAND_HELP);
+				return;
+			case "clear":
+				state = initialState();
+				search.setBlocks(state.blocks);
+				app.setState(state);
+				return;
+			case "theme": {
+				const next = argument.trim();
+				if (!next) {
+					app.setNotice(`Темы: ${registry.names.join(", ")}`);
+					return;
+				}
+				if (!registry.has(next)) {
+					app.setNotice(`Нет темы ${next}`);
+					return;
+				}
+				theme = registry.get(next);
+				app.setTheme(theme);
+				renderer.setBackgroundColor?.(theme.colors.bg);
+				management.setTheme(theme.colors);
+				app.setNotice(`Тема: ${next}`);
+				return;
+			}
+			case "copy": {
+				const text = [...state.blocks]
+					.reverse()
+					.find((block) => block.kind === "assistant" && block.text.trim().length > 0);
+				if (!text || text.kind !== "assistant") {
+					app.setNotice("Nothing to copy");
+					return;
+				}
+				const result = copyText(text.text, { env: process.env });
+				app.setNotice(result.status);
+				return;
+			}
+			case "model":
+			case "models":
+				// Открываем в следующем тике: внутри обработчика клавиши сцена
+				// ещё занята, и новые yoga-узлы порой освобождаются.
+				setTimeout(openModelPicker, 0);
+				return;
+			case "find":
+				search.open();
+				return;
+			case "logs":
+				openLogs();
+				return;
+			case "prompts":
+			case "rewind":
+				app.openPrompts(state.blocks);
+				return;
+			case "thinking": {
+				const raw = argument.trim();
+				if (!raw) {
+					setTimeout(() => void openThinkingPicker(), 0);
+					return;
+				}
+				const levels = await loadThinkingLevels(actions);
+				const checked = validateThinkingLevel(raw, levels);
+				if (!checked.ok) {
+					app.setNotice(checked.message);
+					return;
+				}
+				await applyThinkingLevel(checked.level);
+				return;
+			}
+			case "sessions":
+			case "resume":
+			case "tree":
+			case "mcp":
+			case "settings":
+			case "fork":
+			case "handoff":
+			case "export":
+				// Модалки и RPC-команды модуля управления (sessions/tree/MCP/settings,
+				// fork/handoff/export). Возвращает false, если команда не его.
+				if (await management.handleSlashCommand(name, argument)) return;
+				app.setNotice(`/${name}: не поддержано`);
+				return;
+			case "new":
+			case "compact":
+				if (backend.name === "mock") {
+					app.setNotice(`/${name}: в mock-режиме недоступно`);
+					return;
+				}
+				await (backend as OmpRpcBackend).slash(name, argument);
+				return;
+			default:
+				app.setNotice(`Неизвестная команда /${name}`);
+		}
+	}
+
+	function shutdown(code: number): void {
+		app.destroy();
+		backend.dispose();
+		renderer.destroy();
+		process.exit(code);
+	}
+
+	renderer.keyInput.on("keypress", (key) => {
+		const pressed = key.name.toLowerCase();
+		// Открытый /prompts перехватывает ввод целиком.
+		if (app.handlePromptsKey(pressed, Boolean(key.ctrl))) return;
+		// Открытая модалка модуля управления (сессии, дерево, MCP, настройки).
+		if ((management.activeModal || management.activeExtension) && management.handleKey(key)) {
+			key.preventDefault();
+			return;
+		}
+		// Alt+P — пикер моделей (как /model).
+		if ((key.meta || key.option) && pressed === "p") {
+			setTimeout(openModelPicker, 0);
+			return;
+		}
+		// Поиск по ленте (Ctrl+F): пока открыт — его клавиши приоритетнее.
+		if (modelPicker) {
+			key.preventDefault();
+			modelPicker.handleKey(key as never);
+			return;
+		}
+		if (thinkingPicker) {
+			key.preventDefault();
+			thinkingPicker.handleKey(key as never);
+			return;
+		}
+		if (app.autocompleteOpen) {
+			if (pressed === "up" || pressed === "down") {
+				key.preventDefault();
+				app.moveAutocomplete(pressed === "up" ? -1 : 1);
+				return;
+			}
+			if (pressed === "tab") {
+				// Tab — только автодополнить, без отправки.
+				key.preventDefault();
+				app.acceptAutocomplete();
+				return;
+			}
+			if (pressed === "return" || pressed === "enter") {
+				// Enter — принять выбранную команду и сразу выполнить её.
+				key.preventDefault();
+				if (app.acceptAutocomplete()) app.submit();
+				return;
+			}
+			if (pressed === "escape") {
+				// Esc скрывает список, не очищая ввод и не выходя.
+				key.preventDefault();
+				app.dismissAutocomplete();
+				return;
+			}
+		}
+		if (search.isOpen && search.handleKey(key as never)) return;
+		if (key.ctrl && pressed === "f") {
+			if (search.isOpen) search.close();
+			else search.open();
+			return;
+		}
+		if (key.ctrl && pressed === "c") {
+			handleCtrlC();
+			return;
+		}
+		if (pressed === "escape") {
+			// Esc НИКОГДА не выходит из приложения.
+			if (app.handlePromptsKey("escape", false)) return;
+			if (app.closeOverlays()) return;
+			if (app.hasSelection()) {
+				app.clearSelection();
+				return;
+			}
+			if (streaming || shellRunning) {
+				cancelWork();
+				return;
+			}
+			if (state.steering.length > 0 || state.followUp.length > 0) {
+				void backend.restoreQueue?.();
+				return;
+			}
+			// Esc+Esc на пустом инпуте — список промптов для отката.
+			const now = Date.now();
+			if (app.getInput().trim().length === 0 && now - lastEsc < 1500) {
+				app.openPrompts(state.blocks);
+				lastEsc = 0;
+				return;
+			}
+			lastEsc = now;
+			return;
+		}
+		if (pressed === "up" || pressed === "down") {
+			const text = app.getInput();
+			const atBoundary =
+				text.length === 0 ||
+				(pressed === "up" ? app.cursorOnFirstLine() : app.cursorOnLastLine());
+			if (!atBoundary) return; // обычное движение курсора в многострочном вводе
+			key.preventDefault();
+			const next = pressed === "up" ? history.prev(text) : history.next();
+			if (next !== undefined) app.setInput(next, { cursor: "end" });
+			return;
+		}
+		if (watchdog?.stateValue.status === "disconnected") {
+			if (pressed === "r") {
+				void watchdog.restart();
+				return;
+			}
+			if (pressed === "l") {
+				openLogs();
+				return;
+			}
+		}
+		if (key.ctrl && pressed === "d") {
+			state = toggleDock(state);
+			search.setBlocks(state.blocks);
+			app.setState(state);
+			return;
+		}
+		if (key.ctrl && pressed === "t") {
+			state = toggleThinkingVisibility(state);
+			search.setBlocks(state.blocks);
+			app.setState(state);
+			return;
+		}
+		if (key.ctrl && pressed === "o") {
+			state = toggleAll(state);
+			search.setBlocks(state.blocks);
+			app.setState(state);
+			return;
+		}
+		if (pressed === "pageup" || pressed === "page-up") {
+			app.pageScroll("up");
+			return;
+		}
+		if (pressed === "pagedown" || pressed === "page-down") {
+			app.pageScroll("down");
+			return;
+		}
+		if (pressed === "end") {
+			// End в непустом инпуте — конец текущей строки (обрабатывает textarea).
+			if (app.getInput().length === 0) app.scrollToEnd();
+			return;
+		}
+		if (pressed === "tab" && key.shift) {
+			modeIndex = (modeIndex + 1) % PERMISSION_MODES.length;
+			app.setMode(PERMISSION_MODES[modeIndex] as PermissionMode);
+			return;
+		}
+		if (pressed === "backspace" || (key.sequence?.length === 1 && key.sequence >= " ")) {
+			setTimeout(() => app.updateAutocomplete(), 0);
+		}
+	});
+
+	const bindBackend = (instance: Backend): void => {
+		instance.onEvent((event) => {
+			if (event.type === "thinking_delta") addGenerationTokens(event.delta);
+			if (event.type === "assistant_text") addGenerationTokens(event.delta);
+			state = applyEvent(state, event);
+
+			if (event.type === "commands_update") {
+				const dynamic = event.commands.map((command) => ({
+					name: command.name,
+					source: command.source ?? "omp",
+					aliases: command.aliases,
+					description: command.description,
+				}));
+				catalog = [...builtinCatalog(), ...dynamic];
+				app.setCommandCatalog(catalog);
+			}
+
+			// Фаза живой строки: мышление → текст → инструмент.
+			switch (event.type) {
+				case "thinking_start":
+				case "thinking_delta":
+					generationAction = "Thinking";
+					break;
+				case "assistant_start":
+				case "assistant_text":
+					generationAction = "Generating";
+					break;
+				case "tool_call":
+					generationAction = `Running ${event.name}`;
+					break;
+				case "tool_result": {
+					const pending = [...state.blocks].reverse().find((block) => block.kind === "tool" && block.status === "pending");
+					generationAction = pending && pending.kind === "tool" ? `Running ${pending.name}` : "Thinking";
+					break;
+				}
+				case "shell_result":
+					shellRunning = false;
+					if (shellOnly) endGeneration();
+					else generationAction = "Thinking";
+					break;
+				case "assistant_end":
+					streaming = false;
+					break;
+				case "turn_metrics":
+					streaming = false;
+					endGeneration();
+					break;
+				default:
+					break;
+			}
+
+			if (event.type === "turn_metrics" && lastTurnStartedAt !== undefined) {
+				const elapsed = Date.now() - lastTurnStartedAt;
+				lastTurnStartedAt = undefined;
+				// Bell только для долгих ходов (>5s), чтобы не пищать на каждый чих.
+				if (elapsed > 5000) process.stdout.write(BELL);
+			}
+			search.setBlocks(state.blocks);
+			app.setState(state);
+			if (generationActive) updateGeneration();
+		});
+	};
+	bindBackend(backend);
+
+	// ── watchdog: кольцевой лог, рестарт на той же сессии ──────────────────
+	const watchdogLog = new RingLog(200);
+	let logs: LogsModal | undefined;
+	const openLogs = (): void => {
+		logs?.close();
+		logs = new LogsModal(renderer, themeColorsProxy(), {
+			entries: watchdogLog.entries(),
+			onCopy: (text) => copyText(text),
+			onClose: () => {
+				logs = undefined;
+				app.requestRender();
+			},
+		});
+		app.attachOverlay(logs.root);
+	};
+	let watchdog: RpcWatchdog | undefined;
+	const restarter = () =>
+		restartOnSameSession({
+			current: backend as unknown as Parameters<typeof restartOnSameSession>[0]["current"],
+			start: () => {
+				const next = makeBackend();
+				backend = next;
+				if (next instanceof OmpRpcBackend) next.watchdog = watchdog;
+				bindBackend(next);
+				next.start();
+				return next as unknown as Parameters<typeof restartOnSameSession>[0]["current"];
+			},
+			log: watchdogLog,
+		});
+	watchdog = new RpcWatchdog({
+		log: watchdogLog,
+		restarter,
+		onState: (value) => app.setRpcState(value as never),
+	});
+	if (backend instanceof OmpRpcBackend) backend.watchdog = watchdog;
+	if (configStore.loadWarning) watchdogLog.push("warn", configStore.loadWarning);
+
+	state = { ...state, session: { ...state.session, branch, cwd: args.cwd } };
+	backend.start();
+	app.setState(state);
+	if (backend.name === "mock") backend.sendPrompt("");
+	if (args.print) {
+		lastTurnStartedAt = Date.now();
+		streaming = true;
+		backend.sendPrompt(args.print);
+	}
+}
+
+await main();

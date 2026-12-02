@@ -1,0 +1,416 @@
+/**
+ * Индексация JSONL-сессий omp на диске и безопасное восстановление.
+ *
+ * Формат: `~/.omp/agent/sessions/<encoded-cwd>/<timestamp>_<sessionId>.jsonl`.
+ * Первая строка — фиксированный 256-байтный title-slot (`type: "title"`),
+ * затем заголовок `type: "session"`, затем дерево `SessionEntry`.
+ */
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, join, relative, resolve, sep } from "node:path";
+import { RpcError, type SessionEntry } from "../types.ts";
+import type { RpcActions } from "./rpc-actions.ts";
+
+export type SessionSummary = {
+	path: string;
+	id: string;
+	cwd: string;
+	/** ISO timestamp из заголовка. */
+	timestamp: string;
+	/** mtime в мс — для сортировки «свежие сверху». */
+	modified: number;
+	size: number;
+	title?: string;
+	model?: string;
+	thinkingLevel?: string;
+	messageCount: number;
+	preview: string;
+	parentSession?: string;
+	hasTitleSlot: boolean;
+};
+
+export type SessionIndexOptions = {
+	/** Корень `sessions`; по умолчанию `~/.omp/agent/sessions` (с учётом env). */
+	sessionsRoot?: string;
+	/** Если задан — только bucket этой рабочей директории. */
+	cwd?: string;
+	/** Сканировать все проекты. */
+	all?: boolean;
+	limit?: number;
+	/** Не читать файлы больше этого размера целиком (остаток считаем по префиксу). */
+	maxFileBytes?: number;
+};
+
+/** `PI_CODING_AGENT_DIR` → `<agent>/sessions`; иначе `~/.omp/agent/sessions`. */
+export function defaultSessionsRoot(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+	const agentDir = env.PI_CODING_AGENT_DIR ?? join(home, ".omp", "agent");
+	return join(agentDir, "sessions");
+}
+
+/** Канонический путь: симлинки схлопываются, как в самом omp. */
+export function canonicalPath(path: string): string {
+	try {
+		return realpathSync.native(path);
+	} catch {
+		return resolve(path);
+	}
+}
+
+/**
+ * Bucket рабочей директории по правилам omp:
+ * `-<relative>` под home, `-tmp-<relative>` под temp, иначе `--<encoded-absolute>--`.
+ */
+export function encodeSessionCwd(cwd: string, home = homedir(), tempRoot = tmpdir()): string {
+	const canonical = canonicalPath(cwd);
+	const homeCanonical = canonicalPath(home);
+	const tempCanonical = canonicalPath(tempRoot);
+	const under = (base: string): string | undefined => {
+		const rel = relative(base, canonical);
+		if (rel === "") return "";
+		if (rel.startsWith("..") || rel === ".." || rel.startsWith(`..${sep}`)) return undefined;
+		return rel;
+	};
+	const encodeRelative = (rel: string): string => rel.split(/[\\/]+/).filter(Boolean).join("-");
+
+	const homeRel = under(homeCanonical);
+	if (homeRel !== undefined) return `-${encodeRelative(homeRel)}`;
+	const tempRel = under(tempCanonical);
+	if (tempRel !== undefined) return `-tmp-${encodeRelative(tempRel)}`;
+	const absolute = canonical.replace(/^[\\/]+/, "").replace(/[\\/]+$/, "");
+	return `--${absolute.replace(/[\\/:]+/g, "-")}--`;
+}
+
+/** Директория сессий для cwd. */
+export function sessionDirForCwd(cwd: string, sessionsRoot = defaultSessionsRoot(), home = homedir()): string {
+	return join(sessionsRoot, encodeSessionCwd(cwd, home));
+}
+
+/** Все JSONL-сессии в bucket (без рекурсии). */
+function listJsonl(dir: string): string[] {
+	let entries;
+	try {
+		entries = readdirSync(dir, { withFileTypes: true });
+	} catch {
+		return [];
+	}
+	return entries
+		.filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl") && !entry.name.startsWith("."))
+		.map((entry) => join(dir, entry.name));
+}
+
+function walkBuckets(root: string, limit: number): string[] {
+	const files: string[] = [];
+	let buckets;
+	try {
+		buckets = readdirSync(root, { withFileTypes: true });
+	} catch {
+		return files;
+	}
+	for (const bucket of buckets) {
+		if (!bucket.isDirectory() || bucket.name.startsWith(".")) continue;
+		for (const file of listJsonl(join(root, bucket.name))) {
+			files.push(file);
+			if (files.length >= limit) return files;
+		}
+	}
+	return files;
+}
+
+function textFromContent(content: unknown): string {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	const parts: string[] = [];
+	for (const block of content) {
+		if (!block || typeof block !== "object") continue;
+		const record = block as Record<string, unknown>;
+		if (typeof record.text === "string") parts.push(record.text);
+		else if (typeof record.content === "string") parts.push(record.content);
+	}
+	return parts.join(" ");
+}
+
+function normalizeWhitespace(text: string): string {
+	return text.replace(/\s+/g, " ").trim();
+}
+
+function previewOf(text: string, max = 120): string {
+	const clean = normalizeWhitespace(text);
+	return clean.length <= max ? clean : `${clean.slice(0, max - 1)}…`;
+}
+
+/** Разбор одного файла сессии. Битые/чужие файлы возвращают undefined. */
+export function readSessionSummary(path: string, maxFileBytes = 4 * 1024 * 1024): SessionSummary | undefined {
+	let stat;
+	try {
+		stat = statSync(path);
+	} catch {
+		return undefined;
+	}
+	if (!stat.isFile() || stat.size === 0) return undefined;
+	let raw: string;
+	try {
+		if (stat.size > maxFileBytes) {
+			const fd = readFileSync(path);
+			raw = fd.subarray(0, maxFileBytes).toString("utf8");
+		} else {
+			raw = readFileSync(path, "utf8");
+		}
+	} catch {
+		return undefined;
+	}
+
+	// Хвост большого файла мог разрезать строку — последнюю неполную отбрасываем.
+	const lines = raw.split("\n");
+	if (stat.size > maxFileBytes) lines.pop();
+
+	let hasTitleSlot = false;
+	let title: string | undefined;
+	let header: Record<string, unknown> | undefined;
+	let model: string | undefined;
+	let thinkingLevel: string | undefined;
+	let firstPrompt = "";
+	let firstAssistant = "";
+	let messageCount = 0;
+	let start = 0;
+
+	for (let index = 0; index < lines.length; index += 1) {
+		const line = lines[index]!.trim();
+		if (!line) continue;
+		let record: Record<string, unknown>;
+		try {
+			record = JSON.parse(line) as Record<string, unknown>;
+		} catch {
+			// Битая строка после валидного заголовка не должна убивать индекс.
+			if (!header) return undefined;
+			continue;
+		}
+		const type = typeof record.type === "string" ? record.type : "";
+		if (type === "title" && !hasTitleSlot) {
+			hasTitleSlot = true;
+			if (typeof record.title === "string" && record.title.trim()) title = record.title.trim();
+			continue;
+		}
+		if (type === "session" && !header) {
+			header = record;
+			continue;
+		}
+		if (!header) continue;
+		start += 1;
+		if (type === "message") {
+			messageCount += 1;
+			const message = (record.message ?? {}) as Record<string, unknown>;
+			const role = typeof message.role === "string" ? message.role : "";
+			const text = textFromContent(message.content);
+			if (role === "user" && !firstPrompt) firstPrompt = text;
+			if (role === "assistant" && !firstAssistant) firstAssistant = text;
+			if (role === "assistant" && typeof message.model === "string" && message.model) model = message.model;
+			if (role === "assistant" && typeof message.thinkingLevel === "string") thinkingLevel = message.thinkingLevel;
+			continue;
+		}
+		if (type === "model_change") {
+			if (typeof record.model === "string") model = record.model;
+			else if (typeof record.provider === "string" && typeof record.modelId === "string") {
+				model = `${record.provider}/${record.modelId}`;
+			}
+			continue;
+		}
+		if (type === "thinking_level_change" && typeof record.thinkingLevel === "string") {
+			thinkingLevel = record.thinkingLevel;
+			continue;
+		}
+		if (type === "title_change" && typeof record.title === "string" && record.title.trim()) {
+			title = record.title.trim();
+		}
+	}
+
+	if (!header || typeof header.id !== "string" || typeof header.cwd !== "string") return undefined;
+	if (typeof header.title === "string" && header.title.trim()) title = title || header.title.trim();
+	if (start === 0 && messageCount === 0 && !title) return undefined;
+
+	return {
+		path,
+		id: header.id,
+		cwd: header.cwd,
+		timestamp: typeof header.timestamp === "string" ? header.timestamp : new Date(stat.mtimeMs).toISOString(),
+		modified: stat.mtimeMs,
+		size: stat.size,
+		title,
+		model,
+		thinkingLevel,
+		messageCount,
+		preview: previewOf(firstPrompt || firstAssistant || title || ""),
+		parentSession: typeof header.parentSession === "string" ? header.parentSession : undefined,
+		hasTitleSlot,
+	};
+}
+
+/** Список сессий: по умолчанию для `cwd`, иначе все. Свежие сверху. */
+export function indexSessions(options: SessionIndexOptions = {}): SessionSummary[] {
+	const root = options.sessionsRoot ?? defaultSessionsRoot();
+	const limit = options.limit ?? 500;
+	let files: string[];
+	if (options.all || !options.cwd) {
+		files = walkBuckets(root, limit * 4);
+	} else {
+		files = listJsonl(sessionDirForCwd(options.cwd, root));
+	}
+	const summaries: SessionSummary[] = [];
+	for (const file of files) {
+		const summary = readSessionSummary(file, options.maxFileBytes);
+		if (summary) summaries.push(summary);
+	}
+	summaries.sort((a, b) => b.modified - a.modified);
+	return summaries.slice(0, limit);
+}
+
+/** Найти сессию по id или по имени файла. */
+export function findSession(sessions: readonly SessionSummary[], idOrPath: string): SessionSummary | undefined {
+	return sessions.find((session) => session.id === idOrPath || session.path === idOrPath || basename(session.path).includes(idOrPath));
+}
+
+/** Компактная подпись строки сессии для пикера. */
+export function formatSessionRow(summary: SessionSummary): { title: string; description: string } {
+	const stamp = (() => {
+		const date = new Date(summary.timestamp);
+		if (Number.isNaN(date.getTime())) return summary.timestamp;
+		const pad = (n: number) => String(n).padStart(2, "0");
+		return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+	})();
+	const project = summary.cwd.split(/[\\/]+/).filter(Boolean).pop() ?? summary.cwd;
+	const title = summary.title || summary.preview || "(пустая сессия)";
+	const description = [stamp, project, summary.model ?? "модель ?", `${summary.messageCount} сообщ.`].join(" · ");
+	return { title, description };
+}
+
+// ── безопасное восстановление ───────────────────────────────────────────────
+
+export type OpenSessionOutcome =
+	| {
+			status: "opened";
+			sessionDir: string;
+			sessionFile?: string;
+			resumed?: boolean;
+			cancelled?: boolean;
+	  }
+	| { status: "cancelled"; sessionDir: string }
+	| {
+			status: "model_unavailable";
+			sessionDir: string;
+			sessionFile?: string;
+			requestedModel?: string;
+			error: string;
+			/** Выбрать fallback-модель и повторить открытие. */
+			chooseFallback: (provider: string, modelId: string) => Promise<OpenSessionOutcome>;
+	  }
+	| { status: "failed"; sessionDir: string; sessionFile?: string; error: string; code?: string };
+
+export type OpenSessionTarget = {
+	/** Конкретный файл — используем `switch_session`. */
+	sessionFile?: string;
+	/** Директория — используем `open_session`. */
+	sessionDir?: string;
+	/** cwd для вычисления директории. */
+	cwd?: string;
+	/** Явная fallback-модель (пропускает проверку сохранённой). */
+	provider?: string;
+	modelId?: string;
+};
+
+const MODEL_RESTORE_RE = /Could not restore model\s+([^\s]+)/i;
+
+/** `provider/modelId` → пара; первый слэш — разделитель. */
+export function splitModelRef(ref: string): { provider: string; modelId: string } | undefined {
+	const slash = ref.indexOf("/");
+	if (slash <= 0 || slash === ref.length - 1) return undefined;
+	return { provider: ref.slice(0, slash), modelId: ref.slice(slash + 1) };
+}
+
+export type OpenSessionDeps = {
+	actions: Pick<RpcActions, "waitForReady" | "openSession" | "switchSession">;
+	readyTimeoutMs?: number;
+};
+
+/**
+ * Открыть сессию ТОЛЬКО после `ready`, без CLI-флага `-r`:
+ * `open_session` (директория) или `switch_session` (файл).
+ *
+ * Если сохранённая модель недоступна, omp отвечает
+ * `Could not restore model <provider/id>`; возвращаем специальный статус с
+ * колбэком `chooseFallback`, а не отправляем транскрипт в другую модель молча.
+ */
+export async function openSessionSafely(target: OpenSessionTarget, deps: OpenSessionDeps): Promise<OpenSessionOutcome> {
+	const sessionDir = target.sessionDir ?? (target.cwd ? sessionDirForCwd(target.cwd) : "");
+	await deps.actions.waitForReady(deps.readyTimeoutMs ?? 15_000);
+	const open = async (provider?: string, modelId?: string): Promise<OpenSessionOutcome> => {
+		try {
+			if (target.sessionFile) {
+				const result = await deps.actions.switchSession(target.sessionFile, provider, modelId);
+				if (result.cancelled) return { status: "cancelled", sessionDir };
+				return { status: "opened", sessionDir, sessionFile: target.sessionFile };
+			}
+			if (!sessionDir) return { status: "failed", sessionDir, error: "не указан sessionDir или sessionFile" };
+			const result = await deps.actions.openSession(sessionDir, provider, modelId);
+			if (result.cancelled) return { status: "cancelled", sessionDir };
+			return {
+				status: "opened",
+				sessionDir,
+				sessionFile: result.sessionFile,
+				resumed: result.resumed,
+			};
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			const match = MODEL_RESTORE_RE.exec(message);
+			if (match?.[1]) {
+				const requested = match[1];
+				return {
+					status: "model_unavailable",
+					sessionDir,
+					sessionFile: target.sessionFile,
+					requestedModel: requested,
+					error: message,
+					chooseFallback: (fallbackProvider, fallbackModelId) => open(fallbackProvider, fallbackModelId),
+				};
+			}
+			const code = error instanceof RpcError ? error.code : undefined;
+			return { status: "failed", sessionDir, sessionFile: target.sessionFile, error: message, code };
+		}
+	};
+	return open(target.provider, target.modelId);
+}
+
+/** Развернуть дерево сессии в плоские строки для UI/тестов. */
+export function flattenEntries(entries: readonly SessionEntry[], leafId: string | null): Array<{ entry: SessionEntry; depth: number; active: boolean }> {
+	const children = new Map<string | null, SessionEntry[]>();
+	for (const entry of entries) {
+		const key = entry.parentId ?? null;
+		const list = children.get(key) ?? [];
+		list.push(entry);
+		children.set(key, list);
+	}
+	const active = new Set<string>();
+	if (leafId) {
+		const byId = new Map(entries.map((entry) => [entry.id, entry]));
+		let cursor: SessionEntry | undefined = byId.get(leafId);
+		while (cursor) {
+			active.add(cursor.id);
+			cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
+		}
+	}
+	const out: Array<{ entry: SessionEntry; depth: number; active: boolean }> = [];
+	const visit = (parent: string | null, depth: number) => {
+		for (const entry of children.get(parent) ?? []) {
+			out.push({ entry, depth, active: active.has(entry.id) });
+			visit(entry.id, depth + 1);
+		}
+	};
+	for (const entry of children.get(null) ?? []) {
+		out.push({ entry, depth: 0, active: active.has(entry.id) });
+		visit(entry.id, 1);
+	}
+	return out;
+}
+
+/** Проверить, что файл сессии реально существует (перед восстановлением). */
+export function assertSessionFile(path: string): boolean {
+	return existsSync(path);
+}

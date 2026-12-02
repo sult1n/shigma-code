@@ -1,0 +1,145 @@
+/** Внутренняя модель: события бэкенда и блоки транскрипта. */
+export type BackendEvent =
+	| { type: "user_message"; id: string; text: string }
+	| { type: "thinking_start"; id: string; at: number }
+	| { type: "thinking_delta"; id: string; delta: string }
+	| { type: "thinking_end"; id: string; at: number }
+	| { type: "assistant_start"; id: string; at: number }
+	| { type: "assistant_text"; id: string; delta: string }
+	| { type: "assistant_end"; id: string; at: number }
+	| { type: "tool_call"; id: string; name: string; args: unknown }
+	| {
+			type: "tool_result";
+			id: string;
+			ok: boolean;
+			output: string;
+			details?: unknown;
+			durationMs?: number;
+	  }
+	| {
+			type: "turn_metrics";
+			/** К какому ответу прикрепить футер; без него — отдельный блок. */
+			assistantId?: string;
+			/** Имя агента для футера: основной «shigma code» или активный субагент. */
+			agent?: string;
+			mode: string;
+			model: string;
+			durationMs: number;
+			outputTokens: number;
+			contextUsed: number;
+			contextLimit: number;
+	  }
+	| { type: "state_update"; state: SessionState }
+	| {
+			type: "commands_update";
+			commands: { name: string; source?: string; aliases?: string[]; description?: string }[];
+	  }
+	| { type: "todos_update"; phases: TodoPhase[] }
+	| { type: "subagent_update"; agent: SubagentInfo }
+	| { type: "job_update"; job: JobInfo }
+	| { type: "shell_result"; id: string; ok: boolean; output: string; durationMs?: number; exitCode?: number }
+	| { type: "queue"; steering: string[]; followUp: string[] }
+	| { type: "notice"; level: "info" | "warn" | "error"; text: string };
+
+/** Реальное состояние сессии из `get_state` / usage сообщений. */
+export type SessionState = {
+	model?: string;
+	thinkingLevel?: string;
+	contextUsed?: number;
+	contextWindow?: number;
+	autoCompaction?: boolean;
+	/** Доля prompt-кэша: cacheRead / (input + cacheRead). */
+	cachePercent?: number;
+	/** Накопленная стоимость сессии в долларах. */
+	cost?: number;
+	mcpServers?: number;
+	cwd?: string;
+	branch?: string;
+};
+
+export type UserBlock = { kind: "user"; id: string; text: string };
+
+export type ThinkingBlock = {
+	kind: "thinking";
+	id: string;
+	text: string;
+	startedAt: number;
+	endedAt?: number;
+	expanded: boolean;
+};
+
+export type TodoTask = { content: string; status: string };
+export type TodoPhase = { name: string; tasks: TodoTask[] };
+
+export type SubagentInfo = {
+	id: string;
+	name: string;
+	role?: string;
+	status: "running" | "done" | "error" | "aborted";
+	action?: string;
+	tools?: number;
+	startedAt: number;
+};
+
+export type JobInfo = {
+	id: string;
+	command: string;
+	status: "running" | "done" | "error";
+	startedAt: number;
+};
+
+export type ToolBlock = {
+	kind: "tool";
+	id: string;
+	name: string;
+	args: unknown;
+	status: "pending" | "ok" | "error";
+	output: string;
+	details?: unknown;
+	durationMs?: number;
+	expanded: boolean;
+	/** Прямой шелл из `!` / `!!`: рисуется как `● ! cmd`. */
+	shell?: { excludeFromContext: boolean };
+};
+
+export type AssistantBlock = {
+	kind: "assistant";
+	id: string;
+	text: string;
+	startedAt: number;
+	endedAt?: number;
+	outputTokens?: number;
+	/** Футер хода под этим ответом. */
+	metrics?: { mode: string; agent?: string; model: string; durationMs: number; outputTokens: number; contextUsed: number; contextLimit: number };
+};
+
+export type MetricsBlock = {
+	kind: "metrics";
+	id: string;
+	mode: string;
+	model: string;
+	durationMs: number;
+	outputTokens: number;
+	contextUsed: number;
+	contextLimit: number;
+};
+
+export type NoticeBlock = { kind: "notice"; id: string; level: "info" | "warn" | "error"; text: string };
+
+export type Block = UserBlock | ThinkingBlock | ToolBlock | AssistantBlock | MetricsBlock | NoticeBlock;
+
+export type UiState = {
+	blocks: Block[];
+	session: SessionState;
+	todos: TodoPhase[];
+	subagents: SubagentInfo[];
+	jobs: JobInfo[];
+	/** Dock раскрыт (Ctrl+D или клик). */
+	dockExpanded: boolean;
+	/** Ctrl+O: глобальный дефолт раскрытия тулзов и ризонинга. */
+	defaultToolsExpanded: boolean;
+	/** Ctrl+T: глобальный дефолт отображения тела ризонинга. */
+	defaultThinkingExpanded: boolean;
+	steering: string[];
+	followUp: string[];
+};

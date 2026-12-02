@@ -1,0 +1,1105 @@
+/**
+ * UI-слой: шапка, транскрипт в скроллящемся боксе, композер и 2-строчный инфобар.
+ * Композиция — OpenTUI (flexbox), выделение — плоская модель визуальных строк.
+ */
+import {
+	BoxRenderable,
+	ScrollBoxRenderable,
+	TextRenderable,
+	TextareaRenderable,
+	type CliRenderer,
+	type KeyEvent,
+	type MouseEvent,
+} from "@opentui/core";
+import type { Block, SessionState, UiState } from "../state/types.ts";
+import { contextBar, contextBarTone, contextPercent, formatTokens } from "../state/metrics.ts";
+import { dockLine } from "../format/dock.ts";
+import { AutocompleteController } from "../features/management/services/autocomplete.ts";
+import { AutocompletePopup } from "../features/management/ui/autocomplete-popup.ts";
+import type { SlashCommandInfo } from "../features/management/types.ts";
+import type { Theme } from "../themes/index.ts";
+import { styled } from "./styled.ts";
+import {
+	buildTranscriptLines,
+	columnToIndex,
+	type LinePart,
+	type ViewLine,
+} from "./transcript.ts";
+import { TextSelection, type SelectionSpan } from "../features/resilience/selection.ts";
+import { formatGenerationLine, type GenerationStatus } from "./generation-status.ts";
+import { withArgumentSuffix } from "./input-keymap.ts";
+
+export type PermissionMode = "bypass permissions on" | "accept edits on" | "plan mode";
+
+export const PERMISSION_MODES: readonly PermissionMode[] = [
+	"bypass permissions on",
+	"accept edits on",
+	"plan mode",
+];
+
+export type AppHandlers = {
+	onSubmit(text: string): void;
+	onAbort(): void;
+	onQuit(): void;
+	onToggleThinking(id: string): void;
+	onToggleTool(id: string): void;
+	onToggleThinkingVisibility(): void;
+	onToggleAll(): void;
+	onCycleMode(): void;
+	onModeClick(): void;
+	onToggleDock(): void;
+	onKillJob(jobId: string): void;
+	onNewOutput(): void;
+	/** R в /prompts: откат к промпту (navigate_tree). */
+	onRewind?(blockId: string): void;
+	onJump?(blockId: string): void;
+};
+
+export type AppInfo = { version: string; cwd: string };
+
+/** Block-арт маскота: 4 строки, цвет accent. */
+const MASCOT = [" ▄▀▀▄ ", " █  █ ", " █▄▄█ ", " ▀  ▀ "];
+
+type LineNode = { box: BoxRenderable; text: TextRenderable; line: ViewLine };
+
+function maxDelta(a: { x: number; y: number }, b: { x: number; y: number }): number {
+	return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+}
+
+export class App {
+	private readonly renderer: CliRenderer;
+	private readonly root: BoxRenderable;
+	private readonly scroll: ScrollBoxRenderable;
+	private readonly content: BoxRenderable;
+	private readonly textarea: TextareaRenderable;
+	private readonly infoLine1: TextRenderable;
+	private readonly infoLine2: TextRenderable;
+	private readonly noticeRow: BoxRenderable;
+	private readonly dockBox: BoxRenderable;
+	private readonly newOutputRow: BoxRenderable;
+	private readonly generationRow: BoxRenderable;
+	private readonly generationText: TextRenderable;
+	private follow = true;
+	private lastSubmit?: { text: string; at: number };
+	private rpcState?: { status: string; exitCode?: number; restarts?: number };
+	private autocomplete?: AutocompleteController;
+	private popup?: AutocompletePopup;
+	private composer!: BoxRenderable;
+	private promptsBox?: BoxRenderable;
+	private promptItems: { id: string; text: string }[] = [];
+	private promptIndex = 0;
+	private pendingOutput = false;
+	private themeValue: Theme;
+	private stateValue: UiState = {
+		blocks: [],
+		session: {},
+		todos: [],
+		subagents: [],
+		jobs: [],
+		dockExpanded: false,
+		defaultToolsExpanded: false,
+		defaultThinkingExpanded: false,
+		steering: [],
+		followUp: [],
+	};
+	private modeValue: PermissionMode = PERMISSION_MODES[0]!;
+	private readonly info: AppInfo;
+	private readonly handlers: AppHandlers;
+	private cwd: string;
+	private ticker?: ReturnType<typeof setInterval>;
+	private lastThinkingTick = 0;
+
+	// ── выделение ────────────────────────────────────────────────────────────
+	private readonly selection = new TextSelection();
+	private lineNodes: LineNode[] = [];
+	private lineViews: ViewLine[] = [];
+	private selectedBg: string;
+	private selectedFg: string;
+	private dragging = false;
+	private downPoint?: { x: number; y: number };
+	private downSelectionPoint?: { row: number; col: number };
+	private downLine?: number;
+	private downAt = 0;
+
+	// ── живая строка генерации ───────────────────────────────────────────────
+	private generation?: GenerationStatus;
+	private generationFrame = 0;
+
+	constructor(renderer: CliRenderer, theme: Theme, info: AppInfo, handlers: AppHandlers) {
+		this.renderer = renderer;
+		this.themeValue = theme;
+		this.info = info;
+		this.handlers = handlers;
+		this.cwd = info.cwd;
+		this.selectedBg = theme.colors.accent;
+		this.selectedFg = theme.colors.bg;
+
+		this.root = new BoxRenderable(renderer, {
+			flexDirection: "column",
+			width: "100%",
+			height: "100%",
+			backgroundColor: theme.colors.bg,
+		});
+
+		this.scroll = new ScrollBoxRenderable(renderer, {
+			flexGrow: 1,
+			flexShrink: 1,
+			minHeight: 0,
+			flexDirection: "column",
+			width: "100%",
+			backgroundColor: theme.colors.bg,
+			viewportCulling: false,
+			focusable: false,
+		});
+		this.content = new BoxRenderable(renderer, {
+			flexDirection: "column",
+			width: "100%",
+			paddingX: 1,
+			backgroundColor: theme.colors.bg,
+		});
+		this.scroll.add(this.content);
+		// Колесо мыши: вверх — пауза автоскролла, вниз до конца — снова следуем.
+		this.scroll.onMouseScroll = (event: MouseEvent) => this.onWheel(event);
+
+		this.composer = new BoxRenderable(renderer, {
+			flexDirection: "row",
+			width: "100%",
+			height: 3,
+			flexShrink: 0,
+			paddingX: 1,
+			border: ["top", "bottom"],
+			borderColor: theme.colors.rule,
+			backgroundColor: theme.colors.bg,
+		});
+		const prompt = new TextRenderable(renderer, { content: "> ", fg: theme.colors.muted, selectable: false });
+		this.textarea = new TextareaRenderable(renderer, {
+			flexGrow: 1,
+			height: 1,
+			textColor: theme.colors.fg,
+			focusedTextColor: theme.colors.fg,
+			backgroundColor: theme.colors.bg,
+			focusedBackgroundColor: theme.colors.bg,
+			selectionBg: theme.colors.userBg,
+			onContentChange: () => this.updateAutocomplete(),
+			onSubmit: () => this.submit(),
+			keyBindings: [
+				{ name: "return", action: "submit" },
+				{ name: "return", shift: true, action: "newline" },
+				{ name: "j", ctrl: true, action: "newline" },
+				{ name: "home", action: "line-home" },
+				{ name: "end", action: "line-end" },
+			],
+		});
+		this.composer.add(prompt);
+		this.composer.add(this.textarea);
+
+		// Нижний 2-строчный инфобар: без рамок, только текст.
+		const status = new BoxRenderable(renderer, {
+			flexDirection: "column",
+			width: "100%",
+			height: 2,
+			flexShrink: 0,
+			paddingX: 1,
+			backgroundColor: theme.colors.bg,
+		});
+		this.infoLine1 = new TextRenderable(renderer, {
+			content: "",
+			fg: theme.colors.muted,
+			truncate: true,
+			wrapMode: "none",
+			selectable: false,
+		});
+		this.infoLine2 = new TextRenderable(renderer, {
+			content: "",
+			fg: theme.colors.muted,
+			truncate: true,
+			wrapMode: "none",
+			selectable: false,
+		});
+		status.add(this.infoLine1);
+		status.add(this.infoLine2);
+
+		this.noticeRow = new BoxRenderable(renderer, {
+			flexDirection: "column",
+			width: "100%",
+			height: 0,
+			flexShrink: 0,
+			paddingX: 1,
+			backgroundColor: theme.colors.bg,
+		});
+		this.dockBox = new BoxRenderable(renderer, {
+			flexDirection: "column",
+			width: "100%",
+			flexShrink: 0,
+			paddingX: 1,
+			backgroundColor: theme.colors.bg,
+		});
+		this.newOutputRow = new BoxRenderable(renderer, {
+			flexDirection: "row",
+			width: "100%",
+			height: 0,
+			flexShrink: 0,
+			paddingX: 1,
+			backgroundColor: theme.colors.bg,
+		});
+		this.generationRow = new BoxRenderable(renderer, {
+			flexDirection: "row",
+			width: "100%",
+			height: 0,
+			flexShrink: 0,
+			paddingX: 1,
+			backgroundColor: theme.colors.bg,
+		});
+		this.generationText = new TextRenderable(renderer, {
+			content: "",
+			fg: theme.colors.muted,
+			wrapMode: "none",
+			truncate: true,
+			selectable: false,
+		});
+		this.generationRow.add(this.generationText);
+
+		this.content.onMouseScroll = (event: MouseEvent) => this.onWheel(event);
+		this.root.add(this.scroll);
+		this.root.add(this.newOutputRow);
+		this.root.add(this.dockBox);
+		this.root.add(this.generationRow);
+		this.root.add(this.noticeRow);
+		this.root.add(this.composer);
+		this.root.add(status);
+		renderer.root.add(this.root);
+
+		this.textarea.focusable = true;
+		const focusComposer = () => {
+			try {
+				renderer.focusRenderable(this.textarea);
+			} catch {
+				// фокус ещё не готов
+			}
+			try {
+				this.textarea.focus();
+			} catch {
+				// пустой фокус-менеджер
+			}
+			renderer.requestRender?.();
+		};
+		focusComposer();
+		setTimeout(focusComposer, 0);
+		setTimeout(focusComposer, 200);
+
+		this.renderStatus();
+		this.renderDock();
+		this.renderTranscript();
+		// Живой спиннер/таймер + секундный пересчёт времени ризонинга.
+		this.ticker = setInterval(() => {
+			const now = Date.now();
+			if (this.generation) this.renderGeneration(now);
+			if (now - this.lastThinkingTick >= 1000 && this.hasRunningThinking() && !this.selection.active) {
+				this.lastThinkingTick = now;
+				this.renderTranscript();
+			}
+		}, 100);
+		void this.ticker;
+	}
+
+	/** Прокрутить ленту к блоку (Enter в /prompts). */
+	scrollToBlock(id: string): void {
+		const index = this.stateValue.blocks.findIndex((block) => block.id === id);
+		if (index < 0) return;
+		const ratio = this.stateValue.blocks.length > 1 ? index / (this.stateValue.blocks.length - 1) : 0;
+		this.follow = false;
+		this.pendingOutput = false;
+		this.scroll.scrollTop = Math.round(ratio * this.scroll.scrollHeight);
+		this.renderNewOutputRow();
+		this.renderer.requestRender?.();
+	}
+
+	/** Есть ли непустое выделение мышью. */
+	hasSelection(): boolean {
+		return this.selection.hasRange && this.selection.extract(this.lineViews).text.length > 0;
+	}
+
+	clearSelection(): void {
+		if (!this.selection.active) return;
+		this.selection.clear();
+		this.applySelectionHighlight();
+		this.renderer.requestRender?.();
+	}
+
+	copySelection(): string {
+		const text = this.selectedText();
+		if (text) this.clearSelection();
+		return text;
+	}
+
+	/** Текст текущего выделения. */
+	selectedText(): string {
+		return this.selection.extract(this.lineViews).text;
+	}
+
+	/** Закрыть верхний оверлей (Esc): сейчас это /prompts. */
+	closeOverlays(): boolean {
+		if (this.promptsBox) {
+			this.promptsBox.destroy();
+			this.promptsBox = undefined;
+			this.renderer.requestRender?.();
+			return true;
+		}
+		return false;
+	}
+
+	/** `/prompts` и Esc+Esc: список своих промптов, Enter — к сообщению, R — откат. */
+	openPrompts(blocks: readonly Block[]): void {
+		this.promptItems = blocks
+			.filter((block): block is { kind: "user"; id: string; text: string } => block.kind === "user")
+			.map((block) => ({ id: block.id, text: block.text }));
+		if (this.promptItems.length === 0) {
+			this.setNotice("No prompts in this session");
+			return;
+		}
+		this.promptIndex = 0;
+		if (!this.promptsBox) {
+			this.promptsBox = new BoxRenderable(this.renderer, {
+				flexDirection: "column",
+				width: "80%",
+				height: Math.min(this.promptItems.length + 4, 16),
+				position: "absolute",
+				left: "10%",
+				top: 3,
+				border: true,
+				borderColor: this.themeValue.colors.rule,
+				backgroundColor: this.themeValue.colors.bg,
+				paddingX: 1,
+				zIndex: 50,
+			});
+			this.renderer.root.add(this.promptsBox);
+		}
+		this.renderPrompts();
+		this.renderer.requestRender?.();
+	}
+
+	private renderPrompts(): void {
+		const box = this.promptsBox;
+		if (!box) return;
+		const t = this.themeValue.colors;
+		for (const child of box.getChildren()) child.destroy();
+		box.add(
+			new TextRenderable(this.renderer, {
+				content: styled([{ text: "Prompts (Enter — jump, R — rewind, Esc — close)", fg: t.dim }]),
+			}),
+		);
+		this.promptItems.forEach((item, index) => {
+			const selected = index === this.promptIndex;
+			box.add(
+				new TextRenderable(this.renderer, {
+					content: styled([
+						{ text: selected ? "▸ " : "  ", fg: t.accent, bold: selected },
+						{ text: item.text.replace(/\s+/g, " ").slice(0, 80), fg: selected ? t.fg : t.muted },
+					]),
+					truncate: true,
+				}),
+			);
+		});
+	}
+
+	/** Обрабатывает клавиши открытого /prompts; true — клавиша поглощена. */
+	handlePromptsKey(name: string, ctrl: boolean): boolean {
+		if (!this.promptsBox) return false;
+		if (name === "up") {
+			this.promptIndex = Math.max(0, this.promptIndex - 1);
+			this.renderPrompts();
+			return true;
+		}
+		if (name === "down") {
+			this.promptIndex = Math.min(this.promptItems.length - 1, this.promptIndex + 1);
+			this.renderPrompts();
+			return true;
+		}
+		if (name === "return" || name === "enter") {
+			this.handlers.onJump?.(this.promptItems[this.promptIndex]!.id);
+			this.closeOverlays();
+			return true;
+		}
+		if (name === "r") {
+			this.handlers.onRewind?.(this.promptItems[this.promptIndex]!.id);
+			this.closeOverlays();
+			return true;
+		}
+		if (name === "escape") {
+			this.closeOverlays();
+			return true;
+		}
+		return ctrl;
+	}
+
+	/** Состояние RPC-воркера из watchdog: строка в инфобаре + подсказки. */
+	setRpcState(state: { status: string; exitCode?: number; restarts?: number }): void {
+		this.rpcState = state;
+		this.renderStatus();
+		this.renderer.requestRender?.();
+	}
+
+	requestRender(): void {
+		this.renderer.requestRender?.();
+	}
+
+	/**
+	 * Переносит модалку из renderer.root в наш корень последним ребёнком:
+	 * так она гарантированно рисуется поверх ленты (zIndex соседей не спасал).
+	 */
+	attachOverlay(node: BoxRenderable): void {
+		try {
+			this.renderer.root.remove(node);
+		} catch {
+			// уже не в renderer.root
+		}
+		node.zIndex = 500;
+		this.root.add(node);
+		this.renderer.requestRender?.();
+	}
+
+	/** Подключает выпадающий список `/` и `@` над композером. */
+	initAutocomplete(catalog: readonly SlashCommandInfo[], cwd: string): void {
+		this.cwd = cwd;
+		this.autocomplete = new AutocompleteController({ cwd });
+		this.autocomplete.setCatalog(catalog as SlashCommandInfo[]);
+		this.popup = new AutocompletePopup(this.renderer, this.themeValue.colors, {
+			composerRows: this.bottomRows(),
+			onPick: (item) => {
+				if (!this.autocomplete?.selectById(item.id)) return;
+				const accepted = this.autocomplete.accept(this.getInput());
+				if (!accepted) return;
+				this.setInput("");
+				this.dismissAutocomplete();
+				this.handlers.onSubmit(accepted.text.trim());
+			},
+		});
+		this.updateAutocomplete();
+	}
+
+	/** Каталог обновился (available_commands_update из omp). */
+	setCommandCatalog(catalog: readonly SlashCommandInfo[]): void {
+		this.autocomplete?.setCatalog(catalog as SlashCommandInfo[]);
+		this.updateAutocomplete();
+	}
+
+	/** Сколько строк занято низом: композер (3) + инфобар (2) + dock/notice/newOutput/generation. */
+	private bottomRows(): number {
+		let rows = 3 + 2;
+		if (this.dockBox.visible) rows += Math.max(1, this.dockBox.getChildren().length);
+		if (this.noticeRow.height > 0) rows += 1;
+		if (this.newOutputRow.height > 0) rows += 1;
+		if (this.generationRow.height > 0) rows += 1;
+		return rows;
+	}
+
+	/** Пересчитать попап после любого изменения инпута/курсора. */
+	updateAutocomplete(): void {
+		if (!this.autocomplete) return;
+		this.popup?.setComposerRows(this.bottomRows());
+		const text = this.getInput();
+		const cursor = Math.max(0, Math.min(text.length, this.textarea.cursorOffset ?? text.length));
+		const state = this.autocomplete.update(text, cursor);
+		if (state?.trigger.kind === "mention") this.autocomplete.ensureFiles(this.cwd);
+		this.popup?.update(this.autocomplete.state);
+		this.renderer.requestRender?.();
+	}
+
+	get autocompleteOpen(): boolean {
+		return Boolean(this.autocomplete?.state);
+	}
+
+	moveAutocomplete(delta: number): void {
+		this.autocomplete?.move(delta);
+		const state = this.autocomplete?.state ?? null;
+		this.popup?.update(state);
+		this.renderer.requestRender?.();
+	}
+
+	dismissAutocomplete(): void {
+		this.autocomplete?.close();
+		this.popup?.update(null);
+		this.renderer.requestRender?.();
+	}
+
+	/** Tab: принять выбранную команду в инпут. */
+	acceptAutocomplete(): boolean {
+		if (!this.autocomplete?.state) return false;
+		const accepted = this.autocomplete.accept(this.getInput());
+		if (!accepted) return false;
+		this.setInput(withArgumentSuffix(accepted.text), { cursor: "end" });
+		this.dismissAutocomplete();
+		return true;
+	}
+
+	setTheme(theme: Theme): void {
+		this.themeValue = theme;
+		this.selectedBg = theme.colors.accent;
+		this.selectedFg = theme.colors.bg;
+		this.root.backgroundColor = theme.colors.bg;
+		this.scroll.backgroundColor = theme.colors.bg;
+		this.content.backgroundColor = theme.colors.bg;
+		this.renderTranscript();
+		this.renderStatus();
+	}
+
+	setMode(mode: PermissionMode): void {
+		this.modeValue = mode;
+		this.renderStatus();
+	}
+
+	setState(state: UiState): void {
+		const previous = this.stateValue;
+		this.stateValue = state;
+		const hadNewBlocks = previous.blocks.length !== state.blocks.length;
+		this.renderTranscript();
+		this.renderStatus();
+		this.renderDock();
+		this.trackScroll(hadNewBlocks);
+	}
+
+	/** Живая строка над композером; undefined — скрыть. */
+	setGeneration(status: GenerationStatus | undefined): void {
+		this.generation = status;
+		if (!status) {
+			this.generationRow.height = 0;
+			this.generationText.content = "";
+			this.renderer.requestRender?.();
+			return;
+		}
+		this.generationRow.height = 1;
+		this.renderGeneration(Date.now());
+	}
+
+	private renderGeneration(now: number): void {
+		const status = this.generation;
+		if (!status) return;
+		this.generationFrame = (this.generationFrame + 1) % 10;
+		const line = formatGenerationLine({
+			frame: this.generationFrame,
+			action: status.action,
+			startedAt: status.startedAt,
+			now,
+			tokens: status.tokens,
+		});
+		// `<spinner> <Action>... (...)` — спиннер акцентом, остальное muted.
+		const width = Math.max(1, this.renderer.width - 2);
+		const padded = line.length < width ? `${line}${" ".repeat(width - line.length)}` : line;
+		const spinner = padded.slice(0, 1);
+		this.generationText.content = styled([
+			{ text: spinner, fg: this.themeValue.colors.accent },
+			{ text: padded.slice(1), fg: this.themeValue.colors.muted },
+		]);
+		this.renderer.requestRender?.();
+	}
+
+	setNotice(text: string): void {
+		for (const child of this.noticeRow.getChildren()) child.destroy();
+		if (!text) {
+			this.noticeRow.height = 0;
+			this.renderer.requestRender?.();
+			return;
+		}
+		this.noticeRow.height = 1;
+		this.noticeRow.add(
+			new TextRenderable(this.renderer, {
+				content: styled([{ text, fg: this.themeValue.colors.accent }]),
+				truncate: true,
+				selectable: false,
+			}),
+		);
+		this.renderer.requestRender?.();
+	}
+
+	getInput(): string {
+		return this.textarea.plainText ?? "";
+	}
+
+	setInput(text: string, options: { cursor?: "start" | "end" | "keep" } = {}): void {
+		this.textarea.setText(text);
+		if (options.cursor === "end") this.moveCursorToEnd();
+		else if (options.cursor === "start") this.textarea.cursorOffset = 0;
+		this.updateAutocomplete();
+	}
+
+	moveCursorToEnd(): void {
+		try {
+			this.textarea.cursorOffset = this.getInput().length;
+		} catch {
+			// старый рендерер мог не знать offset
+		}
+	}
+
+	/** Номер логической строки с курсором (0-based). */
+	cursorRow(): number {
+		try {
+			return this.textarea.logicalCursor?.row ?? 0;
+		} catch {
+			return 0;
+		}
+	}
+
+	lineCount(): number {
+		try {
+			return this.textarea.lineCount ?? 1;
+		} catch {
+			return 1;
+		}
+	}
+
+	cursorOnFirstLine(): boolean {
+		return this.cursorRow() === 0;
+	}
+
+	cursorOnLastLine(): boolean {
+		return this.cursorRow() >= this.lineCount() - 1;
+	}
+
+	submit(): void {
+		const text = this.getInput().trim();
+		if (!text) return;
+		const now = Date.now();
+		if (this.lastSubmit && this.lastSubmit.text === text && now - this.lastSubmit.at < 250) return;
+		this.lastSubmit = { text, at: now };
+		this.textarea.setText("");
+		this.dismissAutocomplete();
+		this.handlers.onSubmit(text);
+	}
+
+	handleKey(key: KeyEvent): void {
+		const name = key.name.toLowerCase();
+		if (key.ctrl && name === "d") return this.handlers.onToggleDock();
+		if (key.ctrl && name === "t") return this.handlers.onToggleThinkingVisibility();
+		if (key.ctrl && name === "o") return this.handlers.onToggleAll();
+		if (name === "tab" && key.shift) return this.handlers.onCycleMode();
+		if (name === "escape" || (key.ctrl && name === "c")) return this.handlers.onAbort();
+	}
+
+	destroy(): void {
+		if (this.ticker) clearInterval(this.ticker);
+	}
+
+	// ── dock над инпутом ──────────────────────────────────────────────────────
+
+	/** Перерисовывает dock: свёрнутая строка или раскрытый список секций. */
+	private renderDock(): void {
+		const t = this.themeValue.colors;
+		const state = this.stateValue;
+		for (const child of this.dockBox.getChildren()) child.destroy();
+		const summary = dockLine(state);
+		const queueChips = [...state.steering, ...state.followUp];
+		const hasQueue = queueChips.length > 0;
+		if (!summary.hasContent && !hasQueue) {
+			this.dockBox.visible = false;
+			return;
+		}
+		this.dockBox.visible = true;
+
+		if (!state.dockExpanded) {
+			this.dockBox.add(this.dockHeadRow(summary.segments.join(" · "), "▸ details", t));
+		} else {
+			this.dockBox.add(this.dockHeadRow(summary.segments.join(" · "), "▾ details", t));
+
+			const todos = state.todos.flatMap((phase) => phase.tasks);
+			if (todos.length > 0) {
+				this.dockBox.add(new TextRenderable(this.renderer, { content: styled([{ text: "Todos", fg: t.dim, bold: true }]), selectable: false }));
+				for (const task of todos) {
+					const mark = task.status === "completed" ? "✓" : task.status === "in_progress" ? "●" : "○";
+					const fg = task.status === "completed" ? t.success : task.status === "in_progress" ? t.accent : t.muted;
+					this.dockBox.add(new TextRenderable(this.renderer, { content: styled([{ text: ` ${mark} ${task.content}`, fg }]), selectable: false }));
+				}
+			}
+
+			const agents = state.subagents.filter((agent) => agent.status === "running");
+			if (agents.length > 0) {
+				this.dockBox.add(new TextRenderable(this.renderer, { content: styled([{ text: "Subagents", fg: t.dim, bold: true }]), selectable: false }));
+				for (const agent of agents) {
+					const age = Math.round((Date.now() - agent.startedAt) / 1000);
+					const detail = [agent.role ? `(${agent.role})` : "", agent.action ?? "", agent.tools !== undefined ? `${agent.tools} tools` : "", `${age}s`]
+						.filter(Boolean)
+						.join(" · ");
+					this.dockBox.add(
+						new TextRenderable(this.renderer, {
+							content: styled([{ text: ` ⚡ ${agent.name}`, fg: t.accent }, { text: ` · ${detail}`, fg: t.muted }]),
+							selectable: false,
+						}),
+					);
+				}
+			}
+
+			const jobs = state.jobs.filter((job) => job.status === "running");
+			if (jobs.length > 0) {
+				this.dockBox.add(new TextRenderable(this.renderer, { content: styled([{ text: "Background jobs", fg: t.dim, bold: true }]), selectable: false }));
+				for (const job of jobs) {
+					const age = Math.round((Date.now() - job.startedAt) / 1000);
+					const row = new TextRenderable(this.renderer, {
+						content: styled([
+							{ text: ` ⚙ ${job.command}`, fg: t.muted },
+							{ text: ` · ${age}s`, fg: t.dim },
+							{ text: "  [kill]", fg: t.warn },
+						]),
+						selectable: false,
+					});
+					row.onMouseDown = () => this.handlers.onKillJob(job.id);
+					this.dockBox.add(row);
+				}
+			}
+
+			if (hasQueue) {
+				this.dockBox.add(new TextRenderable(this.renderer, { content: styled([{ text: "Queue", fg: t.dim, bold: true }]), selectable: false }));
+				for (const chip of queueChips) {
+					this.dockBox.add(new TextRenderable(this.renderer, { content: styled([{ text: ` ▸ ${chip}`, fg: t.muted }]), selectable: false }));
+				}
+			}
+		}
+	}
+
+	/** Колесо мыши: направление берём из события; вверх — пауза автоскролла. */
+	private onWheel(event: MouseEvent): void {
+		const direction = event.scroll?.direction === "up" ? -1 : event.scroll?.direction === "down" ? 1 : 0;
+		if (direction === 0) return;
+		this.scroll.scrollBy(direction * 3);
+		const viewport = this.scroll.viewport?.height ?? 0;
+		const atEnd = this.scroll.scrollTop + viewport >= this.scroll.scrollHeight - 1;
+		this.follow = atEnd;
+		this.pendingOutput = !atEnd;
+		this.renderNewOutputRow();
+		this.renderer.requestRender?.();
+	}
+
+	/** PageUp/PageDown: листание ленты и пауза/возврат автоскролла. */
+	pageScroll(direction: "up" | "down", lines = 10): void {
+		const viewport = this.scroll.viewport?.height ?? 10;
+		this.scroll.scrollBy(direction === "up" ? -Math.max(lines, viewport - 1) : Math.max(lines, viewport - 1));
+		const atEnd = this.scroll.scrollTop + viewport >= this.scroll.scrollHeight - 1;
+		this.follow = atEnd;
+		if (atEnd) this.pendingOutput = false;
+		else if (direction === "up") this.pendingOutput = true;
+		this.renderNewOutputRow();
+		this.renderer.requestRender?.();
+	}
+
+	/** Возврат к низу ленты и включение автоскролла (кнопка «↓ New output» / End). */
+	scrollToEnd(): void {
+		this.follow = true;
+		this.pendingOutput = false;
+		this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
+		this.renderNewOutputRow();
+		this.renderer.requestRender?.();
+	}
+
+	/** Заголовок дока: сегменты клипаются, подсказка раскрытия всегда видна справа. */
+	private dockHeadRow(segments: string, hint: string, t: Theme["colors"]): BoxRenderable {
+		const row = new BoxRenderable(this.renderer, { flexDirection: "row", width: "100%", backgroundColor: t.bg });
+		const text = new TextRenderable(this.renderer, {
+			content: styled([{ text: segments, fg: t.muted }]),
+			truncate: true,
+			flexGrow: 1,
+			selectable: false,
+		});
+		const tail = new TextRenderable(this.renderer, { content: styled([{ text: `  ${hint}`, fg: t.dim }]), selectable: false });
+		row.onMouseDown = () => this.handlers.onToggleDock();
+		row.add(text);
+		row.add(tail);
+		return row;
+	}
+
+	/** Пауза автоскролла: показываем кнопку возврата, когда лента ушла вверх. */
+	private renderNewOutputRow(): void {
+		const t = this.themeValue.colors;
+		for (const child of this.newOutputRow.getChildren()) child.destroy();
+		if (!this.pendingOutput) {
+			this.newOutputRow.height = 0;
+			return;
+		}
+		this.newOutputRow.height = 1;
+		const row = new TextRenderable(this.renderer, {
+			content: styled([{ text: "↓ New output", fg: t.accent }]),
+			selectable: false,
+		});
+		row.onMouseDown = () => this.handlers.onNewOutput();
+		this.newOutputRow.add(row);
+	}
+
+	/** Вызывается после каждого состояния: лента либо следует за низом, либо копит «New output». */
+	private trackScroll(hadNewBlocks: boolean): void {
+		if (this.follow) {
+			this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
+			this.pendingOutput = false;
+		} else if (hadNewBlocks) {
+			// Пользователь открутил вверх: не прыгаем вниз, показываем «↓ New output».
+			this.pendingOutput = true;
+		}
+		this.renderNewOutputRow();
+	}
+
+	// ── статус ────────────────────────────────────────────────────────────────
+
+	private renderStatus(): void {
+		const t = this.themeValue.colors;
+		const session = this.stateValue.session;
+		const used = session.contextUsed ?? 0;
+		const window = session.contextWindow ?? 0;
+		const percent = contextPercent(used, window);
+		const { filled } = contextBar(percent);
+		const tone = contextBarTone(percent);
+		const cells = 12;
+
+		// Строка 1: `<provider/model> • <thinking> | <бар> <used> / <limit>`.
+		const parts: Array<{ text: string; fg: string }> = [];
+		if (session.model) parts.push({ text: session.model, fg: t.inlineCode });
+		if (session.thinkingLevel) {
+			parts.push({ text: `${session.model ? " • " : ""}${session.thinkingLevel}`, fg: t.inlineCode });
+		}
+		if (window > 0) {
+			const fillColor = tone === "error" ? t.warn : tone === "warn" ? t.accent : t.success;
+			parts.push({ text: " | ", fg: t.dim });
+			parts.push({ text: "▓".repeat(filled), fg: fillColor });
+			parts.push({ text: "░".repeat(Math.max(0, cells - filled)), fg: t.dim });
+			parts.push({ text: ` ${formatTokens(used)} / ${formatTokens(window)}`, fg: t.muted });
+		}
+
+		// Укорачиваем только имя модели, чтобы truncate OpenTUI не «съел»
+		// бар и абсолютные значения контекста.
+		const width = Math.max(20, this.renderer.width - 2);
+		const total = parts.reduce((sum, part) => sum + part.text.length, 0);
+		if (total > width && parts[0]) {
+			const overflow = total - width;
+			const model = parts[0];
+			const keep = Math.max(6, model.text.length - overflow - 1);
+			model.text = `${model.text.slice(0, keep)}…`;
+		}
+		this.infoLine1.content = styled(parts);
+
+		// Строка 2: проект | ветка | MCP | режим и подсказки.
+		const line2: Array<{ text: string; fg: string }> = [];
+		const push2 = (text: string, fg: string) => {
+			if (text) line2.push({ text, fg });
+		};
+		const sep2 = () => push2(" | ", t.dim);
+		const project = session.cwd ? session.cwd.replace(/\/+$/, "").split("/").pop() : "";
+		push2(project ?? "", t.muted);
+		if (project) sep2();
+		if (session.branch) {
+			push2(session.branch, t.muted);
+			sep2();
+		}
+		push2(`MCP: ${session.mcpServers ?? 0} servers`, t.muted);
+		sep2();
+		if (this.rpcState && this.rpcState.status === "disconnected") {
+			push2(`RPC disconnected${this.rpcState.exitCode !== undefined ? ` (code ${this.rpcState.exitCode})` : ""}`, t.warn);
+			sep2();
+			push2("[R] Restart on same session · [L] Logs", t.dim);
+			sep2();
+		}
+		const mode = this.modeValue;
+		const modeColor = mode === "plan mode" ? t.modePlan : mode === "accept edits on" ? t.modeEdit : t.warn;
+		push2(`>> ${mode}`, modeColor);
+		push2(" (shift+tab) · ctrl+o · ctrl+t", t.dim);
+		this.infoLine2.content = styled(line2);
+	}
+
+	// ── лента ─────────────────────────────────────────────────────────────────
+
+	private hasRunningThinking(): boolean {
+		return this.stateValue.blocks.some((block) => block.kind === "thinking" && block.endedAt === undefined);
+	}
+
+	private renderTranscript(): void {
+		const keep = this.scroll.scrollTop;
+		for (const child of this.content.getChildren()) child.destroy();
+		this.content.add(this.renderHeader());
+		const width = Math.max(20, this.renderer.width - 4);
+		this.lineViews = buildTranscriptLines(this.stateValue, this.themeValue.colors, width);
+		this.lineNodes = [];
+		for (const line of this.lineViews) {
+			const box = new BoxRenderable(this.renderer, {
+				flexDirection: "row",
+				width: "100%",
+				height: 1,
+				flexShrink: 0,
+				backgroundColor: line.bg ?? this.themeValue.colors.bg,
+			});
+			box.selectable = false;
+			const textNode = new TextRenderable(this.renderer, {
+				content: styled(line.parts),
+				fg: this.themeValue.colors.fg,
+				wrapMode: "none",
+				truncate: false,
+				selectable: false,
+			});
+			box.add(textNode);
+			box.onMouseDown = (event: MouseEvent) => this.beginSelection(event);
+			box.onMouseDrag = (event: MouseEvent) => this.updateSelection(event);
+			box.onMouseUp = (event: MouseEvent) => this.endSelection(event);
+			this.content.add(box);
+			this.lineNodes.push({ box, text: textNode, line });
+		}
+		this.applySelectionHighlight();
+		if (this.follow) this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
+		else this.scroll.scrollTop = keep;
+	}
+
+	private renderHeader(): BoxRenderable {
+		const t = this.themeValue.colors;
+		const session = this.stateValue.session;
+		const box = new BoxRenderable(this.renderer, {
+			flexDirection: "row",
+			width: "100%",
+			marginTop: 1,
+			marginBottom: 1,
+			backgroundColor: t.bg,
+		});
+		box.selectable = false;
+		const mascot = new BoxRenderable(this.renderer, { flexDirection: "column", backgroundColor: t.bg });
+		mascot.selectable = false;
+		for (const line of MASCOT) mascot.add(new TextRenderable(this.renderer, { content: line, fg: t.accent, selectable: false }));
+		const meta = new BoxRenderable(this.renderer, { flexDirection: "column", backgroundColor: t.bg });
+		meta.selectable = false;
+		meta.add(
+			new TextRenderable(this.renderer, {
+				content: styled([
+					{ text: "shigma code", fg: t.accent, bold: true },
+					{ text: ` v${this.info.version}`, fg: t.dim },
+				]),
+				selectable: false,
+			}),
+		);
+		const modelLine = session.model
+			? `${session.model}${session.thinkingLevel ? ` · ${session.thinkingLevel}` : ""}`
+			: "no model selected";
+		meta.add(new TextRenderable(this.renderer, { content: modelLine, fg: t.muted, selectable: false }));
+		meta.add(new TextRenderable(this.renderer, { content: session.cwd ?? this.info.cwd, fg: t.dim, selectable: false }));
+		box.add(mascot);
+		box.add(meta);
+		return box;
+	}
+
+	// ── выделение мышью ──────────────────────────────────────────────────────
+
+	private pointFromEvent(event: MouseEvent): { row: number; col: number } | undefined {
+		if (this.lineNodes.length === 0) return undefined;
+		let index = -1;
+		for (let i = 0; i < this.lineNodes.length; i += 1) {
+			const box = this.lineNodes[i]!.box;
+			if (event.y >= box.screenY && event.y < box.screenY + 1) {
+				index = i;
+				break;
+			}
+		}
+		if (index < 0) {
+			const first = this.lineNodes[0]!.box.screenY;
+			const lastNode = this.lineNodes[this.lineNodes.length - 1]!;
+			if (event.y < first) index = 0;
+			else if (event.y > lastNode.box.screenY) index = this.lineNodes.length - 1;
+			else {
+				// Между строками: берём ближайшую.
+				let best = 0;
+				let distance = Number.POSITIVE_INFINITY;
+				this.lineNodes.forEach((node, i) => {
+					const d = Math.abs(node.box.screenY - event.y);
+					if (d < distance) {
+						distance = d;
+						best = i;
+					}
+				});
+				index = best;
+			}
+		}
+		const node = this.lineNodes[index]!;
+		const rawColumn = Math.max(0, event.x - node.text.screenX);
+		const col = columnToIndex(node.line.text, rawColumn);
+		return { row: index, col };
+	}
+
+	private beginSelection(event: MouseEvent): void {
+		const point = this.pointFromEvent(event);
+		if (!point) return;
+		this.dragging = false;
+		this.downPoint = { x: event.x, y: event.y };
+		this.downSelectionPoint = point;
+		this.downLine = point.row;
+		this.downAt = Date.now();
+	}
+
+	private updateSelection(event: MouseEvent): void {
+		if (!this.downPoint) return;
+		if (!this.dragging && maxDelta(this.downPoint, { x: event.x, y: event.y }) > 1) {
+			this.dragging = true;
+			if (this.downSelectionPoint) this.selection.begin(this.downSelectionPoint);
+			// Автоскролл у краёв viewport.
+			const viewportTop = this.scroll.screenY;
+			const viewportHeight = this.scroll.viewport?.height ?? 0;
+			if (event.y <= viewportTop + 1) this.scroll.scrollBy(-1);
+			else if (event.y >= viewportTop + viewportHeight - 2) this.scroll.scrollBy(1);
+		}
+		if (!this.dragging) return;
+		const point = this.pointFromEvent(event);
+		if (point) {
+			this.selection.update(point);
+			this.applySelectionHighlight();
+			this.renderer.requestRender?.();
+		}
+	}
+
+	private endSelection(event: MouseEvent): void {
+		if (!this.downPoint) return;
+		if (this.dragging) {
+			const point = this.pointFromEvent(event);
+			if (point) this.selection.finish(point);
+			else this.selection.finish();
+			this.applySelectionHighlight();
+		} else {
+			// Короткий клик (<= 1 клетки) — действие блока, а не выделение.
+			const index = this.downLine ?? -1;
+			const line = index >= 0 ? this.lineNodes[index]?.line : undefined;
+			this.selection.clear();
+			this.applySelectionHighlight();
+			if (line?.click?.kind === "thinking") this.handlers.onToggleThinking(line.click.id);
+			else if (line?.click?.kind === "tool") this.handlers.onToggleTool(line.click.id);
+		}
+		this.dragging = false;
+		this.downPoint = undefined;
+		this.downSelectionPoint = undefined;
+		this.downLine = undefined;
+		this.renderer.requestRender?.();
+	}
+
+	private applySelectionHighlight(): void {
+		if (this.lineNodes.length === 0) return;
+		const extracted = this.selection.extract(this.lineViews);
+		const spans = new Map<number, SelectionSpan>();
+		for (const span of extracted.spans) spans.set(span.row, span);
+		this.lineNodes.forEach((node, index) => {
+			const span = spans.get(index);
+			const parts = span ? this.highlightParts(node.line.parts, span) : node.line.parts;
+			node.text.content = styled(parts);
+		});
+	}
+
+	private highlightParts(parts: readonly LinePart[], span: SelectionSpan): LinePart[] {
+		const out: LinePart[] = [];
+		let offset = 0;
+		for (const part of parts) {
+			const from = offset;
+			const to = offset + part.text.length;
+			offset = to;
+			const left = Math.max(span.start, from);
+			const right = Math.min(span.end, to);
+			if (right <= left) {
+				out.push(part);
+				continue;
+			}
+			if (left > from) out.push({ ...part, text: part.text.slice(0, left - from) });
+			out.push({
+				...part,
+				text: part.text.slice(left - from, right - from),
+				fg: this.selectedFg,
+				bg: this.selectedBg,
+				bold: false,
+			});
+			if (right < to) out.push({ ...part, text: part.text.slice(right - from) });
+		}
+		return out;
+	}
+}

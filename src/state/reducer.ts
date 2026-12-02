@@ -1,0 +1,231 @@
+/** Чистый редьюсер: события бэкенда → блоки транскрипта. Без I/O и таймеров. */
+import type { BackendEvent, Block, ToolBlock, UiState } from "./types.ts";
+
+export const initialState = (): UiState => ({
+	blocks: [],
+	session: {},
+	todos: [],
+	subagents: [],
+	jobs: [],
+	dockExpanded: false,
+	defaultToolsExpanded: false,
+	defaultThinkingExpanded: false,
+	steering: [],
+	followUp: [],
+});
+
+function findLast(state: UiState, predicate: (block: Block) => boolean): Block | undefined {
+	for (let index = state.blocks.length - 1; index >= 0; index -= 1) {
+		const block = state.blocks[index]!;
+		if (predicate(block)) return block;
+	}
+	return undefined;
+}
+
+function replace(state: UiState, id: string, update: (block: Block) => Block): UiState {
+	const index = state.blocks.findIndex((block) => block.id === id);
+	if (index < 0) return state;
+	const blocks = [...state.blocks];
+	blocks[index] = update(blocks[index]!);
+	return { ...state, blocks };
+}
+
+/** Применяет одно событие. Возвращает тот же объект, если ничего не изменилось. */
+export function applyEvent(state: UiState, event: BackendEvent): UiState {
+	switch (event.type) {
+		case "user_message":
+			return { ...state, blocks: [...state.blocks, { kind: "user", id: event.id, text: event.text }] };
+
+		case "thinking_start":
+			return {
+				...state,
+				blocks: [
+					...state.blocks,
+					{ kind: "thinking", id: event.id, text: "", startedAt: event.at, expanded: state.defaultThinkingExpanded },
+				],
+			};
+
+		case "thinking_delta":
+			return replace(state, event.id, (block) =>
+				block.kind === "thinking" ? { ...block, text: block.text + event.delta } : block,
+			);
+
+		case "thinking_end":
+			return replace(state, event.id, (block) =>
+				block.kind === "thinking" ? { ...block, endedAt: event.at } : block,
+			);
+
+		case "assistant_start":
+			return {
+				...state,
+				blocks: [
+					...state.blocks,
+					{ kind: "assistant", id: event.id, text: "", startedAt: event.at },
+				],
+			};
+
+		case "assistant_text":
+			return replace(state, event.id, (block) =>
+				block.kind === "assistant" ? { ...block, text: block.text + event.delta } : block,
+			);
+
+		case "assistant_end":
+			return replace(state, event.id, (block) =>
+				block.kind === "assistant" ? { ...block, endedAt: event.at } : block,
+			);
+
+		case "tool_call":
+			return {
+				...state,
+				blocks: [
+					...state.blocks,
+					{
+						kind: "tool",
+						id: event.id,
+						name: event.name,
+						args: event.args,
+						status: "pending",
+						output: "",
+						expanded: state.defaultToolsExpanded,
+					},
+				],
+			};
+
+		case "tool_result":
+			return replace(state, event.id, (block) => ({
+				...(block as ToolBlock),
+				status: event.ok ? "ok" : "error",
+				output: event.output,
+				details: event.details,
+				durationMs: event.durationMs,
+			}));
+
+		case "todos_update":
+			return { ...state, todos: event.phases };
+
+		case "subagent_update": {
+			const others = state.subagents.filter((agent) => agent.id !== event.agent.id);
+			return { ...state, subagents: [...others, event.agent] };
+		}
+
+		case "job_update": {
+			const others = state.jobs.filter((job) => job.id !== event.job.id);
+			return { ...state, jobs: [...others, event.job] };
+		}
+
+		case "shell_result":
+			return replace(state, event.id, (block) =>
+				block.kind === "tool"
+					? {
+							...block,
+							status: event.ok ? "ok" : "error",
+							output: event.output,
+							durationMs: event.durationMs,
+							details: event.exitCode === undefined ? block.details : { exitCode: event.exitCode },
+						}
+					: block,
+			);
+
+		case "state_update":
+			return { ...state, session: { ...state.session, ...event.state } };
+
+		case "turn_metrics": {
+			if (event.assistantId) {
+				const target = state.blocks.find(
+					(block) => block.kind === "assistant" && block.id === event.assistantId,
+				);
+				if (target) {
+					return replace(state, event.assistantId, (block) =>
+						block.kind === "assistant"
+							? {
+									...block,
+									outputTokens: event.outputTokens,
+									metrics: {
+										mode: event.mode,
+										agent: event.agent,
+										model: event.model,
+										durationMs: event.durationMs,
+										outputTokens: event.outputTokens,
+										contextUsed: event.contextUsed,
+										contextLimit: event.contextLimit,
+									},
+								}
+							: block,
+					);
+				}
+			}
+			const metrics: Block = {
+				kind: "metrics",
+				id: `metrics-${state.blocks.length}`,
+				mode: event.mode,
+				model: event.model,
+				durationMs: event.durationMs,
+				outputTokens: event.outputTokens,
+				contextUsed: event.contextUsed,
+				contextLimit: event.contextLimit,
+			};
+			return { ...state, blocks: [...state.blocks, metrics] };
+		}
+
+		case "queue":
+			return { ...state, steering: [...event.steering], followUp: [...event.followUp] };
+
+		case "notice":
+			return {
+				...state,
+				blocks: [
+					...state.blocks,
+					{ kind: "notice", id: `notice-${state.blocks.length}`, level: event.level, text: event.text },
+				],
+			};
+
+		default:
+			return state;
+	}
+}
+
+/** Клик по блоку ризонинга: раскрывает только этот. */
+export function toggleThinking(state: UiState, id: string): UiState {
+	return replace(state, id, (block) =>
+		block.kind === "thinking" ? { ...block, expanded: !block.expanded } : block,
+	);
+}
+
+/** Клик по тулзу: раскрывает только этот. */
+export function toggleTool(state: UiState, id: string): UiState {
+	return replace(state, id, (block) => (block.kind === "tool" ? { ...block, expanded: !block.expanded } : block));
+}
+
+/** Ctrl+D: раскрыть/свернуть dock над инпутом. */
+export function toggleDock(state: UiState): UiState {
+	return { ...state, dockExpanded: !state.dockExpanded };
+}
+
+/** Ctrl+T: показать/скрыть тело всех блоков ризонинга (заголовок остаётся). */
+export function toggleThinkingVisibility(state: UiState): UiState {
+	const expand = !state.defaultThinkingExpanded;
+	return {
+		...state,
+		defaultThinkingExpanded: expand,
+		blocks: state.blocks.map((block) => (block.kind === "thinking" ? { ...block, expanded: expand } : block)),
+	};
+}
+
+/** Ctrl+O: раскрыть/свернуть все тулзы и блоки ризонинга разом. */
+export function toggleAll(state: UiState): UiState {
+	const expand = !state.defaultToolsExpanded;
+	return {
+		...state,
+		defaultToolsExpanded: expand,
+		blocks: state.blocks.map((block) => {
+			if (block.kind === "tool") return { ...block, expanded: expand };
+			if (block.kind === "thinking") return { ...block, expanded: expand };
+			return block;
+		}),
+	};
+}
+
+/** Текущий блок, в который стримится ответ (для метрик и статуса). */
+export function lastAssistant(state: UiState): Block | undefined {
+	return findLast(state, (block) => block.kind === "assistant");
+}

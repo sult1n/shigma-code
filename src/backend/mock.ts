@@ -1,0 +1,307 @@
+/**
+ * MockBackend: детерминированно проигрывает тестовую сессию для --mock.
+ * Никакой сети и модели — только события в том же формате, что даёт RPC.
+ */
+import type { BackendEvent } from "../state/types.ts";
+import type { Backend } from "./types.ts";
+
+type Step = { delay: number; event: BackendEvent };
+
+const TABLE = ["| Тул | Что делает |", "| --- | --- |", "| `read` | читает файл |", "| `bash` | запускает команду |"].join("\n");
+const CODE = ["alias claudex='CLAUDE_CODE_SUBAGENT_MODEL=gpt-5.6-sol \\", "  claude --model gpt-5.6-sol'"].join("\n");
+
+function script(): Step[] {
+	let t = 0;
+	const scale = (() => {
+		const raw = Number(process.env.SHIGMA_MOCK_DELAY_SCALE ?? 1);
+		return Number.isFinite(raw) && raw >= 0 ? raw : 1;
+	})();
+	const at = (delay: number) => (t += Math.max(0, Math.round(delay * scale)));
+	return [
+		{
+			delay: 0,
+			event: {
+				type: "state_update",
+				state: {
+					model: "deepseek/deepseek-v4.1-flash-1017-free",
+					thinkingLevel: "high",
+					contextUsed: 1200,
+					contextWindow: 128_000,
+					autoCompaction: true,
+					cachePercent: 89,
+					cost: 0.0042,
+					mcpServers: 0,
+					cwd: process.cwd(),
+				},
+			},
+		},
+		{
+			delay: 0,
+			event: {
+				type: "commands_update",
+				commands: [
+					{ name: "deploy", source: "skill", description: "задеплоить сервис" },
+					{ name: "review", source: "mcp", description: "MCP prompt для ревью" },
+				],
+			},
+		},
+		{
+			delay: 0,
+			event: {
+				type: "todos_update",
+				phases: [
+					{
+						name: "Todos",
+						tasks: [
+							{ content: "Разобрать ~/.zshrc", status: "completed" },
+							{ content: "Понять, что делает claudex", status: "completed" },
+							{ content: "Объяснить пользователю", status: "in_progress" },
+							{ content: "Проверить диффы", status: "pending" },
+						],
+					},
+				],
+			},
+		},
+		{
+			delay: 0,
+			event: {
+				type: "subagent_update",
+				agent: { id: "sa-1", name: "explore", role: "explore", status: "running", action: "читает ~/.zshrc", tools: 3, startedAt: Date.now() },
+			},
+		},
+		{
+			delay: 0,
+			event: {
+				type: "job_update",
+				job: { id: "job-1", command: "bun test --watch", status: "running", startedAt: Date.now() },
+			},
+		},
+		{ delay: 0, event: { type: "user_message", id: "u1", text: "Что такое claudex и как он работает?" } },
+
+		{ delay: at(80), event: { type: "thinking_start", id: "th1", at: 1000 } },
+		{ delay: at(60), event: { type: "thinking_delta", id: "th1", delta: "Пользователь спрашивает про `claudex` — обёртку над Claude Code.\n" } },
+		{ delay: at(60), event: { type: "thinking_delta", id: "th1", delta: "Нужно прочитать ~/.zshrc и найти алиас." } },
+		{ delay: at(80), event: { type: "thinking_end", id: "th1", at: 5800 } },
+
+		{ delay: at(60), event: { type: "tool_call", id: "t1", name: "read", args: { path: "/home/sandbox/.zshrc", offset: 110, limit: 9 } } },
+		{ delay: at(120), event: { type: "tool_result", id: "t1", ok: true, output: "110: # Wrapper\n111: alias claudex=...", durationMs: 24 } },
+
+		{ delay: at(60), event: { type: "tool_call", id: "t2", name: "grep", args: { pattern: "claudex", path: "/home/sandbox/.zshrc" } } },
+		{ delay: at(100), event: { type: "tool_result", id: "t2", ok: true, output: "111: alias claudex='...'", durationMs: 31 } },
+
+		{ delay: at(60), event: { type: "tool_call", id: "t3", name: "bash", args: { command: "zsh -ic 'whence -v claudex'" } } },
+		{ delay: at(140), event: { type: "tool_result", id: "t3", ok: true, output: "claudex is an alias", durationMs: 74 } },
+
+		{
+			delay: at(60),
+			event: {
+				type: "tool_call",
+				id: "t4",
+				name: "edit",
+				args: { path: "/home/sandbox/.zshrc" },
+			},
+		},
+		{
+			delay: at(130),
+			event: {
+				type: "tool_result",
+				id: "t4",
+				ok: true,
+				output: "",
+				durationMs: 44,
+				details: {
+					op: "update",
+					path: "/home/sandbox/.zshrc",
+					firstChangedLine: 113,
+					diff: " 112|  CLAUDE_CODE_ALWAYS_ENABLE_EFFORT=1 \\\n-113|  CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY=3 \\\n+113|  CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY=2 \\\n 114|  ENABLE_TOOL_SEARCH=false \\",
+				},
+			},
+		},
+
+		{ delay: at(80), event: { type: "assistant_start", id: "a1", at: 6000 } },
+		{ delay: at(70), event: { type: "assistant_text", id: "a1", delta: "`claudex` запускает **Claude Code** с моделью GPT-5.6 Sol:\n\n" } },
+		{ delay: at(70), event: { type: "assistant_text", id: "a1", delta: `\`\`\`sh\n${CODE}\n\`\`\`\n\n` } },
+		{ delay: at(70), event: { type: "assistant_text", id: "a1", delta: "Переменные действуют только на этот вызов.\n\n" } },
+		{ delay: at(70), event: { type: "assistant_text", id: "a1", delta: `${TABLE}\n\n` } },
+		{ delay: at(70), event: { type: "assistant_text", id: "a1", delta: "Коротко: алиас на `claude --model gpt-5.6-sol`." } },
+		{ delay: at(80), event: { type: "assistant_end", id: "a1", at: 9800 } },
+
+		{
+			delay: at(40),
+			event: {
+				type: "job_update",
+				job: { id: "job-1", command: "bun test --watch", status: "done", startedAt: Date.now() - 4000 },
+			},
+		},
+		{
+			delay: at(10),
+			event: {
+				type: "subagent_update",
+				agent: { id: "sa-1", name: "explore", role: "explore", status: "done", action: "готово", tools: 5, startedAt: Date.now() - 5000 },
+			},
+		},
+		{
+			delay: at(40),
+			event: {
+				type: "turn_metrics",
+				assistantId: "a1",
+				agent: "shigma code",
+				mode: "build",
+				model: "deepseek/deepseek-v4.1-flash-1017-free",
+				durationMs: 8800,
+				outputTokens: 184,
+				contextUsed: 1200,
+				contextLimit: 128_000,
+			},
+		},
+	];
+}
+
+export class MockBackend implements Backend {
+	readonly name = "mock";
+	private listeners = new Set<(event: BackendEvent) => void>();
+	private timers: Array<ReturnType<typeof setTimeout>> = [];
+	private started = false;
+	private shellCounter = 0;
+	private aborted = false;
+
+	start(): void {
+		this.started = true;
+	}
+
+	onEvent(listener: (event: BackendEvent) => void): () => void {
+		this.listeners.add(listener);
+		return () => this.listeners.delete(listener);
+	}
+
+	private emit(event: BackendEvent): void {
+		for (const listener of this.listeners) listener(event);
+	}
+
+	sendPrompt(text: string): void {
+		if (!this.started) this.start();
+		this.aborted = false;
+		this.clearTimers();
+		const steps = script();
+		if (text.trim()) {
+			steps[0] = { delay: 0, event: { type: "user_message", id: "u1", text: text.trim() } };
+		}
+		let elapsed = 0;
+		for (const step of steps) {
+			elapsed = step.delay; // delay уже накопительный
+			this.timers.push(
+				setTimeout(() => {
+					if (this.aborted) return;
+					this.emit(step.event);
+				}, elapsed),
+			);
+		}
+	}
+
+	abort(): void {
+		this.aborted = true;
+		this.clearTimers();
+	}
+
+	/** `!cmd` в mock: тулз-строка + детерминированный результат. */
+	shell(command: string, options: { excludeFromContext: boolean }): void {
+		const id = `shell-${++this.shellCounter}`;
+		this.emit({ type: "tool_call", id, name: "bash", args: { command, shell: true, excludeFromContext: options.excludeFromContext } });
+		this.timers.push(
+			setTimeout(() => {
+				this.emit({ type: "shell_result", id, ok: true, output: `${command}: ok`, durationMs: 12, exitCode: 0 });
+			}, 200),
+		);
+	}
+
+	/** Транспорт для RpcActions в mock-режиме: отвечает на команды модалок. */
+	readonly transport = (() => {
+		const listeners = new Set<(frame: Record<string, unknown>) => void>();
+		const emit = (frame: Record<string, unknown>) => {
+			for (const listener of listeners) listener(frame);
+		};
+		const respond = (command: Record<string, unknown>): void => {
+			const id = String(command.id ?? "");
+			const type = String(command.type ?? "");
+			const reply = (data: unknown) => emit({ id, type: "response", command: type, success: true, data });
+			switch (type) {
+				case "get_model_picker":
+					reply({
+						rows: [
+							{ provider: "demo", id: "demo-model", name: "Demo Model", current: true, thinking: ["off", "low", "high"] },
+							{ provider: "demo", id: "alt-model", name: "Alt Model", thinking: ["off", "medium"] },
+						],
+						recent: 0,
+						total: 2,
+					});
+					return;
+				case "get_state":
+					reply({
+						model: { provider: "demo", id: "demo-model", name: "Demo Model" },
+						thinkingLevel: "high",
+						thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"],
+						autoCompactionEnabled: true,
+					});
+					return;
+				case "get_available_commands":
+					reply({
+						commands: [
+							{ name: "deploy", source: "skill", description: "задеплоить сервис" },
+							{ name: "review", source: "mcp", description: "MCP prompt для ревью" },
+						],
+					});
+					return;
+				case "cycle_thinking_level":
+					reply({ level: "high" });
+					return;
+				case "export_html":
+					reply({ path: "/tmp/shigma-export.html" });
+					return;
+				case "handoff":
+					reply({ savedPath: "/tmp/shigma-handoff.jsonl" });
+					return;
+				case "set_thinking_level":
+				case "set_model":
+				case "open_session":
+				case "switch_session":
+				case "new_session":
+				case "fork":
+					reply({});
+					return;
+				default:
+					reply({});
+			}
+		};
+		setTimeout(() => emit({ type: "ready", protocolVersion: 2, supportedProtocolVersions: [1, 2] }), 0);
+		const readyFrame = { type: "ready", protocolVersion: 2, supportedProtocolVersions: [1, 2] };
+		return {
+			subscribe(listener: (frame: Record<string, unknown>) => void) {
+				listeners.add(listener);
+				// RpcActions подписывается уже после старта mock: отдаём ready каждому.
+				setTimeout(() => listener(readyFrame), 0);
+				return () => listeners.delete(listener);
+			},
+			send(command: Record<string, unknown>) {
+				setTimeout(() => respond(command), 0);
+			},
+		};
+	})();
+
+	async restoreQueue(): Promise<{ steering: string[]; followUp: string[] } | undefined> {
+		return { steering: [], followUp: [] };
+	}
+
+	async rewind(entryId: string): Promise<string | undefined> {
+		return `промпт ${entryId}`;
+	}
+
+	dispose(): void {
+		this.clearTimers();
+		this.listeners.clear();
+	}
+
+	private clearTimers(): void {
+		for (const timer of this.timers) clearTimeout(timer);
+		this.timers = [];
+	}
+}

@@ -1,0 +1,126 @@
+/**
+ * Настройки отображения и поведения, которыми управляет `/settings`.
+ * Источник истины — store; RPC-эффекты (auto-compaction/retry) применяет
+ * колбэк интеграции, чтобы модуль не спавнил процессы сам.
+ */
+import type { SettingRow } from "../types.ts";
+
+export type ManagementSettings = {
+	theme: string;
+	autoCompaction: boolean;
+	autoRetry: boolean;
+	/** Скрывать thinking-блоки в ленте (Ctrl+T). */
+	hideThinking: boolean;
+	/** Автосворачивать thinking до одной строки. */
+	collapseThinking: boolean;
+	/** Показывать шапку (маскот, модель, cwd). */
+	showHeader: boolean;
+	/** Показывать однострочные tool-строки. */
+	showTools: boolean;
+};
+
+export const DEFAULT_SETTINGS: ManagementSettings = {
+	theme: "claude-dark",
+	autoCompaction: true,
+	autoRetry: true,
+	hideThinking: false,
+	collapseThinking: true,
+	showHeader: true,
+	showTools: true,
+};
+
+export type SettingsStorage = {
+	load(): Partial<ManagementSettings> | undefined;
+	save(settings: ManagementSettings): void;
+};
+
+export type SettingsChange = Partial<ManagementSettings>;
+
+/** Маленький стор с подпиской; без записи на диск, если не передан storage. */
+export class SettingsStore {
+	private value: ManagementSettings;
+	private readonly listeners = new Set<(settings: ManagementSettings, changed: SettingsChange) => void>();
+	private readonly storage?: SettingsStorage;
+
+	constructor(initial: Partial<ManagementSettings> = {}, storage?: SettingsStorage) {
+		let fromDisk: Partial<ManagementSettings> = {};
+		try {
+			fromDisk = storage?.load() ?? {};
+		} catch {
+			// битый файл настроек не должен ломать старт
+		}
+		this.storage = storage;
+		this.value = { ...DEFAULT_SETTINGS, ...fromDisk, ...initial };
+	}
+
+	get current(): ManagementSettings {
+		return this.value;
+	}
+
+	set(changed: SettingsChange): ManagementSettings {
+		const next = { ...this.value, ...changed };
+		const diff: SettingsChange = {};
+		for (const key of Object.keys(changed) as Array<keyof ManagementSettings>) {
+			if (next[key] !== this.value[key]) diff[key] = next[key] as never;
+		}
+		this.value = next;
+		if (Object.keys(diff).length > 0) {
+			try {
+				this.storage?.save(next);
+			} catch {
+				// настройки уже применены в памяти
+			}
+			for (const listener of this.listeners) listener(next, diff);
+		}
+		return next;
+	}
+
+	toggle(key: BooleanSettingKey): ManagementSettings {
+		return this.set({ [key]: !this.value[key] } as SettingsChange);
+	}
+
+	subscribe(listener: (settings: ManagementSettings, changed: SettingsChange) => void): () => void {
+		this.listeners.add(listener);
+		return () => this.listeners.delete(listener);
+	}
+}
+
+export type BooleanSettingKey = {
+	[K in keyof ManagementSettings]: ManagementSettings[K] extends boolean ? K : never;
+}[keyof ManagementSettings];
+
+export const SETTING_ROWS: ReadonlyArray<{
+	key: keyof ManagementSettings;
+	label: string;
+	hint: string;
+	kind: "boolean" | "theme";
+}> = [
+	{ key: "theme", label: "Тема", hint: "←/→ сменить тему", kind: "theme" },
+	{ key: "autoCompaction", label: "Auto-compaction", hint: "set_auto_compaction", kind: "boolean" },
+	{ key: "autoRetry", label: "Auto-retry", hint: "set_auto_retry", kind: "boolean" },
+	{ key: "hideThinking", label: "Скрыть thinking", hint: "Ctrl+T", kind: "boolean" },
+	{ key: "collapseThinking", label: "Сворачивать thinking", hint: "одна строка в ленте", kind: "boolean" },
+	{ key: "showHeader", label: "Показывать шапку", hint: "маскот, модель, cwd", kind: "boolean" },
+	{ key: "showTools", label: "Показывать тулзы", hint: "однострочные tool-строки", kind: "boolean" },
+];
+
+/** Строки для SettingsModal. */
+export function describeSettings(settings: ManagementSettings): SettingRow[] {
+	return SETTING_ROWS.map((row) => {
+		const value = settings[row.key];
+		return {
+			key: row.key,
+			label: row.label,
+			value: typeof value === "boolean" ? (value ? "on" : "off") : String(value),
+			hint: row.hint,
+		};
+	});
+}
+
+/** Циклическая смена темы по списку. */
+export function cycleTheme(settings: ManagementSettings, themes: readonly string[], direction = 1): string {
+	if (themes.length === 0) return settings.theme;
+	const index = themes.indexOf(settings.theme);
+	if (index < 0) return themes[0]!;
+	return themes[(index + direction + themes.length) % themes.length]!;
+}

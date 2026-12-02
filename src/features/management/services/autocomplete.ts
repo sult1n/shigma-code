@@ -1,0 +1,419 @@
+/**
+ * Автокомплит композера: `/` — команды и скиллы omp, `@` — файлы рабочей
+ * директории с учётом `.gitignore`, без `node_modules` и `.git`.
+ */
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+import type { PickerItem, SlashCommandInfo } from "../types.ts";
+import { fuzzyRank, fuzzyScore } from "./fuzzy.ts";
+
+// ── каталог команд ──────────────────────────────────────────────────────────
+
+/** Встроенные команды omp, которые имеет смысл показывать в `/`. */
+export const BUILTIN_COMMANDS: readonly SlashCommandInfo[] = [
+	{ name: "model", source: "builtin", aliases: ["switch"], description: "выбрать модель и thinking level (Alt+P)" },
+	{ name: "sessions", source: "builtin", aliases: ["resume"], description: "список сессий, переключение" },
+	{ name: "tree", source: "builtin", description: "дерево веток диалога" },
+	{ name: "mcp", source: "builtin", description: "MCP-серверы: вкл/выкл и переподключение" },
+	{ name: "settings", source: "builtin", description: "тема, compaction, thinking, отображение" },
+	{ name: "new", source: "builtin", description: "новая сессия" },
+	{ name: "fork", source: "builtin", description: "форк текущей сессии" },
+	{ name: "compact", source: "builtin", description: "сжать контекст" },
+	{ name: "clear", source: "builtin", description: "очистить контекст на месте" },
+	{ name: "handoff", source: "builtin", description: "передать сессию в новую" },
+	{ name: "export", source: "builtin", description: "экспорт сессии в HTML" },
+	{ name: "name", source: "builtin", description: "переименовать сессию" },
+	{ name: "theme", source: "builtin", description: "сменить тему" },
+	{ name: "help", source: "builtin", description: "справка" },
+	{ name: "quit", source: "builtin", aliases: ["q", "exit"], description: "выход" },
+];
+
+export type CommandIndex = {
+	commands: SlashCommandInfo[];
+	/** Индекс для fuzzy: имя, алиасы и описание. */
+	searchText(command: SlashCommandInfo): string;
+};
+
+function normalizeCommand(command: SlashCommandInfo): SlashCommandInfo {
+	return { ...command, aliases: command.aliases ? [...new Set(command.aliases)] : undefined };
+}
+
+/** Слить встроенные и серверный каталог; серверные записи побеждают по имени. */
+export function buildCommandIndex(catalog: readonly SlashCommandInfo[] = []): CommandIndex {
+	const byName = new Map<string, SlashCommandInfo>();
+	for (const command of BUILTIN_COMMANDS) byName.set(command.name, normalizeCommand(command));
+	for (const command of catalog) {
+		const name = command.name.replace(/^\//, "").replace(/:$/, "");
+		if (!name) continue;
+		byName.set(name, normalizeCommand({ ...command, name }));
+	}
+	const commands = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+	return {
+		commands,
+		searchText(command) {
+			return [command.name, ...(command.aliases ?? []), command.description ?? "", command.source].filter(Boolean).join(" ");
+		},
+	};
+}
+
+/** Поиск команд по query без ведущего `/`. */
+export function searchCommands(index: CommandIndex, query: string, limit = 30): SlashCommandInfo[] {
+	const clean = query.replace(/^\//, "");
+	if (!clean.trim()) return index.commands.slice(0, limit);
+	return fuzzyRank(index.commands, clean, (command) => index.searchText(command), limit).map((result) => result.item);
+}
+
+/** Пункты popup для `/`. */
+export function commandItems(index: CommandIndex, query: string, limit = 30): PickerItem[] {
+	return searchCommands(index, query, limit).map((command) => ({
+		id: `cmd:${command.name}`,
+		title: `/${command.name}`,
+		description: command.description,
+		badge: command.source,
+		payload: command,
+	}));
+}
+
+// ── файлы ───────────────────────────────────────────────────────────────────
+
+export type FileEntry = {
+	/** Абсолютный путь. */
+	path: string;
+	/** Относительно cwd, всегда через `/`. */
+	relative: string;
+	name: string;
+	isDir: boolean;
+};
+
+type IgnoreRule = {
+	base: string;
+	negated: boolean;
+	dirOnly: boolean;
+	anchored: boolean;
+	regex: RegExp;
+	segmentOnly: boolean;
+};
+
+const DEFAULT_IGNORES = new Set([".git", "node_modules", ".pnpm-store", ".DS_Store"]);
+
+function globToRegex(pattern: string): string {
+	let out = "";
+	for (let i = 0; i < pattern.length; i += 1) {
+		const char = pattern[i]!;
+		if (char === "*") {
+			if (pattern[i + 1] === "*") {
+				const afterSlash = pattern[i + 2] === "/";
+				out += afterSlash ? "(?:.*/)?" : ".*";
+				i += afterSlash ? 2 : 1;
+			} else {
+				out += "[^/]*";
+			}
+		} else if (char === "?") out += "[^/]";
+		else if ("\\^$+.()|{}[]".includes(char)) out += `\\${char}`;
+		else out += char;
+	}
+	return out;
+}
+
+function parseGitignore(content: string, base: string): IgnoreRule[] {
+	const rules: IgnoreRule[] = [];
+	for (const raw of content.split(/\r?\n/)) {
+		let line = raw.trim();
+		if (!line || line.startsWith("#")) continue;
+		const negated = line.startsWith("!");
+		if (negated) line = line.slice(1);
+		if (!line) continue;
+		const dirOnly = line.endsWith("/");
+		if (dirOnly) line = line.slice(0, -1);
+		const anchored = line.startsWith("/");
+		if (anchored) line = line.slice(1);
+		const segmentOnly = !line.includes("/");
+		rules.push({
+			base,
+			negated,
+			dirOnly,
+			anchored,
+			segmentOnly,
+			regex: new RegExp(`^${globToRegex(line)}$`),
+		});
+	}
+	return rules;
+}
+
+function matchesRule(rule: IgnoreRule, path: string, isDir: boolean): boolean {
+	if (rule.dirOnly && !isDir) return false;
+	const rel = rule.base ? path.slice(rule.base.length + 1) : path;
+	if (!rel) return false;
+	if (rule.segmentOnly) {
+		const segments = rel.split("/");
+		return segments.some((segment) => rule.regex.test(segment));
+	}
+	if (rule.anchored) return rule.regex.test(rel);
+	return rule.regex.test(rel) || rule.regex.test(rel.slice(rel.lastIndexOf("/") + 1));
+}
+
+/** true, если относительный путь игнорируется (правила применяются по порядку). */
+export function isIgnored(relativePath: string, isDir: boolean, rules: readonly IgnoreRule[]): boolean {
+	const path = relativePath.replace(/\\/g, "/");
+	let ignored = false;
+	for (const rule of rules) {
+		if (matchesRule(rule, path, isDir)) ignored = !rule.negated;
+	}
+	return ignored;
+}
+
+export type FileIndexOptions = {
+	cwd: string;
+	maxFiles?: number;
+	maxDepth?: number;
+	/** Дополнительные имена, которые не обходим. */
+	extraIgnores?: readonly string[];
+};
+
+/** Построить индекс файлов синхронно. Симлинки не разворачиваем — защита от циклов. */
+export function buildFileIndex(options: FileIndexOptions): FileEntry[] {
+	const cwd = options.cwd;
+	const maxFiles = options.maxFiles ?? 4000;
+	const maxDepth = options.maxDepth ?? 12;
+	const extra = new Set([...DEFAULT_IGNORES, ...(options.extraIgnores ?? [])]);
+	const files: FileEntry[] = [];
+	const rules: IgnoreRule[] = [];
+
+	const loadGitignore = (dir: string, relBase: string) => {
+		const path = join(dir, ".gitignore");
+		if (!existsSync(path)) return;
+		try {
+			rules.push(...parseGitignore(readFileSync(path, "utf8"), relBase));
+		} catch {
+			// нечитаемый .gitignore пропускаем
+		}
+	};
+
+	const walk = (dir: string, relBase: string, depth: number) => {
+		if (files.length >= maxFiles || depth > maxDepth) return;
+		loadGitignore(dir, relBase);
+		let entries;
+		try {
+			entries = readdirSync(dir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		entries.sort((a, b) => a.name.localeCompare(b.name));
+		for (const entry of entries) {
+			const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
+			const isDir = entry.isDirectory();
+			if (extra.has(entry.name)) continue;
+			if (isIgnored(rel, isDir, rules)) continue;
+			const full = join(dir, entry.name);
+			let stat;
+			try {
+				stat = statSync(full);
+			} catch {
+				continue;
+			}
+			if (stat.isSymbolicLink()) continue;
+			if (entry.isDirectory()) {
+				walk(full, rel, depth + 1);
+			} else if (entry.isFile()) {
+				files.push({ path: full, relative: rel, name: entry.name, isDir: false });
+				if (files.length >= maxFiles) return;
+			}
+		}
+	};
+	walk(cwd, "", 0);
+	return files;
+}
+
+export type FileSearchResult = { entry: FileEntry; score: number };
+
+/** Поиск файлов: при пустом query — первые файлы в стабильном порядке. */
+export function searchFiles(files: readonly FileEntry[], query: string, limit = 30): FileSearchResult[] {
+	const clean = query.trim();
+	if (!clean) {
+		return [...files]
+			.sort((a, b) => {
+				const depthA = a.relative.split("/").length;
+				const depthB = b.relative.split("/").length;
+				if (depthA !== depthB) return depthA - depthB;
+				return a.relative.localeCompare(b.relative);
+			})
+			.slice(0, limit)
+			.map((entry) => ({ entry, score: 0 }));
+	}
+	const scored: FileSearchResult[] = [];
+	for (const entry of files) {
+		const nameScore = fuzzyScore(clean, entry.name);
+		const pathScore = fuzzyScore(clean, entry.relative);
+		const score = Math.max(nameScore === null ? -Infinity : nameScore + 30, pathScore === null ? -Infinity : pathScore);
+		if (!Number.isFinite(score)) continue;
+		scored.push({ entry, score });
+	}
+	scored.sort((a, b) => b.score - a.score || a.entry.relative.length - b.entry.relative.length);
+	return scored.slice(0, limit);
+}
+
+/** Пункты popup для `@`. */
+export function fileItems(files: readonly FileEntry[], query: string, limit = 30): PickerItem[] {
+	return searchFiles(files, query, limit).map(({ entry }) => ({
+		id: `file:${entry.relative}`,
+		title: entry.relative,
+		description: entry.isDir ? "каталог" : undefined,
+		badge: entry.name,
+		payload: entry,
+	}));
+}
+
+// ── триггеры ────────────────────────────────────────────────────────────────
+
+export type AutocompleteTrigger = {
+	kind: "slash" | "mention";
+	/** Текст после `/` или `@`, без пробелов. */
+	query: string;
+	/** Индекс символа-триггера. */
+	start: number;
+	/** Курсор (конец токена). */
+	end: number;
+};
+
+/** Определить, открыт ли автокомплит в позиции курсора. */
+export function detectTrigger(text: string, cursor = text.length): AutocompleteTrigger | null {
+	const safeCursor = Math.max(0, Math.min(cursor, text.length));
+	const before = text.slice(0, safeCursor);
+	const match = /(^|[\s([{'"`])([/@])([^\s]*)$/.exec(before);
+	if (!match) return null;
+	const marker = match[2]!;
+	const query = match[3] ?? "";
+	const start = safeCursor - query.length - 1;
+	if (marker === "/" && start !== 0) {
+		// Слэш внутри пути (`@src/feat`) — не команда: оставляем активным mention.
+		const at = before.lastIndexOf("@");
+		if (at >= 0 && !/\s/.test(before.slice(at + 1))) {
+			return { kind: "mention", query: before.slice(at + 1), start: at, end: safeCursor };
+		}
+		return null;
+	}
+	return { kind: marker === "/" ? "slash" : "mention", query, start, end: safeCursor };
+}
+
+/** Заменить триггер выбранным значением и поставить курсор после пробела. */
+export function applyCompletion(
+	text: string,
+	trigger: AutocompleteTrigger,
+	value: string,
+): { text: string; cursor: number } {
+	const prefix = text.slice(0, trigger.start);
+	const suffix = text.slice(trigger.end);
+	const inserted = `${trigger.kind === "slash" ? "/" : "@"}${value}`;
+	const next = `${prefix}${inserted} ${suffix}`;
+	return { text: next, cursor: prefix.length + inserted.length + 1 };
+}
+
+// ── контроллер popup ────────────────────────────────────────────────────────
+
+export type AutocompleteState = {
+	trigger: AutocompleteTrigger;
+	items: PickerItem[];
+	selectedIndex: number;
+};
+
+export type AutocompleteOptions = {
+	catalog?: readonly SlashCommandInfo[];
+	/** Уже построенный индекс файлов (может быть ленивым). */
+	files?: readonly FileEntry[];
+	cwd?: string;
+	limit?: number;
+};
+
+/** Состояние popup: обновляется на каждое изменение текста. */
+export class AutocompleteController {
+	private index: CommandIndex;
+	private fileList: readonly FileEntry[];
+	private readonly limit: number;
+	private trigger: AutocompleteTrigger | null = null;
+	private items: PickerItem[] = [];
+	private selected = 0;
+
+	constructor(options: AutocompleteOptions = {}) {
+		this.index = buildCommandIndex(options.catalog ?? []);
+		this.fileList = options.files ?? [];
+		this.limit = options.limit ?? 30;
+	}
+
+	/** Добавить/заменить каталог команд (из `available_commands_update`). */
+	setCatalog(catalog: readonly SlashCommandInfo[]): void {
+		const current = this.trigger;
+		this.index = buildCommandIndex(catalog);
+		if (current) this.recompute(current);
+	}
+
+	setFiles(files: readonly FileEntry[]): void {
+		this.fileList = files;
+		if (this.trigger) this.recompute(this.trigger);
+	}
+
+	/** Индекс файлов лениво строится из cwd. */
+	ensureFiles(cwd = process.cwd()): void {
+		if (this.fileList.length > 0) return;
+		this.fileList = buildFileIndex({ cwd });
+	}
+
+	/** Триггер в позиции курсора (без учёта списка). */
+	detect(text: string, cursor = text.length): AutocompleteTrigger | null {
+		return detectTrigger(text, cursor);
+	}
+
+	get state(): AutocompleteState | null {
+		if (!this.trigger || this.items.length === 0) return null;
+		return { trigger: this.trigger, items: this.items, selectedIndex: this.selected };
+	}
+
+	update(text: string, cursor = text.length): AutocompleteState | null {
+		const trigger = detectTrigger(text, cursor);
+		if (!trigger) {
+			this.trigger = null;
+			this.items = [];
+			this.selected = 0;
+			return null;
+		}
+		this.recompute(trigger);
+		return this.state;
+	}
+
+	/** Выбрать пункт по id (клик мышью). */
+	selectById(id: string): boolean {
+		const index = this.items.findIndex((item) => item.id === id);
+		if (index < 0) return false;
+		this.selected = index;
+		return true;
+	}
+
+	move(delta: number): AutocompleteState | null {
+		if (this.items.length === 0) return null;
+		this.selected = (this.selected + delta + this.items.length) % this.items.length;
+		return this.state;
+	}
+
+	/** Принять выбранный пункт. Возвращает новый текст или null. */
+	accept(text: string): { text: string; cursor: number } | null {
+		const trigger = this.trigger;
+		const item = this.items[this.selected];
+		if (!trigger || !item) return null;
+		const payload = item.payload as { isDir?: boolean } | undefined;
+		const base = trigger.kind === "slash" ? item.title.replace(/^\//, "") : item.title;
+		// Каталог: сохраняем хвостовой слэш, чтобы можно было продолжать путь.
+		const value = payload?.isDir && !base.endsWith("/") ? `${base}/` : base;
+		return applyCompletion(text, trigger, value);
+	}
+
+	close(): void {
+		this.trigger = null;
+		this.items = [];
+		this.selected = 0;
+	}
+
+	private recompute(trigger: AutocompleteTrigger): void {
+		this.trigger = trigger;
+		this.items = trigger.kind === "slash" ? commandItems(this.index, trigger.query, this.limit) : fileItems(this.fileList, trigger.query, this.limit);
+		this.selected = Math.min(this.selected, Math.max(0, this.items.length - 1));
+	}
+}

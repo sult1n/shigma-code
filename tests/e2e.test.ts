@@ -1,0 +1,244 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { startPty, sleep, type PtySession } from "./harness/pty.ts";
+
+const CWD = fileURLToPath(new URL("..", import.meta.url));
+
+async function boot(cols = 100, rows = 34, delayScale = 0.1): Promise<PtySession> {
+	const app = startPty({ cols, rows, cwd: CWD, delayScale });
+	await app.waitForText("MCP:", 20_000);
+	return app;
+}
+
+function lineWith(lines: readonly string[], needle: string): string | undefined {
+	return lines.find((line) => line.includes(needle));
+}
+
+test("context: абсолютные значения без процентов в инфобаре и футере", { timeout: 60_000 }, async () => {
+	const app = await boot();
+	try {
+		const screen = await app.waitForText("1.2k / 128k context");
+		const footer = lineWith(screen, "context");
+		assert.ok(footer?.includes("1.2k / 128k context"), screen.join("\n"));
+		const info = lineWith(screen, "1.2k / 128k");
+		assert.ok(info, screen.join("\n"));
+		assert.ok(!info!.includes("%"), info);
+		assert.ok(!screen.join("\n").includes("% context"), "в футере не должно быть процентов");
+	} finally {
+		await app.close();
+	}
+});
+
+test("/thinking: пикер без аргумента, ошибка на hui, применение max", { timeout: 90_000 }, async () => {
+	const app = await boot();
+	try {
+		await app.type("/thinking");
+		await app.key("enter");
+		let screen = await app.waitFor(
+			(lines) => lines.some((line) => line.includes("Thinking")) && lines.some((line) => line.includes("max")) && lines.some((line) => line.includes("current")),
+		);
+		assert.ok(screen.some((line) => line.includes("↑/↓ — select · Enter — apply · Esc — close")), screen.join("\n"));
+
+		// Выбираем max как в обычном пикере (фильтр + Enter).
+		await app.type("max");
+		await app.key("enter");
+		screen = await app.waitForText("thinking: max");
+		assert.ok(screen.some((line) => line.includes("• max")), screen.join("\n"));
+
+		await app.type("/thinking hui");
+		await app.key("enter");
+		screen = await app.waitForText('Invalid thinking level "hui". Allowed:');
+		assert.ok(screen.some((line) => line.includes('Invalid thinking level "hui". Allowed: off, minimal, low, medium, high, xhigh, max, auto')), screen.join("\n"));
+
+		await app.type("/thinking max");
+		await app.key("enter");
+		screen = await app.waitForText("thinking: max");
+		assert.ok(screen.some((line) => line.includes("• max")), screen.join("\n"));
+	} finally {
+		await app.close();
+	}
+});
+
+test("thinking: свёрнуто ровно 1 строка без превью; клик и Ctrl+T раскрывают тело", { timeout: 90_000 }, async () => {
+	const app = await boot();
+	try {
+		let screen = await app.waitForText("✻ Thinking");
+		await app.waitForText("context");
+		const headers = screen.filter((line) => line.includes("✻ Thinking"));
+		assert.ok(headers.length >= 1, screen.join("\n"));
+		assert.ok(!screen.some((line) => line.includes("Пользователь спрашивает")), "свёрнутый ризонинг не показывает превью");
+
+		const spot = await app.find("✻ Thinking");
+		assert.ok(spot, screen.join("\n"));
+		await app.click(spot!.col + 3, spot!.row + 1);
+		screen = await app.waitForText("Пользователь спрашивает");
+
+		// После локального клика defaultThinkingExpanded ещё false: два Ctrl+T
+		// возвращают глобальный флаг в true, затем одно нажатие скрывает тело.
+		await app.key("ctrl+t");
+		await app.key("ctrl+t");
+		await app.waitFor((lines) => !lines.some((line) => line.includes("Пользователь спрашивает")));
+		await app.key("ctrl+t");
+		screen = await app.waitForText("Пользователь спрашивает");
+
+		// Новый Thinking при выключенном Ctrl+T снова рождается в одну строку.
+		await app.key("ctrl+t");
+		await app.waitFor((lines) => !lines.some((line) => line.includes("Пользователь спрашивает")));
+		await app.type("second question");
+		await app.key("enter");
+		screen = await app.waitFor(
+			(lines) => lines.some((line) => line.includes("second question")) && lines.some((line) => line.includes("✻ Thinking")),
+		);
+		assert.ok(!screen.some((line) => line.includes("Пользователь спрашивает")), "новый Thinking тоже без превью");
+	} finally {
+		await app.close();
+	}
+});
+
+test("tools: Ctrl+O раскрывает существующий !ls и новый !pwd без повторного Ctrl+O", { timeout: 90_000 }, async () => {
+	const app = await boot();
+	try {
+		await app.type("!ls");
+		await app.key("enter");
+		let screen = await app.waitForText("● ! ls");
+		assert.ok(!screen.some((line) => line.includes("ls: ok")), "по умолчанию вывод скрыт");
+
+		await app.key("ctrl+o");
+		screen = await app.waitForText("ls: ok");
+		assert.ok(screen.some((line) => line.includes("● ! ls")), screen.join("\n"));
+
+		await app.type("!pwd");
+		await app.key("enter");
+		screen = await app.waitForText("pwd: ok");
+		assert.ok(screen.some((line) => line.includes("● ! pwd")), screen.join("\n"));
+	} finally {
+		await app.close();
+	}
+});
+
+test("generation: живая строка со спиннером, таймером, токенами и esc to cancel", { timeout: 60_000 }, async () => {
+	const app = await boot(100, 34, 1);
+	try {
+		await app.type("hello");
+		await app.key("enter");
+		let screen = await app.waitFor((lines) => lines.some((line) => line.includes("esc to cancel")));
+		const activity = lineWith(screen, "esc to cancel");
+		assert.ok(activity, screen.join("\n"));
+		assert.match(
+			activity!.trim(),
+			/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] (Thinking|Generating|Running [^.]*)\.\.\. \(\d+s · ↑ [\d.]+k? tokens · esc to cancel\)$/,
+			activity,
+		);
+		assert.ok(!screen.join("\n").toLowerCase().includes("hamster"), "без шуточных фраз");
+
+		screen = await app.waitFor((lines) => !lines.some((line) => line.includes("esc to cancel")), 10_000);
+		assert.ok(screen.some((line) => line.includes("MCP:")), screen.join("\n"));
+	} finally {
+		await app.close();
+	}
+});
+
+test("input: история ↑/↓ с черновиком, QoL-хоткеи и пробел после Tab", { timeout: 90_000 }, async () => {
+	const app = await boot();
+	try {
+		await app.type("first prompt");
+		await app.key("enter");
+		await sleep(500);
+		await app.type("draft");
+		await app.key("up");
+		let screen = await app.waitForText("> first prompt");
+		assert.ok(screen.some((line) => line.includes("> first prompt")), screen.join("\n"));
+		await app.key("down");
+		screen = await app.waitForText("> draft");
+		assert.ok(screen.some((line) => line.includes("> draft")), screen.join("\n"));
+
+		// Ctrl+A / Ctrl+E / Ctrl+W на текущей строке.
+		await app.key("ctrl+u");
+		await app.type("alpha beta");
+		await app.key("ctrl+a");
+		await app.key("x");
+		screen = await app.waitForText("> xalpha beta");
+		assert.ok(screen.some((line) => line.includes("> xalpha beta")), screen.join("\n"));
+		await app.key("ctrl+e");
+		await app.key("y");
+		screen = await app.waitForText("> xalpha betay");
+		assert.ok(screen.some((line) => line.includes("> xalpha betay")), screen.join("\n"));
+		await app.key("ctrl+w");
+		screen = await app.waitForText("> xalpha");
+		assert.ok(screen.some((line) => line.includes("> xalpha")), screen.join("\n"));
+
+		// Tab после /thinking добавляет пробел: следующий текст — уже аргумент.
+		await app.key("ctrl+u");
+		await app.type("/thinking");
+		await app.key("tab");
+		await app.type("hui");
+		screen = await app.waitForText("> /thinking hui");
+		assert.ok(screen.some((line) => line.includes("> /thinking hui")), "Tab должен добавить пробел");
+	} finally {
+		await app.close();
+	}
+});
+
+test("selection: drag по прокрученной кириллице, highlight, тулз не переключён, Ctrl+C OSC52", { timeout: 90_000 }, async () => {
+	const app = await boot();
+	try {
+		await app.waitForText("✻ Thinking");
+		await app.waitForText("context");
+		await app.key("ctrl+t");
+		await app.waitForText("Пользователь спрашивает");
+		await app.key("pageup");
+		await app.key("pageup");
+		await app.key("pageup");
+
+		const screen = await app.waitForText("Пользователь спрашивает");
+		const body = await app.find("Пользователь спрашивает");
+		const tool = await app.find("● Read ~/.zshrc");
+		assert.ok(body && tool, screen.join("\n"));
+		assert.ok(!screen.some((line) => line.includes("110: # Wrapper")), "до drag тулз свёрнут");
+
+		const accent = 0xe07557;
+		await app.drag(2, tool!.row + 1, body!.col + 90, body!.row + 1);
+		let highlighted = 0;
+		for (let row = 0; row < app.rows; row += 1) highlighted += await app.bgCount(row, accent);
+		assert.ok(highlighted > 0, `визуальный highlight, ячеек: ${highlighted}`);
+		const afterDrag = await app.lines();
+		assert.ok(!afterDrag.some((line) => line.includes("110: # Wrapper")), "drag не должен раскрывать тулз");
+
+		await app.key("ctrl+c");
+		await sleep(300);
+		const payloads = app.osc52();
+		assert.ok(payloads.length > 0, "OSC 52 отправлен");
+		assert.ok(/[А-Яа-я]/.test(payloads.at(-1)!), payloads.at(-1));
+		const after = await app.lines();
+		assert.ok(after.some((line) => line.includes("MCP:")), "приложение живо после Ctrl+C");
+		let afterCopy = 0;
+		for (let row = 0; row < app.rows; row += 1) afterCopy += await app.bgCount(row, accent);
+		assert.equal(afterCopy, 0, "выделение сброшено после копирования");
+	} finally {
+		await app.close();
+	}
+});
+
+for (const [cols, rows] of [
+	[80, 24],
+	[100, 34],
+] as const) {
+	test(`layout ${cols}x${rows}: обе строки инфобара видны при раскрытых тулзах, ризонинге и генерации`, { timeout: 90_000 }, async () => {
+		const app = await boot(cols, rows, 1);
+		try {
+			await app.key("ctrl+o");
+			await app.key("ctrl+t");
+			await app.type("hello");
+			await app.key("enter");
+			const screen = await app.waitFor((lines) => lines.some((line) => line.includes("esc to cancel")));
+			assert.ok(screen[rows - 2]!.includes("deepseek/"), screen.join("\n"));
+			assert.ok(screen[rows - 1]!.includes("MCP:"), screen.join("\n"));
+			const activity = lineWith(screen, "esc to cancel");
+			assert.ok(activity, screen.join("\n"));
+			assert.ok(activity!.includes("tokens"), activity);
+		} finally {
+			await app.close();
+		}
+	});
+}

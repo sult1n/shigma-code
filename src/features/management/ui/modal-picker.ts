@@ -1,0 +1,360 @@
+/**
+ * Единый переиспользуемый оверлей-пикер:
+ * фильтр, скролл колесом, ↑/↓ и Ctrl+P/N, Enter, Esc, клик мышью.
+ */
+import type { KeyEvent } from "@opentui/core";
+import type { PickerItem, ThemeTokens } from "../types.ts";
+import { ModalFrame, type ModalFrameOptions, type RowView } from "./frame.ts";
+import { fuzzyRank, fuzzyScore } from "../services/fuzzy.ts";
+import { padEnd, plain, styled, truncate, type Part } from "./styled.ts";
+
+export type PickerActivation = "keyboard" | "mouse";
+
+export type ModalPickerOptions = {
+	title: string;
+	subtitle?: string;
+	footer?: string;
+	items: readonly PickerItem[];
+	width?: number;
+	height?: number;
+	emptyText?: string;
+	showFilter?: boolean;
+	initialIndex?: number;
+	maxVisible?: number;
+	/** Свой фильтр; по умолчанию fuzzy по title+description. */
+	filter?: (item: PickerItem, query: string) => boolean;
+	/** Своя отрисовка строки (без префикса выбора). */
+	rowRenderer?: (item: PickerItem, selected: boolean, picker: ModalPicker) => Part[];
+	onActivate: (item: PickerItem, activation: PickerActivation) => void;
+	onCancel: () => void;
+	/** Кастомные клавиши до стандартной обработки. true — клавиша поглощена. */
+	onKey?: (key: KeyEvent, picker: ModalPicker) => boolean;
+	onQueryChange?: (query: string) => void;
+};
+
+/** Аккуратно обрезать массив частей под ширину, не теряя цвета. */
+export function fitParts(parts: readonly Part[], width: number): Part[] {
+	let remaining = Math.max(0, width);
+	const out: Part[] = [];
+	for (const part of parts) {
+		if (remaining <= 0) break;
+		if (part.text.length <= remaining) {
+			out.push(part);
+			remaining -= part.text.length;
+			continue;
+		}
+		const cut = truncate(part.text, remaining);
+		out.push({ ...part, text: cut });
+		remaining = 0;
+	}
+	return out;
+}
+
+export class ModalPicker extends ModalFrame {
+	protected readonly pickerOptions: ModalPickerOptions;
+	protected itemsValue: PickerItem[];
+	protected filteredValue: PickerItem[] = [];
+	protected queryValue = "";
+	protected selectedValue = 0;
+	protected scrollValue = 0;
+	protected pageSize = 10;
+	private dirty = true;
+	private closed = false;
+
+	constructor(renderer: ConstructorParameters<typeof ModalFrame>[0], theme: ThemeTokens, options: ModalPickerOptions) {
+		const frameOptions: ModalFrameOptions = {
+			title: options.title,
+			subtitle: options.subtitle,
+			footer: options.footer ?? "↑/↓ · Ctrl+P/N — выбор · Enter — открыть · Esc — закрыть",
+			width: options.width ?? 78,
+			height: options.height ?? 22,
+		};
+		super(renderer, theme, frameOptions);
+		this.pickerOptions = options;
+		this.itemsValue = [...options.items];
+		if (options.initialIndex !== undefined) {
+			this.selectedValue = Math.max(0, Math.min(options.initialIndex, this.itemsValue.length - 1));
+		}
+		this.pageSize = this.computePageSize();
+		this.render();
+	}
+
+	get query(): string {
+		return this.queryValue;
+	}
+
+	get filtered(): readonly PickerItem[] {
+		this.ensureFiltered();
+		return this.filteredValue;
+	}
+
+	get selectedIndex(): number {
+		return this.selectedValue;
+	}
+
+	get selectedItem(): PickerItem | undefined {
+		this.ensureFiltered();
+		return this.filteredValue[this.selectedValue];
+	}
+
+	get isClosed(): boolean {
+		return this.closed;
+	}
+
+	setItems(items: readonly PickerItem[], options: { keepSelection?: boolean } = {}): void {
+		const previousId = options.keepSelection === false ? undefined : this.selectedItem?.id;
+		this.itemsValue = [...items];
+		this.dirty = true;
+		this.ensureFiltered();
+		if (previousId) {
+			const index = this.filteredValue.findIndex((item) => item.id === previousId);
+			if (index >= 0) this.selectedValue = index;
+		}
+		this.selectedValue = Math.min(this.selectedValue, Math.max(0, this.filteredValue.length - 1));
+		this.clampScroll();
+		this.render();
+	}
+
+	setQuery(query: string): void {
+		this.queryValue = query;
+		this.selectedValue = 0;
+		this.scrollValue = 0;
+		this.dirty = true;
+		this.pickerOptions.onQueryChange?.(query);
+		this.render();
+	}
+
+	setPageSize(size: number): void {
+		this.pageSize = Math.max(3, size);
+		this.clampScroll();
+		this.render();
+	}
+
+	open(): void {
+		this.closed = false;
+		this.render();
+	}
+
+	close(): void {
+		if (this.closed) return;
+		this.closed = true;
+		this.pickerOptions.onCancel();
+		this.destroy();
+	}
+
+	/** Закрыть без `onCancel` (успешное действие). */
+	dismiss(): void {
+		if (this.closed) return;
+		this.closed = true;
+		this.destroy();
+	}
+
+	/** Стандартная обработка клавиш. Возвращает true, если клавиша использована. */
+	handleKey(key: KeyEvent): boolean {
+		if (this.closed) return false;
+		if (this.pickerOptions.onKey?.(key, this)) {
+			this.render();
+			return true;
+		}
+		if (key.name === "escape") {
+			if (this.queryValue) this.setQuery("");
+			else this.close();
+			return true;
+		}
+		if (key.name === "return" || key.name === "enter") {
+			this.activate("keyboard");
+			return true;
+		}
+		if ((key.ctrl && key.name === "p") || key.name === "up") {
+			this.move(-1);
+			return true;
+		}
+		if ((key.ctrl && key.name === "n") || key.name === "down") {
+			this.move(1);
+			return true;
+		}
+		if (key.name === "pageup") {
+			this.move(-this.pageSize);
+			return true;
+		}
+		if (key.name === "pagedown") {
+			this.move(this.pageSize);
+			return true;
+		}
+		if (key.name === "home") {
+			this.selectIndex(0);
+			return true;
+		}
+		if (key.name === "end") {
+			this.selectIndex(this.filteredValue.length - 1);
+			return true;
+		}
+		if (key.name === "backspace") {
+			if (this.queryValue) this.setQuery(this.queryValue.slice(0, -1));
+			return true;
+		}
+		if (key.ctrl || key.meta || key.option) return false;
+		const text = key.sequence;
+		if (typeof text === "string" && text.length === 1 && text >= " " && text !== "\x7f") {
+			this.setQuery(this.queryValue + text);
+			return true;
+		}
+		return false;
+	}
+
+	move(delta: number): void {
+		this.ensureFiltered();
+		if (this.filteredValue.length === 0) return;
+		const size = this.filteredValue.length;
+		this.selectedValue = (this.selectedValue + delta + size) % size;
+		this.clampScroll();
+		this.render();
+	}
+
+	selectIndex(index: number): void {
+		this.ensureFiltered();
+		if (this.filteredValue.length === 0) return;
+		this.selectedValue = Math.max(0, Math.min(index, this.filteredValue.length - 1));
+		this.clampScroll();
+		this.render();
+	}
+
+	activate(activation: PickerActivation = "keyboard"): void {
+		const item = this.selectedItem;
+		if (item && !item.disabled) this.pickerOptions.onActivate(item, activation);
+	}
+
+	protected computePageSize(): number {
+		return Math.max(3, Math.min(this.pickerOptions.maxVisible ?? 12, this.innerHeight - 2));
+	}
+
+	protected ensureFiltered(): void {
+		if (!this.dirty) return;
+		const query = this.queryValue.trim();
+		if (!query) {
+			this.filteredValue = [...this.itemsValue];
+		} else if (this.pickerOptions.filter) {
+			this.filteredValue = this.itemsValue.filter((item) => this.pickerOptions.filter!(item, query));
+		} else {
+			this.filteredValue = fuzzyRank(this.itemsValue, query, (item) => `${item.title} ${item.description ?? ""} ${item.badge ?? ""}`).map(
+				(result) => result.item,
+			);
+		}
+		this.dirty = false;
+	}
+
+	protected clampScroll(): void {
+		const max = Math.max(0, this.filteredValue.length - this.pageSize);
+		if (this.selectedValue < this.scrollValue) this.scrollValue = this.selectedValue;
+		if (this.selectedValue >= this.scrollValue + this.pageSize) this.scrollValue = this.selectedValue - this.pageSize + 1;
+		this.scrollValue = Math.max(0, Math.min(this.scrollValue, max));
+	}
+
+	protected rowParts(item: PickerItem, selected: boolean): Part[] {
+		if (this.pickerOptions.rowRenderer) return this.pickerOptions.rowRenderer(item, selected, this);
+		const t = this.theme;
+		const parts: Part[] = [
+			{ text: selected ? "▸ " : "  ", fg: t.accent, bold: selected },
+			{ text: item.current ? "● " : item.disabled ? "○ " : "  ", fg: item.disabled ? t.dim : t.success },
+			{ text: item.title, fg: item.disabled ? t.dim : t.fg, bold: selected || item.current },
+		];
+		if (item.role) parts.push({ text: ` @${item.role}`, fg: t.inlineCode });
+		if (item.roles && item.roles.length > 0) {
+			parts.push({ text: ` ${item.roles.map((role) => `@${role.label}`).join(" ")}`, fg: t.inlineCode });
+		}
+		if (item.thinkingLevel) parts.push({ text: ` [${item.thinkingLevel}]`, fg: t.modeEdit });
+		if (item.badge) parts.push({ text: `  ${item.badge}`, fg: t.dim });
+		if (item.overContext) parts.push({ text: "  over context", fg: t.warn });
+		if (item.description) parts.push({ text: `  ${item.description}`, fg: t.muted });
+		return parts;
+	}
+
+	private customTitle?: string;
+	private customSubtitle?: string;
+
+	/** Переопределённый заголовок (fallback-режим) переживает перерисовку. */
+	setTitle(title: string, subtitle?: string): void {
+		this.customTitle = title;
+		this.customSubtitle = subtitle;
+		super.setTitle(title, subtitle);
+	}
+
+	protected render(): void {
+		if (this.closed) return;
+		this.ensureFiltered();
+		this.clampScroll();
+		if (this.selectedValue >= this.filteredValue.length && this.filteredValue.length > 0) {
+			this.selectedValue = this.filteredValue.length - 1;
+		}
+		const total = this.itemsValue.length;
+		const shown = this.filteredValue.length;
+		// setTitle() мог быть переопределён подклассом (fallback «Модель недоступна»):
+		// render не должен затирать его исходным заголовком опций.
+		const baseTitle = this.customTitle ?? this.pickerOptions.title;
+		const baseSubtitle = this.customSubtitle ?? this.pickerOptions.subtitle;
+		const subtitle = baseSubtitle ? `${baseSubtitle} · ${shown}/${total}` : `${shown}/${total}`;
+		super.setTitle(baseTitle, subtitle);
+
+		const rows: RowView[] = [];
+		if (this.pickerOptions.showFilter !== false) {
+			rows.push({
+				parts:
+					this.queryValue.length > 0
+						? [
+								{ text: "> ", fg: this.theme.accent, bold: true },
+								{ text: this.queryValue, fg: this.theme.fg },
+							]
+						: [
+								{ text: "> ", fg: this.theme.accent, bold: true },
+								{ text: "фильтр…", fg: this.theme.dim },
+							],
+				flat: true,
+			});
+			rows.push({ parts: [{ text: "─".repeat(Math.max(1, this.innerWidth)), fg: this.theme.rule }], flat: true });
+		}
+
+		if (shown === 0) {
+			rows.push({ parts: [{ text: this.pickerOptions.emptyText ?? "Ничего не найдено", fg: this.theme.muted }], flat: true });
+			this.setRows(rows);
+			return;
+		}
+
+		const end = Math.min(this.filteredValue.length, this.scrollValue + this.pageSize);
+		let previousSection: string | undefined;
+		for (let index = this.scrollValue; index < end; index += 1) {
+			const item = this.filteredValue[index]!;
+			if (item.section && item.section !== previousSection) {
+				rows.push({ parts: [{ text: item.section.toUpperCase(), fg: this.theme.dim, bold: true }], flat: true });
+				previousSection = item.section;
+			}
+			const selected = index === this.selectedValue;
+			const parts = fitParts(this.rowParts(item, selected), this.innerWidth);
+			rows.push({
+				parts,
+				selected,
+				onPress: () => {
+					this.selectedValue = index;
+					this.clampScroll();
+					this.render();
+					this.activate("mouse");
+				},
+				onWheel: (direction) => {
+					if (direction !== 0) this.move(direction * 3);
+				},
+			});
+		}
+		this.setRows(rows);
+	}
+
+	destroy(): void {
+		super.destroy();
+	}
+}
+
+/** Размер видимой части для тестов. */
+export function visiblePickerRows(picker: ModalPicker): number {
+	return Math.min(picker.filtered.length, picker["scrollValue"] + picker["pageSize"]) - picker["scrollValue"];
+}
+
+// Экспорт для unit-тестов отрисовки без renderer.
+export { plain, padEnd, fuzzyScore };

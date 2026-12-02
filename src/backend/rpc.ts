@@ -1,0 +1,683 @@
+/**
+ * OmpRpcBackend: omp --mode rpc-ui по JSONL (protocol v2).
+ * Контракт сверен с docs/rpc.md из установленного пакета 19.4.0.
+ */
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { BackendEvent } from "../state/types.ts";
+import { ThinkTagParser, truncateToolOutput } from "../features/resilience/index.ts";
+import type { RpcWatchdog } from "../features/resilience/index.ts";
+import type { Backend } from "./types.ts";
+
+type Frame = Record<string, unknown>;
+
+export type RpcOptions = {
+	cwd?: string;
+	command?: string;
+	args?: string[];
+	onUiRequest?: (request: { id: string; kind: string; title?: string; options?: string[]; resolve: (value: unknown) => void }) => void;
+	log?: (line: string) => void;
+};
+
+const PROTOCOL_VERSION = 2;
+
+/** Команда джобы: из args завершившегося bash-вызова. */
+function jobCommand(frame: Frame): string {
+	const args = (frame.args ?? {}) as Frame;
+	return typeof args.command === "string" ? args.command : "background job";
+}
+
+/** Конфигурируемые MCP-серверы: RPC не отдаёт список подключений, читаем mcp.json. */
+function countMcpServers(cwd: string | undefined): number {
+	const home = process.env.HOME ?? "";
+	const agentDir = process.env.PI_CODING_AGENT_DIR ?? join(home, ".omp", "agent");
+	const candidates = [
+		join(agentDir, "mcp.json"),
+		cwd ? join(cwd, ".omp", "mcp.json") : "",
+		cwd ? join(cwd, ".mcp.json") : "",
+	].filter(Boolean);
+	const names = new Set<string>();
+	for (const path of candidates) {
+		try {
+			const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+			const servers = parsed.mcpServers;
+			if (servers && typeof servers === "object") {
+				for (const [name, value] of Object.entries(servers)) {
+					if (value && typeof value === "object" && (value as Record<string, unknown>).enabled === false) continue;
+					names.add(name);
+				}
+			}
+		} catch {
+			// файла нет или он битый — серверов из него нет
+		}
+	}
+	return names.size;
+}
+
+export class OmpRpcBackend implements Backend {
+	readonly name = "omp-rpc";
+	private child?: ChildProcessWithoutNullStreams;
+	private listeners = new Set<(event: BackendEvent) => void>();
+	private buffer = "";
+	private counter = 0;
+	private readonly options: RpcOptions;
+	private thinkingByIndex = new Map<number, string>();
+	private assistantByIndex = new Map<number, string>();
+	private toolIdByIndex = new Map<number, string>();
+	private turnStartedAt?: number;
+	private lastAssistantId?: string;
+	private contextUsed?: number;
+	private contextWindow?: number;
+	private cacheReadTotal = 0;
+	private inputTotal = 0;
+	private costTotal = 0;
+	private autoCompaction?: boolean;
+	private thinkingLevel?: string;
+	private modelId?: string;
+	private mcpServers = 0;
+	private supportsExclude = false;
+	/** Кольцевой лог/watchdog: ставится снаружи до start(). */
+	watchdog?: RpcWatchdog;
+	/** Файл текущей сессии из get_state — для рестарта на той же сессии. */
+	sessionFile?: string;
+	private readonly thinkParser = new ThinkTagParser();
+	private disposed = false;
+
+	constructor(options: RpcOptions = {}) {
+		this.options = options;
+	}
+
+	start(): void {
+		const command =
+			this.options.command ??
+			process.env.OMP_BIN ??
+			(existsSync(join(homedir(), ".local", "bin", "omp")) ? join(homedir(), ".local", "bin", "omp") : "omp");
+		const args = this.options.args ?? ["--mode", "rpc-ui"];
+		if (this.options.cwd) args.push("--cwd", this.options.cwd);
+		const child = spawn(command, args, {
+			cwd: this.options.cwd,
+			env: { ...process.env, PI_NO_TITLE: "1" },
+			stdio: ["pipe", "pipe", "pipe"],
+		});
+		this.child = child;
+		child.stdout.setEncoding("utf8");
+		child.stdout.on("data", (chunk: string) => this.onData(chunk));
+		child.stderr.setEncoding("utf8");
+		child.stderr.on("data", (chunk: string) => {
+			this.watchdog?.noteStderr(String(chunk));
+			this.options.log?.(String(chunk).trimEnd());
+		});
+		child.on("exit", (code, signal) => {
+			this.watchdog?.handleExit(code, signal ?? undefined, this.disposed);
+			if (!this.disposed) this.emit({ type: "notice", level: code === 0 ? "info" : "error", text: `omp завершился (код ${code})` });
+		});
+		this.watchdog?.markSpawned();
+		this.send({ type: "negotiate_protocol", protocolVersion: PROTOCOL_VERSION });
+	}
+
+	onEvent(listener: (event: BackendEvent) => void): () => void {
+		this.listeners.add(listener);
+		return () => this.listeners.delete(listener);
+	}
+
+	sendPrompt(text: string): void {
+		this.turnStartedAt = Date.now();
+		this.send({ type: "prompt", message: text, id: this.nextId("prompt") });
+	}
+
+	abort(): void {
+		this.send({ type: "abort", id: this.nextId("abort") });
+	}
+
+	/** `!cmd` → bash (excludeFromContext:false), `!!cmd` → true, если хост поддерживает. */
+	shell(command: string, options: { excludeFromContext: boolean }): void {
+		if (options.excludeFromContext && !this.supportsExclude) {
+			this.emit({ type: "notice", level: "warn", text: "omp не поддерживает bash excludeFromContext" });
+			return;
+		}
+		const id = this.nextId("shell");
+		this.shellIds.set(id, command);
+		this.emit({
+			type: "tool_call",
+			id,
+			name: "bash",
+			args: { command, shell: true, excludeFromContext: options.excludeFromContext },
+		});
+		this.send({ type: "bash", command, excludeFromContext: options.excludeFromContext, id });
+	}
+
+	abortShell(): void {
+		this.send({ type: "abort_bash", id: this.nextId("abort_bash") });
+	}
+
+	/** `abort_and_restore_queue`: отменяет ход и возвращает очередь для инпута. */
+	async restoreQueue(): Promise<{ steering: string[]; followUp: string[] } | undefined> {
+		const id = this.nextId("restore");
+		return new Promise((resolve) => {
+			this.queuePending.set(id, resolve);
+			this.send({ type: "abort_and_restore_queue", id });
+		});
+	}
+
+	/** Откат: navigate_tree двигает лист на родителя промпта и отдаёт editorText. */
+	async rewind(entryId: string): Promise<string | undefined> {
+		const id = this.nextId("rewind");
+		return new Promise((resolve) => {
+			this.rewindPending.set(id, resolve);
+			this.send({ type: "navigate_tree", entryId, id });
+		});
+	}
+
+	/** Слэш-команды, которые есть в протоколе omp. */
+	async slash(name: string, argument: string): Promise<void> {
+		switch (name) {
+			case "compact":
+				this.send({ type: "compact", id: this.nextId("compact") });
+				return;
+			case "new":
+				this.send({ type: "new_session", id: this.nextId("new") });
+				return;
+			case "clear":
+				this.send({ type: "clear_context", id: this.nextId("clear") });
+				return;
+			case "model":
+			case "models": {
+				this.send({ type: "get_model_picker", query: argument || undefined, id: this.nextId("picker") });
+				return;
+			}
+			case "thinking":
+				if (argument.trim()) this.send({ type: "set_thinking_level", level: argument.trim(), id: this.nextId("thinking") });
+				else this.send({ type: "cycle_thinking_level", id: this.nextId("thinking") });
+				return;
+			case "fork":
+				this.send({ type: "fork", id: this.nextId("fork") });
+				return;
+			case "handoff":
+				this.send({ type: "handoff", customInstructions: argument || undefined, id: this.nextId("handoff") });
+				return;
+			case "export":
+				this.send({ type: "export_html", outputPath: argument || undefined, id: this.nextId("export") });
+				return;
+			case "sessions":
+				this.send({ type: "get_entries", id: this.nextId("entries") });
+				return;
+			default:
+				this.emit({ type: "notice", level: "warn", text: `/${name} не поддержан` });
+		}
+	}
+
+	dispose(): void {
+		this.disposed = true;
+		this.listeners.clear();
+		const child = this.child;
+		if (!child) return;
+		try {
+			child.stdin.end();
+		} catch {
+			// поток мог уже закрыться
+		}
+		child.kill("SIGTERM");
+		setTimeout(() => {
+			if (!child.killed) child.kill("SIGKILL");
+		}, 500).unref?.();
+	}
+
+	// ── транспорт ─────────────────────────────────────────────────────────────
+
+	private nextId(prefix: string): string {
+		this.counter += 1;
+		return `${prefix}-${this.counter}`;
+	}
+
+	private send(frame: Frame): void {
+		if (!this.child?.stdin.writable) return;
+		this.child.stdin.write(`${JSON.stringify(frame)}\n`);
+	}
+
+	private emit(event: BackendEvent): void {
+		for (const listener of this.listeners) listener(event);
+	}
+
+	/** JSONL без потерь: буфер режем по \n, хвост оставляем. */
+	private onData(chunk: string): void {
+		this.buffer += chunk;
+		let index = this.buffer.indexOf("\n");
+		while (index >= 0) {
+			const line = this.buffer.slice(0, index).trim();
+			this.buffer = this.buffer.slice(index + 1);
+			if (line) this.onFrame(line);
+			index = this.buffer.indexOf("\n");
+		}
+	}
+
+	/** Транспорт для resilience-рестартера: сырые кадры + отправка. */
+	get transport(): { send: (frame: Record<string, unknown>) => void; subscribe: (listener: (frame: Frame) => void) => () => void } {
+		return {
+			send: (frame) => this.send(frame),
+			subscribe: (listener) => {
+				this.rawListeners.add(listener);
+				return () => this.rawListeners.delete(listener);
+			},
+		};
+	}
+
+	/** Остановка для рестартера. */
+	async stop(): Promise<void> {
+		this.dispose();
+	}
+
+	private onFrame(line: string): void {
+		let frame: Frame;
+		try {
+			frame = JSON.parse(line) as Frame;
+		} catch {
+			this.options.log?.(`битый кадр: ${line.slice(0, 120)}`);
+			return;
+		}
+		this.handleFrame(frame);
+	}
+
+	private handleFrame(frame: Frame): void {
+		this.watchdog?.noteFrame(frame as never);
+		for (const listener of this.rawListeners) listener(frame);
+		const type = String(frame.type ?? "");
+		switch (type) {
+			case "ready":
+				this.options.log?.("omp: ready");
+				this.supportsExclude = frame.supportsBashExcludeFromContext === true;
+				this.mcpServers = countMcpServers(this.options.cwd);
+				// Живые кадры субагентов: без подписки omp их не шлёт.
+				this.send({ type: "set_subagent_subscription", level: "events", id: this.nextId("subagents") });
+				// Каталог слэш-команд/скиллов/MCP-промптов: некоторые версии omp
+				// не пушат его сами, поэтому просим явно.
+				this.send({ type: "get_available_commands", id: this.nextId("commands") });
+				this.send({ type: "get_state", id: this.nextId("state") });
+				return;
+			case "message_end":
+				this.handleMessageEnd(frame);
+				return;
+			case "message_update":
+				this.handleMessageUpdate(frame);
+				return;
+			case "tool_execution_start": {
+				const toolId = String(frame.toolCallId ?? this.nextId("tool"));
+				if (this.seenTools.has(toolId)) return;
+				this.seenTools.add(toolId);
+				this.emit({
+					type: "tool_call",
+					id: String(frame.toolCallId ?? this.nextId("tool")),
+					name: String(frame.toolName ?? "tool"),
+					args: frame.args ?? {},
+				});
+				return;
+			}
+			case "tool_execution_end": {
+				const result = (frame.result ?? {}) as Record<string, unknown>;
+				const content = Array.isArray(result.content) ? result.content : [];
+				const rawText = content
+					.map((part) => (part && typeof part === "object" ? String((part as Record<string, unknown>).text ?? "") : ""))
+					.join("");
+				// Лимит длинного вывода тулзов: 500 строк / 64 KB + маркер обрезки.
+				const text = truncateToolOutput(rawText, { maxLines: 500, maxBytes: 64 * 1024 }).text;
+				const details = (result.details ?? {}) as Frame;
+				const asyncJob = details.async as Frame | undefined;
+				this.emit({
+					type: "tool_result",
+					id: String(frame.toolCallId ?? ""),
+					ok: frame.isError !== true,
+					output: text,
+					details: result.details,
+					durationMs: typeof frame.durationMs === "number" ? frame.durationMs : undefined,
+				});
+				if (asyncJob && asyncJob.state === "running" && typeof asyncJob.jobId === "string") {
+					this.emit({
+						type: "job_update",
+						job: {
+							id: asyncJob.jobId,
+							command: jobCommand(frame),
+							status: "running",
+							startedAt: Date.now(),
+						},
+					});
+				}
+				return;
+			}
+			case "turn_end":
+			case "agent_end":
+				this.finishTurn(frame);
+				return;
+			case "subagent_lifecycle":
+			case "subagent_progress":
+			case "subagent_event":
+				this.handleSubagentFrame(type, (frame.payload ?? {}) as Frame);
+				return;
+			case "available_commands_update": {
+				this.emitCommands(frame.commands);
+				return;
+			}
+			case "todo_reminder":
+			case "todo_auto_clear":
+			case "todos_update":
+				if (Array.isArray(frame.todoPhases)) {
+					this.emit({ type: "todos_update", phases: frame.todoPhases as never });
+				} else {
+					this.send({ type: "get_state", id: this.nextId("state") });
+				}
+				return;
+			case "extension_ui_request":
+				this.handleUiRequest(frame);
+				return;
+			case "notice":
+				this.emit({
+					type: "notice",
+					level: frame.level === "error" ? "error" : frame.level === "warn" ? "warn" : "info",
+					text: String(frame.message ?? ""),
+				});
+				return;
+			case "rpc_chunk":
+				// v2: крупные кадры; содержимое собирает RpcClient, здесь пропускаем.
+				return;
+			case "response":
+				this.handleResponse(frame);
+				return;
+			default:
+				return;
+		}
+	}
+
+	private readonly seenUsers = new Set<string>();
+	private readonly seenTools = new Set<string>();
+	private readonly shellIds = new Map<string, string>();
+	private readonly rewindPending = new Map<string, (text: string | undefined) => void>();
+	private readonly queuePending = new Map<string, (value: { steering: string[]; followUp: string[] } | undefined) => void>();
+	private readonly subagents = new Map<string, Frame>();
+
+	/** Имя для футера: активный субагент, иначе основной агент. */
+	private activeAgentName(): string {
+		for (const agent of this.subagents.values()) {
+			const status = String(agent.status ?? agent.state ?? "running");
+			if ((status === "running" || status === "started") && typeof agent.name === "string") return agent.name;
+		}
+		return "shigma code";
+	}
+	private readonly rawListeners = new Set<(frame: Frame) => void>();
+
+	/** `message_end` с ролью user → плашка пользователя в ленте. */
+	private handleMessageEnd(frame: Frame): void {
+		const message = (frame.message ?? {}) as Record<string, unknown>;
+		if (message.role === "assistant") {
+			this.accountUsage(message.usage);
+			return;
+		}
+		if (message.role !== "user") return;
+		const id = String(frame.messageId ?? `user-${this.seenUsers.size}`);
+		if (this.seenUsers.has(id)) return;
+		this.seenUsers.add(id);
+		const content = Array.isArray(message.content) ? message.content : [];
+		const text = content
+			.map((part) => (part && typeof part === "object" ? String((part as Record<string, unknown>).text ?? "") : ""))
+			.join("")
+			.trim();
+		if (text) this.emit({ type: "user_message", id, text });
+	}
+
+	private handleMessageUpdate(frame: Frame): void {
+		const event = (frame.assistantMessageEvent ?? {}) as Record<string, unknown>;
+		const kind = String(event.type ?? "");
+		const index = Number(event.contentIndex ?? 0);
+		const messageId = String(frame.messageId ?? "msg");
+		const at = Date.now();
+		switch (kind) {
+			case "thinking_start": {
+				const id = `${messageId}:th:${index}`;
+				this.thinkingByIndex.set(index, id);
+				this.emit({ type: "thinking_start", id, at });
+				return;
+			}
+			case "thinking_delta": {
+				const id = this.thinkingByIndex.get(index);
+				if (!id) return;
+				this.emit({ type: "thinking_delta", id, delta: String(event.delta ?? "") });
+				return;
+			}
+			case "thinking_end": {
+				const id = this.thinkingByIndex.get(index);
+				if (!id) return;
+				this.emit({ type: "thinking_end", id, at });
+				return;
+			}
+			case "text_start": {
+				const id = `${messageId}:tx:${index}`;
+				this.assistantByIndex.set(index, id);
+				this.lastAssistantId = id;
+				this.emit({ type: "assistant_start", id, at });
+				return;
+			}
+			case "text_delta": {
+				const id = this.assistantByIndex.get(index);
+				if (!id) return;
+				// Провайдеры без reasoning-content могут слать  thinking в text_delta.
+				const routed = this.thinkParser.push(String(event.delta ?? ""));
+				if (routed.thinking) this.emit({ type: "thinking_delta", id: `${messageId}:th:${index}`, delta: routed.thinking });
+				if (routed.text) this.emit({ type: "assistant_text", id, delta: routed.text });
+				return;
+			}
+			case "text_end": {
+				const id = this.assistantByIndex.get(index);
+				const flushed = this.thinkParser.flush();
+				this.thinkParser.reset?.();
+				if (id && flushed.text) this.emit({ type: "assistant_text", id, delta: flushed.text });
+				if (!id) return;
+				this.emit({ type: "assistant_end", id, at });
+				return;
+			}
+			case "toolcall_start":
+			case "toolcall_end":
+				// Тулзы приходят канонически из tool_execution_start/end; здесь не дублируем.
+				return;
+			default:
+				return;
+		}
+	}
+
+	/** `available_commands_update` / ответ `get_available_commands` → каталог для `/`. */
+	private emitCommands(raw: unknown): void {
+		const commands = Array.isArray(raw) ? raw : [];
+		this.emit({
+			type: "commands_update",
+			commands: commands
+				.map((entry) => entry as Frame)
+				.filter((entry) => typeof entry?.name === "string")
+				.map((entry) => ({
+					name: String(entry.name),
+					source: typeof entry.source === "string" ? entry.source : undefined,
+					aliases: Array.isArray(entry.aliases) ? entry.aliases.map(String) : undefined,
+					description: typeof entry.description === "string" ? entry.description : undefined,
+				})),
+		});
+	}
+
+	private accountUsage(raw: unknown): void {
+		const usage = (raw ?? {}) as Record<string, unknown>;
+		const cacheRead = Number(usage.cacheRead ?? 0);
+		const input = Number(usage.input ?? 0);
+		const cost = (usage.cost ?? {}) as Record<string, unknown>;
+		this.cacheReadTotal += Number.isFinite(cacheRead) ? cacheRead : 0;
+		this.inputTotal += Number.isFinite(input) ? input : 0;
+		this.costTotal += Number(cost.total ?? 0) || 0;
+	}
+
+	/** Публикует состояние сессии из `get_state` (реальные model/thinking/context/auto). */
+	private applyState(data: Frame): void {
+		if (typeof data.sessionFile === "string") this.sessionFile = data.sessionFile;
+		const model = (data.model ?? {}) as Frame;
+		this.modelId = typeof model.id === "string" ? model.id : this.modelId;
+		this.thinkingLevel = typeof data.thinkingLevel === "string" ? data.thinkingLevel : this.thinkingLevel;
+		const context = (data.contextUsage ?? {}) as Frame;
+		if (typeof context.tokens === "number") this.contextUsed = context.tokens;
+		if (typeof context.contextWindow === "number") this.contextWindow = context.contextWindow;
+		else if (typeof model.contextWindow === "number") this.contextWindow = model.contextWindow;
+		this.autoCompaction = data.autoCompactionEnabled === true;
+		if (Array.isArray(data.todoPhases)) {
+			this.emit({ type: "todos_update", phases: data.todoPhases as never });
+		}
+		const dumpTools = Array.isArray(data.dumpTools) ? data.dumpTools : [];
+		this.mcpServers = Math.max(this.mcpServers, dumpTools.filter((tool) => String((tool as Frame)?.name ?? "").startsWith("mcp__")).length > 0 ? this.mcpServers : this.mcpServers);
+		this.publishState();
+	}
+
+	private publishState(): void {
+		const cachePercent =
+			this.cacheReadTotal + this.inputTotal > 0
+				? Math.round((this.cacheReadTotal / (this.cacheReadTotal + this.inputTotal)) * 100)
+				: undefined;
+		this.emit({
+			type: "state_update",
+			state: {
+				model: this.modelId,
+				thinkingLevel: this.thinkingLevel,
+				contextUsed: this.contextUsed,
+				contextWindow: this.contextWindow,
+				autoCompaction: this.autoCompaction,
+				cachePercent,
+				cost: this.costTotal,
+				mcpServers: this.mcpServers,
+				cwd: this.options.cwd,
+			},
+		});
+	}
+
+	private finishTurn(frame: Frame): void {
+		if (frame.type !== "agent_end") return;
+		const durationMs = this.turnStartedAt === undefined ? 0 : Date.now() - this.turnStartedAt;
+		const messages = Array.isArray(frame.messages) ? frame.messages : [];
+		const last = [...messages].reverse().find((m) => (m as Frame)?.role === "assistant") as Frame | undefined;
+		const usage = (last?.usage ?? {}) as Frame;
+		const outputTokens = Number(usage.output ?? usage.outputTokens ?? 0);
+		const model = String(last?.model ?? this.modelId ?? "omp");
+		const messageDuration = Number(last?.duration ?? 0);
+		this.turnStartedAt = undefined;
+		this.emit({
+			type: "turn_metrics",
+			assistantId: this.lastAssistantId,
+			agent: this.activeAgentName(),
+			mode: "build",
+			model,
+			durationMs: messageDuration > 0 ? messageDuration : durationMs,
+			outputTokens,
+			contextUsed: this.contextUsed ?? 0,
+			contextLimit: this.contextWindow ?? 0,
+		});
+		this.publishState();
+		this.send({ type: "get_state", id: this.nextId("state") });
+	}
+
+	/** Кадры субагентов: lifecycle/progress/event → dock. */
+	private handleSubagentFrame(kind: string, payload: Frame): void {
+		const id = String(payload.id ?? payload.agentId ?? payload.subagentId ?? "agent");
+		const previous = this.subagents.get(id) ?? {};
+		const merged = { ...previous, ...payload };
+		this.subagents.set(id, merged);
+		const statusRaw = String(merged.status ?? merged.state ?? "running");
+		const status =
+			statusRaw === "done" || statusRaw === "completed"
+				? "done"
+				: statusRaw === "error" || statusRaw === "failed"
+					? "error"
+					: statusRaw === "aborted"
+						? "aborted"
+						: "running";
+		const startedAt = typeof merged.startedAt === "number" ? merged.startedAt : Date.now();
+		this.emit({
+			type: "subagent_update",
+			agent: {
+				id,
+				name: String(merged.name ?? merged.role ?? id),
+				role: typeof merged.role === "string" ? merged.role : undefined,
+				status,
+				action: typeof merged.action === "string" ? merged.action : typeof merged.detail === "string" ? merged.detail : undefined,
+				tools: typeof merged.toolCount === "number" ? merged.toolCount : undefined,
+				startedAt,
+			},
+		});
+	}
+
+	private handleUiRequest(frame: Frame): void {
+		const id = String(frame.id ?? this.nextId("ui"));
+		const kind = String(frame.method ?? frame.kind ?? "select");
+		const title = String(frame.title ?? frame.message ?? "");
+		const options = Array.isArray(frame.options) ? frame.options.map(String) : [];
+		const resolve = (value: unknown) => {
+			this.send({ type: "extension_ui_response", id, value });
+		};
+		if (this.options.onUiRequest) this.options.onUiRequest({ id, kind, title, options, resolve });
+		else resolve(undefined);
+	}
+
+	private handleResponse(frame: Frame): void {
+		const command = String(frame.command ?? "");
+		if (frame.success === false) {
+			const error = (frame.error ?? {}) as Frame;
+			this.emit({ type: "notice", level: "error", text: `${command}: ${String(error.message ?? "ошибка")}` });
+			return;
+		}
+		const data = (frame.data ?? {}) as Frame;
+		if (command === "bash") {
+			const result = (data ?? {}) as Frame;
+			const id = String(frame.id ?? "");
+			const text = typeof result.output === "string" ? result.output : typeof result.stdout === "string" ? result.stdout : "";
+			this.emit({
+				type: "shell_result",
+				id,
+				ok: result.success !== false && result.exitCode !== undefined ? Number(result.exitCode) === 0 : true,
+				output: text,
+				exitCode: typeof result.exitCode === "number" ? result.exitCode : undefined,
+			});
+			return;
+		}
+		if (command === "abort_and_restore_queue") {
+			const resolver = this.queuePending.get(String(frame.id ?? ""));
+			if (resolver) {
+				this.queuePending.delete(String(frame.id ?? ""));
+				const chips = (value: unknown): string[] =>
+					Array.isArray(value)
+						? value.map((entry) => (typeof entry === "string" ? entry : String((entry as Frame)?.text ?? ""))).filter(Boolean)
+						: [];
+				resolver({ steering: chips(data.steering), followUp: chips(data.followUp) });
+			}
+			return;
+		}
+		if (command === "navigate_tree") {
+			const resolver = this.rewindPending.get(String(frame.id ?? ""));
+			if (resolver) {
+				this.rewindPending.delete(String(frame.id ?? ""));
+				resolver(typeof data.editorText === "string" ? data.editorText : undefined);
+			}
+			return;
+		}
+		if (command === "get_state") {
+			this.applyState((frame.data ?? {}) as Frame);
+			return;
+		}
+		if (command === "get_available_commands") {
+			this.emitCommands(data.commands);
+			return;
+		}
+		if (command === "cycle_thinking_level" || command === "set_thinking_level") {
+			if (command === "cycle_thinking_level") {
+				const level = typeof data.level === "string" ? data.level : undefined;
+				if (level) this.emit({ type: "notice", level: "info", text: `thinking: ${level}` });
+			}
+			// Уровень мог быть зажат моделью — перечитываем реальное состояние.
+			this.send({ type: "get_state", id: this.nextId("state") });
+			return;
+		}
+		if (command === "get_model_picker") {
+			const data = (frame.data ?? {}) as Frame;
+			const rows = Array.isArray(data.rows) ? data.rows : [];
+			this.emit({ type: "notice", level: "info", text: `Моделей: ${rows.length}` });
+		}
+	}
+}
