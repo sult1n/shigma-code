@@ -1,3 +1,5 @@
+import { firstFormQuestion } from "../features/management/services/ask-form.ts";
+
 /** Однострочные резюме вызовов инструментов в стиле референса. */
 export type ToolKind = "read" | "edit" | "bash" | "search" | "other";
 
@@ -5,6 +7,8 @@ export type ToolSummary = {
 	/** Текст без точки и без цветов: `Read ~/.zshrc (lines 110–118)`. */
 	label: string;
 	kind: ToolKind;
+	/** Приглушённый хвост: `waiting for answer below…`. */
+	detail?: string;
 };
 
 const MAX = 120;
@@ -21,6 +25,40 @@ function clip(text: string, limit = MAX): string {
 export function shortenHome(path: string, home = process.env.HOME ?? ""): string {
 	if (home && path.startsWith(home)) return `~${path.slice(home.length)}`;
 	return path;
+}
+
+/** Кратко: `Postgres`, `A, B`, `custom: …`, `key=value`. */
+function askAnswerSummary(details: Record<string, unknown>): string {
+	const notes = details.notes && typeof details.notes === "object" ? (details.notes as Record<string, unknown>) : {};
+	const noteText = Object.values(notes)
+		.filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+		.join("; ");
+	const answers = details.answers;
+	if (Array.isArray(answers)) {
+		const text = answers
+			.map((entry) => {
+				if (!entry || typeof entry !== "object") return "";
+				const record = entry as Record<string, unknown>;
+				if (Array.isArray(record.selectedOptions)) {
+					const labels = record.selectedOptions.filter((value): value is string => typeof value === "string");
+					const custom = typeof record.customInput === "string" ? record.customInput : "";
+					return [...labels, custom ? `"${custom}"` : ""].filter(Boolean).join(", ");
+				}
+				if (typeof record.answer === "string") return record.answer;
+				return "";
+			})
+			.filter(Boolean)
+			.join(" · ");
+		return [text, noteText ? `note: ${noteText}` : ""].filter(Boolean).join(" · ");
+	}
+	const data = details.data;
+	if (data && typeof data === "object") {
+		const text = Object.entries(data as Record<string, unknown>)
+			.map(([key, value]) => `${key}=${Array.isArray(value) ? value.join(", ") : String(value)}`)
+			.join(" · ");
+		return [text, noteText ? `note: ${noteText}` : ""].filter(Boolean).join(" · ");
+	}
+	return noteText ? `note: ${noteText}` : "";
 }
 
 function str(args: Record<string, unknown>, ...keys: string[]): string | undefined {
@@ -128,9 +166,25 @@ function lineRange(args: Record<string, unknown>): string | undefined {
 }
 
 /** `● Read ~/.zshrc (lines 110–118)` */
-export function summarizeTool(name: string, args: unknown, details?: unknown): ToolSummary {
+export function summarizeTool(name: string, args: unknown, details?: unknown, status?: string): ToolSummary {
 	const a = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
 	const tool = name.toLowerCase();
+
+	if (tool === "ask" || tool === "ask_user_question") {
+		const pending = status === "pending";
+		if (pending) return { label: "Asking user", kind: "other", detail: "waiting for answer below…" };
+		const record = (details && typeof details === "object" ? details : {}) as Record<string, unknown>;
+		if (record.cancelled === true) return { label: "Asked user", kind: "other", detail: "skipped" };
+		const questions = Array.isArray(a.questions) ? a.questions : [];
+		const firstQuestion =
+			questions.length > 0 && questions[0] && typeof questions[0] === "object" && typeof (questions[0] as Record<string, unknown>).question === "string"
+				? String((questions[0] as Record<string, unknown>).question)
+				: firstFormQuestion(typeof a.html === "string" ? a.html : "");
+		const title = firstQuestion ? `"${clip(firstQuestion, 70)}"` : "user";
+		const answerText = askAnswerSummary(record);
+		const prefix = questions.length > 1 ? `Asked ${questions.length} questions` : `Asked ${title}`;
+		return { label: clip(`${prefix} → ${answerText || "no answer"}`), kind: "other" };
+	}
 
 	if (tool === "read" || tool === "cat") {
 		const path = shortenHome(str(a, "path", "file_path", "file") ?? "?");

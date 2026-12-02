@@ -389,6 +389,11 @@ export class RpcActions {
 		this.transport.send(response as unknown as RpcCommand);
 	}
 
+	/** Включить `ui.askDialog` (RPC-команда `set_ask_dialog`). */
+	setAskDialog(enabled: boolean): Promise<void> {
+		return this.request({ type: "set_ask_dialog", enabled }, { timeoutMs: 5_000 }).then(() => undefined);
+	}
+
 	// ── внутреннее ───────────────────────────────────────────────────────────
 
 	private nextId(prefix: string): string {

@@ -74,9 +74,10 @@ export class ModalFrame {
 	private readonly footerRightText: TextRenderable;
 	private readonly options: ModalFrameOptions;
 	private readonly onResize: () => void;
-	private split = false;
+	protected split = false;
 	private splitWanted = false;
 	private destroyed = false;
+	private fixedBodyHeight: number | undefined;
 
 	constructor(renderer: CliRenderer, theme: ThemeTokens, options: ModalFrameOptions) {
 		this.renderer = renderer;
@@ -230,6 +231,7 @@ export class ModalFrame {
 
 	get innerHeight(): number {
 		if (this.sheetMode) {
+			if (this.fixedBodyHeight !== undefined) return this.fixedBodyHeight;
 			if (this.split) return 9;
 			const chrome = 4 + (this.statusText.visible ? 1 : 0);
 			return Math.max(3, this.maxSheetHeight() - chrome);
@@ -259,6 +261,36 @@ export class ModalFrame {
 		const value = text.trim();
 		this.statusText.content = value ? styled([{ text: value, fg: this.theme.accent }]) : "";
 		this.statusText.visible = Boolean(value);
+		this.requestRender();
+	}
+
+	/** Текст правой подписи шапки, например `[Esc skip]`. */
+	setCloseLabel(text: string): void {
+		this.closeText.content = styled([{ text, fg: this.theme.dim }]);
+		this.requestRender();
+	}
+
+	/**
+	 * Фиксированная высота тела шторки. Нужна диалогам, где навигация не должна
+	 * менять верхнюю границу (`ask`): высота зависит от вопроса, не от выбора.
+	 */
+	setBodyHeight(height: number | "auto"): void {
+		if (!this.sheetMode) return;
+		if (height === "auto") {
+			this.fixedBodyHeight = undefined;
+			this.bodyOuter.height = "auto";
+			this.body.height = "auto";
+			this.previewBox.height = "auto";
+		} else {
+			const chrome = 4 + (this.statusText.visible ? 1 : 0);
+			const max = Math.max(3, this.maxSheetHeight() - chrome);
+			const value = Math.max(3, Math.min(Math.round(height), max));
+			this.fixedBodyHeight = value;
+			this.bodyOuter.height = value;
+			this.body.height = value;
+			this.previewBox.height = value;
+		}
+		this.updateSheetHeight();
 		this.requestRender();
 	}
 
@@ -295,13 +327,14 @@ export class ModalFrame {
 		this.previewBox.width = "44%";
 		if (this.sheetMode) {
 			if (next) {
-				this.bodyOuter.height = 9;
-				this.body.height = 9;
-				this.previewBox.height = 9;
+				const height = this.fixedBodyHeight ?? 9;
+				this.bodyOuter.height = height;
+				this.body.height = height;
+				this.previewBox.height = height;
 			} else {
-				this.bodyOuter.height = "auto";
-				this.body.height = "auto";
-				this.previewBox.height = "auto";
+				this.bodyOuter.height = this.fixedBodyHeight ?? "auto";
+				this.body.height = this.fixedBodyHeight ?? "auto";
+				this.previewBox.height = this.fixedBodyHeight ?? "auto";
 				this.root.height = "auto";
 			}
 		}

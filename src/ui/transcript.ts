@@ -470,16 +470,17 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 			}
 			case "tool": {
 				lines.push(spacer());
-				const summary = summarizeTool(block.name, block.args, block.details);
+				const summary = summarizeTool(block.name, block.args, block.details, block.status);
 				const dot = block.status === "error" ? colors.warn : block.status === "pending" ? colors.accent : colors.success;
 				const exclude = (block.args as Record<string, unknown> | undefined)?.excludeFromContext === true;
 				lines.push({
 					parts: [
 						{ text: "● ", fg: dot },
 						{ text: summary.label, fg: colors.fg, bold: true },
+						...(summary.detail ? [{ text: `  ${summary.detail}`, fg: colors.muted }] : []),
 						...(exclude ? [{ text: "  no-context", fg: colors.dim }] : []),
 					],
-					text: `● ${summary.label}${exclude ? "  no-context" : ""}`,
+					text: `● ${summary.label}${summary.detail ? `  ${summary.detail}` : ""}${exclude ? "  no-context" : ""}`,
 					gutter: 0,
 					selectable: true,
 					softWrap: false,
@@ -558,6 +559,49 @@ function toolDetailLines(block: Extract<Block, { kind: "tool" }>, colors: ThemeC
 
 	const details = (block.details ?? {}) as Record<string, unknown>;
 	const name = block.name.toLowerCase();
+	const args = (block.args ?? {}) as Record<string, unknown>;
+
+	if (name === "ask" || name === "ask_user_question") {
+		if (block.status === "pending") {
+			row(undefined, "", "waiting for answer below…", colors.muted);
+			return out;
+		}
+		if (details.cancelled === true) {
+			row(undefined, "", "skipped", colors.muted);
+			return out;
+		}
+		const notes = details.notes && typeof details.notes === "object" ? (details.notes as Record<string, unknown>) : {};
+		const questions = Array.isArray(args.questions) ? (args.questions as Record<string, unknown>[]) : [];
+		const answers = Array.isArray(details.answers) ? (details.answers as Record<string, unknown>[]) : [];
+		if (answers.length > 0) {
+			answers.forEach((answer, index) => {
+				const id = typeof answer.id === "string" ? answer.id : typeof answer.name === "string" ? answer.name : "";
+				const question =
+					typeof answer.question === "string"
+						? answer.question
+						: typeof questions[index]?.question === "string"
+							? String(questions[index]?.question)
+							: "";
+				if (question) row(undefined, "Q ", question, colors.fg);
+				const labels = Array.isArray(answer.selectedOptions)
+					? answer.selectedOptions.filter((value): value is string => typeof value === "string")
+					: [];
+				const custom = typeof answer.customInput === "string" ? answer.customInput : typeof answer.answer === "string" ? answer.answer : "";
+				const value = [...labels, custom ? `"${custom}"` : ""].filter(Boolean).join(", ") || "(no answer)";
+				row(undefined, "A ", value, colors.success);
+				const note = id && typeof notes[id] === "string" ? String(notes[id]) : "";
+				if (note) row(undefined, "note: ", note, colors.muted);
+			});
+			return out;
+		}
+		if (details.data && typeof details.data === "object") {
+			for (const [key, value] of Object.entries(details.data as Record<string, unknown>)) {
+				row(undefined, "", `${key}=${Array.isArray(value) ? value.join(", ") : String(value)}`, colors.fg);
+			}
+			return out;
+		}
+	}
+
 	if (name === "edit" || name === "multiedit" || name === "write") {
 		const diff = typeof details.diff === "string" ? details.diff : "";
 		const args = (block.args ?? {}) as Record<string, unknown>;

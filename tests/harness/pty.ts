@@ -7,7 +7,7 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -120,6 +120,9 @@ export function startPty(options: BootOptions): PtySession {
 	const appLine = `stty rows ${rows} cols ${cols} 2>/dev/null; node --experimental-ffi --experimental-strip-types src/main.ts --mock --cwd ${options.cwd}`;
 	const child: ChildProcess = spawn("script", ["-qf", "/dev/null", "-c", appLine], {
 		cwd: options.cwd,
+		// Своя process group: close() убивает и `script`, и дочерний node,
+		// иначе mock-процессы остаются сиротами и копят память.
+		detached: true,
 		env: {
 			...process.env,
 			TERM: "xterm-256color",
@@ -269,13 +272,51 @@ export function startPty(options: BootOptions): PtySession {
 			return count;
 		},
 		async close() {
+			const killGroup = (signal: NodeJS.Signals): void => {
+				if (!child.pid) return;
+				// `script` создаёт дочернюю сессию; её лидер — прямой ребёнок script.
+				try {
+					const children = readFileSync(`/proc/${child.pid}/task/${child.pid}/children`, "utf8")
+						.trim()
+						.split(/\s+/)
+						.filter(Boolean);
+					for (const pid of children) {
+						const value = Number(pid);
+						try {
+							process.kill(-value, signal);
+						} catch {
+							try {
+								process.kill(value, signal);
+							} catch {
+								// уже завершился
+							}
+						}
+					}
+				} catch {
+					// /proc недоступен или процесс уже завершился
+				}
+				try {
+					process.kill(-child.pid, signal);
+				} catch {
+					// группа уже завершилась
+				}
+			};
+			killGroup("SIGTERM");
 			child.stdin?.end();
 			await new Promise<void>((resolve) => {
-				child.on("exit", () => resolve());
-				setTimeout(() => {
+				const timer = setTimeout(() => {
+					killGroup("SIGKILL");
 					child.kill("SIGKILL");
 					resolve();
-				}, 600).unref?.();
+				}, 600);
+				timer.unref?.();
+				child.once("exit", () => {
+					clearTimeout(timer);
+					// `script` мог выйти раньше дочернего node — добиваем группу.
+					killGroup("SIGKILL");
+					resolve();
+				});
+				killGroup("SIGTERM");
 			});
 			terminal.dispose();
 			rmSync(configRoot, { recursive: true, force: true });

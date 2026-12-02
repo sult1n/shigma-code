@@ -18,7 +18,7 @@ import { PromptHistory } from "./state/history.ts";
 import { parseInput } from "./format/dock.ts";
 import { COMMAND_HELP, builtinCatalog } from "./format/commands.ts";
 import { RpcActions } from "./features/management/services/rpc-actions.ts";
-import { ManagementController } from "./features/management/controller.ts";
+import { ManagementController, type AskEvent } from "./features/management/controller.ts";
 import { SettingsStore } from "./features/management/services/settings-store.ts";
 import { readMcpSnapshot, resolveMcpPaths } from "./features/management/services/mcp-manager.ts";
 import type { McpReconnectResult } from "./features/management/ui/mcp-modal.ts";
@@ -279,6 +279,7 @@ async function main(): Promise<void> {
 		},
 		onNotice: (message) => app.setNotice(message),
 		onEditorText: (text) => app.setInput(text),
+		onAskEvent: (event) => handleAskEvent(event),
 		onSessionChanged: (summary) => void loadSession(summary),
 		isGenerating: () => streaming || shellRunning,
 		onModelsChanged: async () => {
@@ -846,6 +847,48 @@ async function main(): Promise<void> {
 			setTimeout(() => app.updateAutocomplete(), 0);
 		}
 	});
+
+	/**
+	 * `ask`/`form`: bell + строка «Asking user» в ленте. Если omp уже прислал
+	 * настоящий tool_call `ask`, используем его; иначе создаём синтетический
+	 * блок для extension `ui.askDialog`.
+	 */
+	function handleAskEvent(event: AskEvent): void {
+		const syntheticId = `ask:${event.id}`;
+		if (event.phase === "start") {
+			process.stdout.write(BELL);
+			const pending = [...state.blocks]
+				.reverse()
+				.find(
+					(block) =>
+						block.kind === "tool" &&
+						block.status === "pending" &&
+						(block.name.toLowerCase() === "ask" || block.name.toLowerCase() === "ask_user_question"),
+				);
+			if (pending) {
+				search.setBlocks(state.blocks);
+				return;
+			}
+			state = applyEvent(state, {
+				type: "tool_call",
+				id: syntheticId,
+				name: "ask",
+				args: { pending: true, questions: event.request.questions, html: event.request.html },
+			});
+		} else {
+			if (!state.blocks.some((block) => block.id === syntheticId)) return;
+			const response = event.response;
+			const details =
+				"answers" in response
+					? { answers: response.answers, notes: event.notes }
+					: "data" in response
+						? { data: response.data, notes: event.notes }
+						: { cancelled: true };
+			state = applyEvent(state, { type: "tool_result", id: syntheticId, ok: true, output: "", details });
+		}
+		search.setBlocks(state.blocks);
+		app.setState(state);
+	}
 
 	const bindBackend = (instance: Backend): void => {
 		instance.onEvent((event) => {

@@ -2,6 +2,7 @@
  * MockBackend: детерминированно проигрывает тестовую сессию для --mock.
  * Никакой сети и модели — только события в том же формате, что даёт RPC.
  */
+import { appendFileSync } from "node:fs";
 import type { BackendEvent } from "../state/types.ts";
 import type { Backend } from "./types.ts";
 
@@ -9,6 +10,115 @@ type Step = { delay: number; event: BackendEvent };
 
 const TABLE = ["| Tool | What it does |", "| --- | --- |", "| `read` | reads a file |", "| `bash` | runs a command |"].join("\n");
 const CODE = ["alias claudex='CLAUDE_CODE_SUBAGENT_MODEL=gpt-5.6-sol \\", "  claude --model gpt-5.6-sol'"].join("\n");
+
+/** Тестовые `extension_ui_request` для PTY-сценариев `SHIGMA_MOCK_ASK`. */
+function mockAskFrame(mode: string): Record<string, unknown> | undefined {
+	const single = [
+		{
+			id: "auth",
+			header: "Auth",
+			question: "Which auth strategy should we use for shigma-code RPC?",
+			recommended: 0,
+			options: [
+				{
+					label: "HttpOnly Cookie + Short JWT",
+					description: "15m access JWT + rotating refresh cookie on the same origin.",
+					preview: "Set-Cookie: sid=...; HttpOnly; SameSite=Lax\nAccess TTL: 15m · Refresh TTL: 7d",
+					reason: "Prevents XSS token theft while staying stateless across worker restarts.",
+				},
+				{
+					label: "Bearer API Token in Header",
+					description: "Simple Authorization: Bearer <token> passed on every request.",
+					preview: "Authorization: Bearer sk_live_...\nBest for pure CLI-to-CLI headless calls",
+				},
+				{
+					label: "Local UNIX Socket (no auth)",
+					description: "Bind to ~/.omp/run/shigma.sock with 0600 file permissions.",
+					preview: "unix:///home/sandbox/.omp/run/shigma.sock\nchmod 0600",
+				},
+			],
+		},
+	];
+	const multi = [
+		{
+			id: "checks",
+			header: "Checks",
+			question: "Which checks should run automatically after each Edit?",
+			multi: true,
+			recommended: 0,
+			options: [
+				{ label: "Typecheck (tsc --noEmit)", recommended: true, description: "Fastest signal that catches broken RPC types." },
+				{ label: "Unit tests (node --test)", description: "Verifies reducer, diff parser, and selection math." },
+				{ label: "Full PTY suite", description: "Spawns virtual terminals at 80x24 and 120x36." },
+			],
+		},
+	];
+	const flow = [
+		{
+			id: "storage",
+			header: "Storage",
+			question: "Where should shigma-code save prompt history?",
+			recommended: 0,
+			options: [
+				{ label: "~/.config/shigma-code/history.json", description: "Respects XDG_CONFIG_HOME and keeps the repo clean." },
+				{ label: "Inside ~/.omp/agent/sessions/", description: "Reuse omp session JSONL files directly." },
+			],
+		},
+		{
+			id: "scope",
+			header: "Scope",
+			question: "Which menus should get Split Preview on wide terminals?",
+			multi: true,
+			recommended: 0,
+			options: [
+				{ label: "/models & /resume", recommended: true, description: "Long URLs and full prompt text need a preview column." },
+				{ label: "/mcp & /logs", description: "Shows full command args, tool counts, and RPC health." },
+			],
+		},
+	];
+	const formHtml = [
+		"<form>",
+		"<fieldset><legend>Which database should the new service use?</legend>",
+		'<label><input type="radio" name="db" value="MongoDB"> MongoDB: document store</label>',
+		'<label><input type="radio" name="db" value="Postgres" checked> Postgres: relational, JSONB</label>',
+		'<label><input type="radio" name="db" value="SQLite"> SQLite: embedded, zero-ops</label>',
+		"</fieldset>",
+		"</form>",
+	].join("");
+	switch (mode) {
+		case "single":
+			return { type: "extension_ui_request", id: "mock-ask-single", method: "ask", questions: single };
+		case "multi":
+			return { type: "extension_ui_request", id: "mock-ask-multi", method: "ask", questions: multi };
+		case "flow":
+			return { type: "extension_ui_request", id: "mock-ask-flow", method: "ask", questions: flow };
+		case "form":
+			return { type: "extension_ui_request", id: "mock-ask-form", method: "form", html: formHtml };
+		case "select":
+			return {
+				type: "extension_ui_request",
+				id: "mock-select",
+				method: "select",
+				title: "Pick environment",
+				options: ["development", "staging", "production"],
+				optionDetails: [{ description: "local" }, { description: "pre-production" }, { description: "live" }],
+			};
+		case "confirm":
+			return { type: "extension_ui_request", id: "mock-confirm", method: "confirm", title: "Deploy now?", message: "Start the deployment?" };
+		case "input":
+			return {
+				type: "extension_ui_request",
+				id: "mock-input",
+				method: "input",
+				title: "Service name",
+				placeholder: "e.g. api",
+			};
+		case "editor":
+			return { type: "extension_ui_request", id: "mock-editor", method: "editor", title: "Release notes", prefill: "notes" };
+		default:
+			return undefined;
+	}
+}
 
 function script(): Step[] {
 	let t = 0;
@@ -315,15 +425,30 @@ export class MockBackend implements Backend {
 		};
 		setTimeout(() => emit({ type: "ready", protocolVersion: 2, supportedProtocolVersions: [1, 2] }), 0);
 		const readyFrame = { type: "ready", protocolVersion: 2, supportedProtocolVersions: [1, 2] };
+		const askMode = process.env.SHIGMA_MOCK_ASK;
 		return {
 			subscribe(listener: (frame: Record<string, unknown>) => void) {
 				listeners.add(listener);
 				// RpcActions подписывается уже после старта mock: отдаём ready каждому.
 				setTimeout(() => listener(readyFrame), 0);
+				if (askMode) {
+					const frame = mockAskFrame(askMode);
+					if (frame) setTimeout(() => listener(frame), 350);
+				}
 				return () => listeners.delete(listener);
 			},
 			send(command: Record<string, unknown>) {
-				setTimeout(() => respond(command), 0);
+				setTimeout(() => {
+					if (command.type === "extension_ui_response") {
+						const payload = JSON.stringify(command);
+						if (process.env.SHIGMA_MOCK_ASK_LOG) {
+							appendFileSync(process.env.SHIGMA_MOCK_ASK_LOG, `${payload}\n`);
+						}
+						emit({ type: "notice", level: "info", message: `ASK_RESPONSE ${payload}` });
+						return;
+					}
+					respond(command);
+				}, 0);
 			},
 		};
 	})();

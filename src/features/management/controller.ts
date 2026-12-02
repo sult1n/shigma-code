@@ -31,6 +31,18 @@ import { SettingsStore } from "./services/settings-store.ts";
 
 export type ManagementModal = "model" | "sessions" | "tree" | "mcp" | "settings" | "extension";
 
+/** Lifecycle `ask`/`form` для строки в ленте. */
+export type AskEvent =
+	| { phase: "start"; id: string; request: ExtensionUiRequest }
+	| {
+			phase: "done";
+			id: string;
+			request: ExtensionUiRequest;
+			response: ExtensionUiResponse;
+			/** `n`-заметки: в RPC-ответе их нет, но в ленте показываем. */
+			notes?: Record<string, string>;
+	  };
+
 export type ManagementControllerOptions = {
 	renderer: CliRenderer;
 	theme: ThemeTokens;
@@ -43,6 +55,8 @@ export type ManagementControllerOptions = {
 	onTheme?: (theme: string) => void;
 	onNotice?: (message: string) => void;
 	onEditorText?: (text: string) => void;
+	/** `ask`/`form` начался или получил ответ — для ленты и bell. */
+	onAskEvent?: (event: AskEvent) => void;
 	/** Called after a session is opened/created; undefined = new session. */
 	onSessionChanged?: (session: import("./services/session-store.ts").SessionSummary | undefined) => void;
 	/** true, пока идёт генерация/стрим; переключение сессии в это время запрещено. */
@@ -351,12 +365,24 @@ export class ManagementController {
 	}
 
 	private openExtension(request: ExtensionUiRequest): void {
+		const isAsk = request.method === "ask" || request.method === "form";
+		if (isAsk) this.options.onAskEvent?.({ phase: "start", id: request.id, request });
+		let askNotes: Record<string, string> | undefined;
 		const dialog = new ExtensionDialogModal(this.options.renderer, this.themeValue, {
 			request,
-			onRespond: (response: ExtensionUiResponse) => this.actions.respondUi(response),
+			onRespond: (response: ExtensionUiResponse) => {
+				if (isAsk) {
+					this.options.onAskEvent?.({ phase: "done", id: request.id, request, response, notes: askNotes });
+					askNotes = undefined;
+				}
+				this.actions.respondUi(response);
+			},
 			onClose: () => this.finishExtension(request.id),
 			onNotice: (message) => this.notice(message),
 			onEditorText: (text) => this.options.onEditorText?.(text),
+			onNotes: (notes) => {
+				askNotes = notes;
+			},
 		});
 		this.extension = dialog;
 		this.modalKind = "extension";
@@ -406,6 +432,8 @@ export class ManagementController {
 	private async loadCatalog(): Promise<void> {
 		try {
 			await this.actions.waitForReady(10_000);
+			// Включаем extension `ui.askDialog`; старые omp просто вернут ошибку.
+			void this.actions.setAskDialog(true).catch(() => undefined);
 			const { commands } = await this.actions.getAvailableCommands();
 			this.catalog = commands;
 			this.autocomplete.setCatalog(commands);

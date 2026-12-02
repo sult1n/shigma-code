@@ -123,3 +123,118 @@ test("code fence: строки ``` убраны, код окрашен codeBlock
 	assert.ok(parts.every((part) => part.fg === colors.codeBlock));
 	assert.ok(!flatten(parts).includes("```"));
 });
+
+test("ask: pending строка и ответ в стиле тулзов", () => {
+	const question = { id: "auth", question: "Which auth?", options: [{ label: "Cookie" }, { label: "Bearer" }] };
+	const pending = buildTranscriptLines(
+		state([
+			{
+				kind: "tool",
+				id: "ask:1",
+				name: "ask",
+				args: { pending: true, questions: [question] },
+				status: "pending",
+				output: "",
+				expanded: false,
+			},
+		]),
+		colors,
+		100,
+	);
+	assert.ok(pending.some((line) => line.text === "● Asking user  waiting for answer below…"), pending.map((line) => line.text).join("\n"));
+
+	const done = buildTranscriptLines(
+		state([
+			{
+				kind: "tool",
+				id: "ask:1",
+				name: "ask",
+				args: { questions: [question] },
+				status: "ok",
+				output: "",
+				details: { answers: [{ id: "auth", selectedOptions: ["Bearer"] }] },
+				expanded: false,
+			},
+		]),
+		colors,
+		100,
+	);
+	assert.ok(done.some((line) => line.text === '● Asked "Which auth?" → Bearer'), done.map((line) => line.text).join("\n"));
+});
+
+test("ask: несколько вопросов и форма дают краткое резюме", () => {
+	const multi = buildTranscriptLines(
+		state([
+			{
+				kind: "tool",
+				id: "ask:flow",
+				name: "ask",
+				args: { questions: [{ question: "Storage", options: [] }, { question: "Scope", options: [] }] },
+				status: "ok",
+				output: "",
+				details: {
+					answers: [
+						{ id: "storage", selectedOptions: ["history.json"] },
+						{ id: "scope", selectedOptions: ["models", "resume"] },
+					],
+				},
+				expanded: false,
+			},
+		]),
+		colors,
+		100,
+	);
+	assert.ok(multi.some((line) => line.text === "● Asked 2 questions → history.json · models, resume"), multi.map((line) => line.text).join("\n"));
+});
+
+test("ask: раскрытие показывает вопрос, ответ и note", () => {
+	const lines = buildTranscriptLines(
+		state([
+			{
+				kind: "tool",
+				id: "ask:1",
+				name: "ask",
+				args: { questions: [{ id: "auth", question: "Which auth?", options: [] }] },
+				status: "ok",
+				output: "",
+				details: {
+					answers: [{ id: "auth", selectedOptions: ["Bearer"], customInput: "short token" }],
+					notes: { auth: "rotate weekly" },
+				},
+				expanded: true,
+			},
+		]),
+		colors,
+		120,
+	);
+	const text = lines.map((line) => line.text).join("\n");
+	assert.match(text, /Q Which auth\?/);
+	assert.match(text, /A Bearer, "short token"/);
+	assert.match(text, /note: rotate weekly/);
+});
+
+test("ask: note попадает в компактную строку и в раскрытие", () => {
+	const lines = buildTranscriptLines(
+		state([
+			{
+				kind: "tool",
+				id: "ask:1",
+				name: "ask",
+				args: { questions: [{ id: "auth", question: "Which auth?", options: [] }] },
+				status: "ok",
+				output: "",
+				details: {
+					answers: [{ id: "auth", selectedOptions: ["Bearer"] }],
+					notes: { auth: "rotate weekly" },
+				},
+				expanded: false,
+			},
+		]),
+		colors,
+		120,
+	);
+	assert.ok(
+		lines.some((line) => line.text === '● Asked "Which auth?" → Bearer · note: rotate weekly'),
+		lines.map((line) => line.text).join("\n"),
+	);
+});

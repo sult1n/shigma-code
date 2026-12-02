@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
 	buildUiResponse,
-	mustCancelUnsupported,
+	isSheetDialog,
 	normalizeUiRequest,
 	presentationText,
 	isDialogRequest,
@@ -63,14 +63,69 @@ test("extension UI: ответы на каждый метод", () => {
 	assert.equal(buildUiResponse({ ...base, method: "notify" }, { kind: "value", value: "x" }), null);
 });
 
-test("extension UI: presentation и обязательная отмена form/ask", () => {
+test("extension UI: presentation и поддержка form/ask", () => {
 	assert.equal(isDialogRequest({ id: "1", method: "select", title: "" }), true);
 	assert.equal(isPresentationRequest({ id: "1", method: "notify", title: "" }), true);
-	assert.equal(mustCancelUnsupported({ id: "1", method: "form", title: "", html: "<form/>" }), true);
-	assert.equal(mustCancelUnsupported({ id: "1", method: "ask", title: "" }), true);
-	assert.equal(mustCancelUnsupported({ id: "1", method: "select", title: "" }), false);
+	assert.equal(isSheetDialog("form"), true);
+	assert.equal(isSheetDialog("ask"), true);
+	assert.equal(isSheetDialog("select"), true);
 	assert.equal(presentationText({ id: "1", method: "notify", title: "t", message: "hello" }), "hello");
 	assert.equal(presentationText({ id: "1", method: "open_url", title: "t", url: "https://x" }), "https://x");
 	assert.equal(presentationText({ id: "1", method: "setWidget", title: "" }), "");
 	assert.equal(presentationText({ id: "1", method: "setWidget", title: "", text: "Build passed" }), "Build passed");
+});
+
+test("extension UI: ask questions normalizes options and answers", () => {
+	const request = normalizeUiRequest({
+		type: "extension_ui_request",
+		id: "ask-1",
+		method: "ask",
+		questions: [
+			{
+				id: "auth",
+				question: "Which auth?",
+				header: "Auth",
+				recommended: 1,
+				options: ["Cookie", { label: "Bearer", description: "Header token", preview: "Authorization: Bearer" }],
+			},
+			{ question: "Free text", multiSelect: true, options: [] },
+		],
+	});
+	assert.equal(request?.method, "ask");
+	assert.deepEqual(request?.questions, [
+		{
+			id: "auth",
+			question: "Which auth?",
+			header: "Auth",
+			multi: false,
+			recommended: 1,
+			options: [
+				{ label: "Cookie" },
+				{ label: "Bearer", description: "Header token", preview: "Authorization: Bearer" },
+			],
+		},
+		{ id: "q2", question: "Free text", multi: true, options: [] },
+	]);
+	assert.deepEqual(
+		buildUiResponse(request!, {
+			kind: "answers",
+			answers: [
+				{ id: "auth", selectedOptions: ["Bearer"] },
+				{ id: "q2", selectedOptions: [], customInput: "custom" },
+			],
+		}),
+		{
+			type: "extension_ui_response",
+			id: "ask-1",
+			answers: [
+				{ id: "auth", selectedOptions: ["Bearer"] },
+				{ id: "q2", selectedOptions: [], customInput: "custom" },
+			],
+		},
+	);
+	assert.deepEqual(buildUiResponse(request!, { kind: "data", data: { db: "Postgres", checks: ["a", "b"], ok: true } }), {
+		type: "extension_ui_response",
+		id: "ask-1",
+		data: { db: "Postgres", checks: ["a", "b"], ok: true },
+	});
 });

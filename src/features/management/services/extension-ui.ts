@@ -2,9 +2,69 @@
  * Нормализация `extension_ui_request` и построение `extension_ui_response`.
  * Диалект — docs/rpc.md (Extension UI Sub-Protocol).
  */
-import type { ExtensionUiRequest, ExtensionUiResponse, RpcFrame } from "../types.ts";
+import type { AskOption, AskQuestion, ExtensionUiRequest, ExtensionUiResponse, RpcFrame } from "../types.ts";
 
 const DIALOG_METHODS = new Set(["select", "confirm", "input", "editor", "ask", "form"]);
+
+function normalizeAskOptions(raw: unknown): AskOption[] {
+	if (!Array.isArray(raw)) return [];
+	const options: AskOption[] = [];
+	for (const entry of raw) {
+		if (typeof entry === "string") {
+			if (entry.trim()) options.push({ label: entry });
+			continue;
+		}
+		if (!entry || typeof entry !== "object") continue;
+		const record = entry as Record<string, unknown>;
+		const label = [record.label, record.value, record.title, record.text].find(
+			(value): value is string => typeof value === "string" && value.length > 0,
+		);
+		if (!label) continue;
+		const option: AskOption = { label };
+		if (typeof record.description === "string") option.description = record.description;
+		if (typeof record.preview === "string") option.preview = record.preview;
+		if (typeof record.reason === "string") option.reason = record.reason;
+		options.push(option);
+	}
+	return options;
+}
+
+/** Привести `questions[]` из RPC/extension к строгому виду. */
+export function normalizeAskQuestions(raw: unknown): AskQuestion[] {
+	if (!Array.isArray(raw)) return [];
+	const questions: AskQuestion[] = [];
+	raw.forEach((entry, index) => {
+		if (!entry || typeof entry !== "object") return;
+		const record = entry as Record<string, unknown>;
+		const question = [record.question, record.title, record.prompt].find(
+			(value): value is string => typeof value === "string" && value.trim().length > 0,
+		);
+		if (!question) return;
+		const id =
+			typeof record.id === "string" && record.id.length > 0
+				? record.id
+				: typeof record.name === "string" && record.name.length > 0
+					? record.name
+					: `q${index + 1}`;
+		const options = normalizeAskOptions(record.options);
+		const questionValue: AskQuestion = {
+			id,
+			question,
+			options,
+			multi: record.multi === true || record.multiSelect === true,
+		};
+		const header = [record.header, record.tab, record.group].find(
+			(value): value is string => typeof value === "string" && value.trim().length > 0,
+		);
+		if (header) questionValue.header = header;
+		const recommended = Number(record.recommended);
+		if (Number.isInteger(recommended) && recommended >= 0 && recommended < options.length) {
+			questionValue.recommended = recommended;
+		}
+		questions.push(questionValue);
+	});
+	return questions;
+}
 const PRESENTATION_METHODS = new Set(["notify", "setStatus", "setWidget", "setTitle", "set_editor_text", "open_url"]);
 
 export function normalizeUiRequest(frame: RpcFrame): ExtensionUiRequest | null {
@@ -46,7 +106,8 @@ export function normalizeUiRequest(frame: RpcFrame): ExtensionUiRequest | null {
 	if (typeof frame.url === "string") request.url = frame.url;
 	if (typeof frame.targetId === "string") request.targetId = frame.targetId;
 	if (typeof frame.html === "string") request.html = frame.html;
-	if (Array.isArray(frame.questions)) request.questions = frame.questions;
+	const questions = normalizeAskQuestions(frame.questions);
+	if (questions.length > 0) request.questions = questions;
 	return request;
 }
 
@@ -63,7 +124,7 @@ export type UiDialogResult =
 	| { kind: "confirmed"; confirmed: boolean }
 	| { kind: "cancelled"; timedOut?: boolean }
 	| { kind: "answers"; answers: Array<{ id: string; selectedOptions: string[]; customInput?: string }> }
-	| { kind: "data"; data: Record<string, string | number | string[]> };
+	| { kind: "data"; data: Record<string, string | number | string[] | boolean> };
 
 /** Построить ответ на запрос. Для presentation-методов ответа нет — `null`. */
 export function buildUiResponse(request: ExtensionUiRequest, result: UiDialogResult): ExtensionUiResponse | null {
@@ -105,10 +166,7 @@ export function presentationText(request: ExtensionUiRequest): string {
 	}
 }
 
-/**
- * `ask`/`form` по RPC требуют полноценного рендера формы. Модуль управления не
- * рисует HTML; по контракту такой запрос нужно отменить, иначе omp повиснет.
- */
-export function mustCancelUnsupported(request: ExtensionUiRequest): boolean {
-	return request.method === "form" || request.method === "ask";
+/** Поддерживается ли метод диалогом в нижней шторке. */
+export function isSheetDialog(method: string): boolean {
+	return method === "select" || method === "confirm" || method === "input" || method === "editor" || method === "ask" || method === "form";
 }

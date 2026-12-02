@@ -106,17 +106,19 @@ export {
 
 export {
 	normalizeUiRequest,
+	normalizeAskQuestions,
 	buildUiResponse,
 	isDialogRequest,
 	isPresentationRequest,
 	presentationText,
-	mustCancelUnsupported,
+	isSheetDialog,
 	type UiDialogResult,
 } from "./services/extension-ui.ts";
 
 export { fuzzyScore, fuzzyRank, fuzzyAllTokens, type FuzzyResult } from "./services/fuzzy.ts";
 
 export { ModalFrame, type ModalFrameOptions, type RowView } from "./ui/frame.ts";
+export { AskSheet, type AskSheetOptions } from "./ui/ask-sheet.ts";
 export { ModalPicker, fitParts, type ModalPickerOptions, type PickerActivation } from "./ui/modal-picker.ts";
 export { InputModal, type InputModalOptions } from "./ui/input-modal.ts";
 export { ModelPickerModal, type ModelPickerActions, type ModelPickerModalOptions } from "./ui/model-picker.ts";

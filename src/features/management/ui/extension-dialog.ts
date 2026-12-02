@@ -1,10 +1,11 @@
 /**
- * `extension_ui_request`: select, confirm, input, editor, notify.
- * `ask`/`form` по контракту RPC отменяются (нет HTML-рендера), иначе omp виснет.
+ * `extension_ui_request`: select, confirm, input, editor, ask, form, presentation.
+ * Все диалоги живут в общей нижней шторке; `ask`/`form` — в AskSheet.
  */
 import type { CliRenderer, KeyEvent } from "@opentui/core";
 import type { ExtensionUiRequest, ExtensionUiResponse, PickerItem, ThemeTokens } from "../types.ts";
-import { buildUiResponse, mustCancelUnsupported, presentationText, type UiDialogResult } from "../services/extension-ui.ts";
+import { buildUiResponse, presentationText, type UiDialogResult } from "../services/extension-ui.ts";
+import { AskSheet } from "./ask-sheet.ts";
 import { InputModal } from "./input-modal.ts";
 import { ModalPicker } from "./modal-picker.ts";
 
@@ -16,6 +17,8 @@ export type ExtensionDialogOptions = {
 	onNotice?: (message: string) => void;
 	/** `set_editor_text` и прочие presentation-запросы. */
 	onEditorText?: (text: string) => void;
+	/** Заметки `n` из `ask` — для ленты (в RPC-ответе их нет). */
+	onNotes?: (notes: Record<string, string>) => void;
 };
 
 export class ExtensionDialogModal {
@@ -23,6 +26,7 @@ export class ExtensionDialogModal {
 	private readonly options: ExtensionDialogOptions;
 	private picker?: ModalPicker;
 	private input?: InputModal;
+	private askSheet?: AskSheet;
 	private responded = false;
 	private closed = false;
 
@@ -31,13 +35,19 @@ export class ExtensionDialogModal {
 		this.options = options;
 		const request = options.request;
 
-		if (mustCancelUnsupported(request)) {
-			// Нет renderer'а HTML-форм — отменяем сразу.
-			this.respond({ kind: "cancelled" });
+		if (request.method === "ask" || request.method === "form") {
+			this.askSheet = new AskSheet(renderer, theme, {
+				request,
+				mode: request.method === "ask" ? "ask" : "form",
+				onAnswers: (answers) => this.respond({ kind: "answers", answers }),
+				onData: (data) => this.respond({ kind: "data", data }),
+				onCancel: () => this.respond({ kind: "cancelled" }),
+				onNotes: (notes) => this.options.onNotes?.(notes),
+			});
 			return;
 		}
 
-		if (!["select", "confirm", "input", "editor", "notify"].includes(request.method)) {
+		if (!["select", "confirm", "input", "editor"].includes(request.method)) {
 			// presentation: notify/setStatus/... ответа не требуют.
 			this.options.onNotice?.(presentationText(request));
 			if (request.method === "set_editor_text" && typeof request.text === "string") {
@@ -77,11 +87,13 @@ export class ExtensionDialogModal {
 				onActivate: (item) => this.respond({ kind: "confirmed", confirmed: item.id === "yes" }),
 				onCancel: () => this.respond({ kind: "cancelled" }),
 				onKey: (key) => {
-					if (key.name === "y") {
+					const name = (key.name ?? "").toLowerCase();
+					const sequence = (key.sequence ?? "").toLowerCase();
+					if (name === "y" || sequence === "y") {
 						this.respond({ kind: "confirmed", confirmed: true });
 						return true;
 					}
-					if (key.name === "n") {
+					if (name === "n" || sequence === "n") {
 						this.respond({ kind: "confirmed", confirmed: false });
 						return true;
 					}
@@ -133,11 +145,12 @@ export class ExtensionDialogModal {
 	}
 
 	get isOpen(): boolean {
-		return !this.closed && !this.responded;
+		return !this.closed && !this.responded && (this.askSheet ? this.askSheet.isOpen : true);
 	}
 
 	handleKey(key: KeyEvent): boolean {
 		if (this.closed) return false;
+		if (this.askSheet) return this.askSheet.handleKey(key);
 		if (this.input) return this.input.handleKey(key);
 		if (this.picker) return this.picker.handleKey(key);
 		return false;
@@ -145,6 +158,7 @@ export class ExtensionDialogModal {
 
 	destroy(): void {
 		this.closed = true;
+		this.askSheet?.destroy();
 		this.picker?.dismiss();
 		this.input?.cancel();
 	}
@@ -171,9 +185,11 @@ export class ExtensionDialogModal {
 			// Повторный Enter по отмеченному пункту отправляет набор.
 		}
 		const selection = isCheckbox ? [...checked].sort((a, b) => a - b) : [index];
-		// Для checkbox отдаём первый выбранный label; extension UI select — одиночное значение.
-		const label = this.request.options?.[selection[0] ?? index] ?? item.title;
-		this.respond({ kind: "value", value: label });
+		// Select-ответ — одна строка; для checkbox отправляем выбранные labels через запятую.
+		const labels = selection
+			.map((selectedIndex) => this.request.options?.[selectedIndex])
+			.filter((value): value is string => typeof value === "string");
+		this.respond({ kind: "value", value: labels.length > 0 ? labels.join(", ") : item.title });
 	}
 
 	private respond(result: UiDialogResult): void {

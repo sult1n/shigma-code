@@ -181,6 +181,35 @@ export type NavigateTreeResult = {
 	editorText?: string;
 };
 
+/** Опция одного вопроса `ask` (RPC `AskOption`). */
+export type AskOption = {
+	/** Точное значение ответа; по нему omp матчит `selectedOptions`. */
+	label: string;
+	description?: string;
+	preview?: string;
+	/** Дополнительные поля диалектов (`reason` и т.п.) не теряем. */
+	reason?: string;
+	[key: string]: unknown;
+};
+
+/** Один вопрос `ask` (RPC `AskQuestion`). */
+export type AskQuestion = {
+	id: string;
+	question: string;
+	header?: string;
+	options: AskOption[];
+	multi?: boolean;
+	/** Индекс рекомендованной опции; при таймауте omp берёт её. */
+	recommended?: number;
+};
+
+/** Ответ на один вопрос `ask` (RPC `AskAnswer`). */
+export type AskAnswer = {
+	id: string;
+	selectedOptions: string[];
+	customInput?: string;
+};
+
 /** Нормализованный запрос extension UI. */
 export type ExtensionUiRequest = {
 	id: string;
@@ -198,7 +227,7 @@ export type ExtensionUiRequest = {
 	level?: string;
 	url?: string;
 	targetId?: string;
-	questions?: unknown;
+	questions?: AskQuestion[];
 	html?: string;
 	[key: string]: unknown;
 };
@@ -209,7 +238,7 @@ export type ExtensionUiResponse =
 	| { type: "extension_ui_response"; id: string; confirmed: boolean }
 	| { type: "extension_ui_response"; id: string; cancelled: true; timedOut?: boolean }
 	| { type: "extension_ui_response"; id: string; answers: Array<{ id: string; selectedOptions: string[]; customInput?: string }> }
-	| { type: "extension_ui_response"; id: string; data: Record<string, string | number | string[]> };
+	| { type: "extension_ui_response"; id: string; data: Record<string, string | number | string[] | boolean> };
 
 /** Пункт любого пикера. */
 export type PickerItem = {

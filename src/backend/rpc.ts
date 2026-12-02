@@ -108,9 +108,17 @@ export class OmpRpcBackend implements Backend {
 			this.watchdog?.noteStderr(String(chunk));
 			this.options.log?.(String(chunk).trimEnd());
 		});
+		child.on("error", (error) => {
+			this.watchdog?.log.push("error", `omp spawn/stream error: ${error.message}`);
+			if (!this.disposed) this.emit({ type: "notice", level: "error", text: `omp error: ${error.message}` });
+		});
+		child.stdin.on("error", (error) => this.watchdog?.log.push("warn", `omp stdin: ${error.message}`));
+		child.stdout.on("error", (error) => this.watchdog?.log.push("warn", `omp stdout: ${error.message}`));
+		child.stderr.on("error", (error) => this.watchdog?.log.push("warn", `omp stderr: ${error.message}`));
 		child.on("exit", (code, signal) => {
-			this.watchdog?.handleExit(code, signal ?? undefined, this.disposed);
-			if (!this.disposed) this.emit({ type: "notice", level: code === 0 ? "info" : "error", text: `omp exited (code ${code})` });
+			if (this.disposed) return;
+			this.watchdog?.handleExit(code, signal ?? undefined, false);
+			this.emit({ type: "notice", level: code === 0 ? "info" : "error", text: `omp exited (code ${code})` });
 		});
 		this.watchdog?.markSpawned();
 		this.send({ type: "negotiate_protocol", protocolVersion: PROTOCOL_VERSION });
@@ -132,11 +140,13 @@ export class OmpRpcBackend implements Backend {
 
 	/** `!cmd` → bash (excludeFromContext:false), `!!cmd` → true, если хост поддерживает. */
 	shell(command: string, options: { excludeFromContext: boolean }): void {
+		const id = this.nextId("shell");
 		if (options.excludeFromContext && !this.supportsExclude) {
-			this.emit({ type: "notice", level: "warn", text: "omp does not support bash excludeFromContext" });
+			const text = "omp does not support bash excludeFromContext";
+			this.emit({ type: "notice", level: "warn", text });
+			this.emit({ type: "shell_result", id, ok: false, output: text });
 			return;
 		}
-		const id = this.nextId("shell");
 		this.shellIds.set(id, command);
 		this.emit({
 			type: "tool_call",
@@ -619,14 +629,30 @@ export class OmpRpcBackend implements Backend {
 		const command = String(frame.command ?? "");
 		if (frame.success === false) {
 			const error = (frame.error ?? {}) as Frame;
-			this.emit({ type: "notice", level: "error", text: `${command}: ${String(error.message ?? "error")}` });
+			const message = String(error.message ?? "error");
+			if (command === "bash") {
+				this.emit({ type: "shell_result", id: String(frame.id ?? ""), ok: false, output: `${command}: ${message}` });
+			}
+			const id = String(frame.id ?? "");
+			const rewind = this.rewindPending.get(id);
+			if (rewind) {
+				this.rewindPending.delete(id);
+				rewind(undefined);
+			}
+			const queue = this.queuePending.get(id);
+			if (queue) {
+				this.queuePending.delete(id);
+				queue({ steering: [], followUp: [] });
+			}
+			this.emit({ type: "notice", level: "error", text: `${command}: ${message}` });
 			return;
 		}
 		const data = (frame.data ?? {}) as Frame;
 		if (command === "bash") {
 			const result = (data ?? {}) as Frame;
 			const id = String(frame.id ?? "");
-			const text = typeof result.output === "string" ? result.output : typeof result.stdout === "string" ? result.stdout : "";
+			const raw = typeof result.output === "string" ? result.output : typeof result.stdout === "string" ? result.stdout : "";
+			const text = truncateToolOutput(raw, { maxLines: 500, maxBytes: 64 * 1024 }).text;
 			this.emit({
 				type: "shell_result",
 				id,
