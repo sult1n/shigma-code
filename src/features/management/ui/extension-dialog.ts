@@ -64,8 +64,8 @@ export class ExtensionDialogModal {
 
 		if (request.method === "confirm") {
 			const items: PickerItem[] = [
-				{ id: "yes", title: "Да", description: "подтвердить" },
-				{ id: "no", title: "Нет", description: "отменить" },
+				{ id: "yes", title: "Yes", description: "confirm" },
+				{ id: "no", title: "No", description: "cancel" },
 			];
 			this.picker = new ModalPicker(renderer, theme, {
 				title: request.message || request.title,

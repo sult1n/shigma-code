@@ -24,6 +24,7 @@ export type ThemeTokens = {
 	warn: string;
 	modeEdit: string;
 	modePlan: string;
+	surface: string;
 };
 
 /** Тема по умолчанию — копия `claude-dark`, чтобы demo-harness жил без App. */
@@ -42,6 +43,7 @@ export const DEFAULT_THEME_TOKENS: ThemeTokens = {
 	warn: "#ce7f87",
 	modeEdit: "#7aa2f7",
 	modePlan: "#5cdb7a",
+	surface: "#171718",
 };
 
 /** Значения thinking, которые принимает omp. */
@@ -101,6 +103,10 @@ export type ModelPickerRow = {
 	thinkingLevel?: ConfiguredThinkingLevel;
 	overContext?: boolean;
 	current?: boolean;
+	/** Метаданные для split-preview. */
+	source?: string;
+	endpoint?: string;
+	contextWindow?: number;
 };
 
 export type ModelPickerResult = { rows: ModelPickerRow[]; recent: number; total: number };

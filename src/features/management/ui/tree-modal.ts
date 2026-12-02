@@ -50,10 +50,10 @@ export class TreeModal extends ModalPicker {
 
 	constructor(renderer: CliRenderer, theme: ThemeTokens, options: TreeModalOptions) {
 		super(renderer, theme, {
-			title: "Дерево диалога",
+			title: "Session tree",
 			items: [],
 			height: 28,
-			footer: "↑/↓ — выбор · Enter — перейти · s — с summary · S — свой промпт · l — метка · a — прервать summary · Esc",
+			footer: "↑/↓ select · Enter jump · s summary · S custom summary · l label · a abort summary · Esc",
 			emptyText: "В сессии пока нет сообщений",
 			onActivate: (item) => void this.jump(item),
 			onCancel: () => options.onClose?.(),
@@ -76,7 +76,7 @@ export class TreeModal extends ModalPicker {
 				const index = this.itemsValue.findIndex((item) => item.id === keepId);
 				if (index >= 0) this.selectIndex(index);
 			}
-			this.setTitle("Дерево диалога", `${this.rows.length} записей · ${this.source}`);
+			this.setTitle("Session tree", `${this.rows.length} entries · ${this.source}`);
 			this.setFooter("↑/↓ — выбор · Enter — перейти · s — с summary · S — свой промпт · l — метка · a — прервать summary · Esc");
 		} catch (error) {
 			this.setFooter(`Не удалось загрузить дерево: ${error instanceof Error ? error.message : String(error)}`);
@@ -153,7 +153,7 @@ export class TreeModal extends ModalPicker {
 		const row = this.selectedItem?.payload as TreeRow | undefined;
 		if (!row) return;
 		this.input = new InputModal(this.renderer, this.theme, {
-			title: "Метка",
+			title: "Label",
 			subtitle: row.entry.id,
 			initial: row.label ?? "",
 			placeholder: "пусто — снять метку",
@@ -171,7 +171,7 @@ export class TreeModal extends ModalPicker {
 		try {
 			await this.controller.setLabel(entryId, label);
 			await this.load(entryId);
-			this.modalOptions.onNotice?.(label ? `Метка: ${label}` : "Метка снята");
+			this.modalOptions.onNotice?.(label ? `Label: ${label}` : "Label cleared");
 		} catch (error) {
 			this.setFooter(`Не удалось поставить метку: ${error instanceof Error ? error.message : String(error)}`);
 		}
@@ -179,8 +179,8 @@ export class TreeModal extends ModalPicker {
 
 	private openInstructions(): void {
 		this.input = new InputModal(this.renderer, this.theme, {
-			title: "Summary брошенной ветки",
-			subtitle: "свой промпт для суммаризации",
+			title: "Abandoned branch summary",
+			subtitle: "custom prompt for summarization",
 			placeholder: "например: оставь только решения и открытые вопросы",
 			multiline: true,
 			onSubmit: (value) => {
@@ -226,7 +226,7 @@ export class TreeModal extends ModalPicker {
 			case "moved":
 				if (outcome.editorText) this.modalOptions.onEditorText?.(outcome.editorText);
 				this.modalOptions.onNotice?.(
-					outcome.editorText ? "Ветка переключена, текст вернулся в инпут" : "Ветка переключена",
+					outcome.editorText ? "Branch switched, text restored to input" : "Branch switched",
 				);
 				this.dismiss();
 				this.modalOptions.onClose?.();

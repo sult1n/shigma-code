@@ -28,6 +28,7 @@ import {
 import { TextSelection, type SelectionSpan } from "../features/resilience/selection.ts";
 import { formatGenerationLine, type GenerationStatus } from "./generation-status.ts";
 import { withArgumentSuffix } from "./input-keymap.ts";
+import { isSheetHosted, setSheetHost } from "../features/management/ui/sheet.ts";
 
 export type PermissionMode = "bypass permissions on" | "accept edits on" | "plan mode";
 
@@ -79,6 +80,8 @@ export class App {
 	private readonly newOutputRow: BoxRenderable;
 	private readonly generationRow: BoxRenderable;
 	private readonly generationText: TextRenderable;
+	/** Bottom Sheet: сюда монтируются все меню, между лентой и композером. */
+	private readonly sheetDock: BoxRenderable;
 	private follow = true;
 	private lastSubmit?: { text: string; at: number };
 	private rpcState?: { status: string; exitCode?: number; restarts?: number };
@@ -259,12 +262,21 @@ export class App {
 		});
 		this.generationRow.add(this.generationText);
 
+		this.sheetDock = new BoxRenderable(renderer, {
+			flexDirection: "column",
+			width: "100%",
+			flexShrink: 0,
+			backgroundColor: theme.colors.surface,
+		});
+		setSheetHost(this.sheetDock);
+
 		this.content.onMouseScroll = (event: MouseEvent) => this.onWheel(event);
 		this.root.add(this.scroll);
 		this.root.add(this.newOutputRow);
 		this.root.add(this.dockBox);
 		this.root.add(this.generationRow);
 		this.root.add(this.noticeRow);
+		this.root.add(this.sheetDock);
 		this.root.add(this.composer);
 		this.root.add(status);
 		renderer.root.add(this.root);
@@ -361,18 +373,15 @@ export class App {
 		if (!this.promptsBox) {
 			this.promptsBox = new BoxRenderable(this.renderer, {
 				flexDirection: "column",
-				width: "80%",
-				height: Math.min(this.promptItems.length + 4, 16),
-				position: "absolute",
-				left: "10%",
-				top: 3,
-				border: true,
-				borderColor: this.themeValue.colors.rule,
-				backgroundColor: this.themeValue.colors.bg,
+				width: "100%",
+				maxHeight: Math.max(8, Math.floor(this.renderer.height * 0.48)),
+				flexShrink: 0,
+				border: ["top"],
+				borderColor: this.themeValue.colors.accent,
+				backgroundColor: this.themeValue.colors.surface,
 				paddingX: 1,
-				zIndex: 50,
 			});
-			this.renderer.root.add(this.promptsBox);
+			this.sheetDock.add(this.promptsBox);
 		}
 		this.renderPrompts();
 		this.renderer.requestRender?.();
@@ -383,23 +392,57 @@ export class App {
 		if (!box) return;
 		const t = this.themeValue.colors;
 		for (const child of box.getChildren()) child.destroy();
-		box.add(
+		const header = new BoxRenderable(this.renderer, { flexDirection: "row", width: "100%", height: 1, backgroundColor: t.surface });
+		header.add(
 			new TextRenderable(this.renderer, {
-				content: styled([{ text: "Prompts (Enter — jump, R — rewind, Esc — close)", fg: t.dim }]),
+				content: styled([
+					{ text: "Prompts", fg: t.fg, bold: true },
+					{ text: `  ${this.promptItems.length}`, fg: t.muted },
+				]),
+				flexGrow: 1,
+				truncate: true,
+				selectable: false,
 			}),
 		);
+		header.add(new TextRenderable(this.renderer, { content: styled([{ text: "[Esc]", fg: t.dim }]), selectable: false }));
+		box.add(header);
 		this.promptItems.forEach((item, index) => {
 			const selected = index === this.promptIndex;
-			box.add(
+			const row = new BoxRenderable(this.renderer, {
+				flexDirection: "row",
+				width: "100%",
+				height: 1,
+				backgroundColor: selected ? t.userBg : t.surface,
+			});
+			row.add(
 				new TextRenderable(this.renderer, {
 					content: styled([
 						{ text: selected ? "▸ " : "  ", fg: t.accent, bold: selected },
-						{ text: item.text.replace(/\s+/g, " ").slice(0, 80), fg: selected ? t.fg : t.muted },
+						{ text: item.text.replace(/\s+/g, " ").slice(0, 120), fg: selected ? t.fg : t.muted },
 					]),
 					truncate: true,
+					selectable: false,
 				}),
 			);
+			row.onMouseDown = () => {
+				this.promptIndex = index;
+				this.handlers.onJump?.(item.id);
+				this.closeOverlays();
+			};
+			box.add(row);
 		});
+		box.add(new TextRenderable(this.renderer, { content: styled([{ text: "─".repeat(Math.max(1, this.renderer.width - 2)), fg: t.rule }]), selectable: false }));
+		const footer = new BoxRenderable(this.renderer, { flexDirection: "row", width: "100%", height: 1, backgroundColor: t.surface });
+		footer.add(
+			new TextRenderable(this.renderer, {
+				content: styled([{ text: "Enter jump · R rewind · Esc close", fg: t.dim }]),
+				flexGrow: 1,
+				truncate: true,
+				selectable: false,
+			}),
+		);
+		footer.add(new TextRenderable(this.renderer, { content: styled([{ text: "  /prompts", fg: t.muted }]), selectable: false }));
+		box.add(footer);
 	}
 
 	/** Обрабатывает клавиши открытого /prompts; true — клавиша поглощена. */
@@ -448,6 +491,10 @@ export class App {
 	 * так она гарантированно рисуется поверх ленты (zIndex соседей не спасал).
 	 */
 	attachOverlay(node: BoxRenderable): void {
+		if (isSheetHosted(node)) {
+			this.renderer.requestRender?.();
+			return;
+		}
 		try {
 			this.renderer.root.remove(node);
 		} catch {
@@ -490,6 +537,7 @@ export class App {
 		if (this.noticeRow.height > 0) rows += 1;
 		if (this.newOutputRow.height > 0) rows += 1;
 		if (this.generationRow.height > 0) rows += 1;
+		if (this.sheetDock.getChildren().length > 0) rows += Math.max(1, this.sheetDock.height);
 		return rows;
 	}
 
@@ -539,6 +587,7 @@ export class App {
 		this.root.backgroundColor = theme.colors.bg;
 		this.scroll.backgroundColor = theme.colors.bg;
 		this.content.backgroundColor = theme.colors.bg;
+		this.sheetDock.backgroundColor = theme.colors.surface;
 		this.renderTranscript();
 		this.renderStatus();
 	}
@@ -677,6 +726,7 @@ export class App {
 
 	destroy(): void {
 		if (this.ticker) clearInterval(this.ticker);
+		setSheetHost(undefined);
 	}
 
 	// ── dock над инпутом ──────────────────────────────────────────────────────

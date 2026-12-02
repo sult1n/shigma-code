@@ -32,10 +32,10 @@ export class SettingsModal extends ModalPicker {
 
 	constructor(renderer: CliRenderer, theme: ThemeTokens, options: SettingsModalOptions) {
 		super(renderer, theme, {
-			title: "Настройки",
+			title: "Settings",
 			items: [],
 			height: 16,
-			footer: "↑/↓ — выбор · Enter/Space — переключить · ←/→ — тема · Esc — закрыть",
+			footer: "↑/↓ select · Enter/Space toggle · ←/→ theme · Esc close",
 			onActivate: (item) => void this.apply(item, 1),
 			onCancel: () => options.onClose?.(),
 			onKey: (key, picker) => this.customKey(key, picker),

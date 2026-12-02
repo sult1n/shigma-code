@@ -9,10 +9,11 @@ import {
 	formatSessionRow,
 	indexSessions,
 	openSessionSafely,
+	readSessionPromptText,
 	type OpenSessionOutcome,
 	type SessionSummary,
 } from "../services/session-store.ts";
-import { ModalPicker } from "./modal-picker.ts";
+import { ModalPicker, type PreviewData } from "./modal-picker.ts";
 
 export type SessionPickerActions = Pick<
 	RpcActions,
@@ -30,6 +31,20 @@ export type SessionPickerModalOptions = {
 	onClose?: () => void;
 };
 
+function previewSession(item: PickerItem): PreviewData | undefined {
+	const session = item.payload as SessionSummary | undefined;
+	if (!session || typeof session.path !== "string" || typeof session.cwd !== "string") return undefined;
+	const date = session.timestamp ? session.timestamp.replace("T", " ").replace(/\..*$/, "Z") : new Date(session.modified).toISOString();
+	const prompt = readSessionPromptText(session.path) ?? session.preview;
+	const lines: PreviewData["lines"] = [
+		{ key: "Model", value: session.model ?? "—" },
+		{ key: "Directory", value: session.cwd },
+		{ key: "Messages", value: String(session.messageCount) },
+	];
+	if (prompt) lines.push({ value: prompt, color: "muted" });
+	return { title: `${session.cwd} · ${date}`, lines };
+}
+
 type Mode = "sessions" | "fallback";
 
 export class SessionPickerModal extends ModalPicker {
@@ -45,11 +60,14 @@ export class SessionPickerModal extends ModalPicker {
 
 	constructor(renderer: CliRenderer, theme: ThemeTokens, options: SessionPickerModalOptions) {
 		super(renderer, theme, {
-			title: "Сессии",
+			title: "Sessions",
 			items: [],
 			height: 26,
-			footer: "↑/↓ — выбор · Enter — открыть · n — новая · f — fork · a — все проекты · r — обновить · Esc",
-			emptyText: "Сессий не найдено",
+			footer: "↑/↓ select · Enter open · n new · f fork · a all projects · r refresh · Esc",
+			footerRight: "/resume",
+			emptyText: "No sessions found",
+			split: true,
+			preview: previewSession,
 			onActivate: (item) => void this.activateItem(item),
 			onCancel: () => options.onClose?.(),
 			onKey: (key) => this.customKey(key),
@@ -80,9 +98,9 @@ export class SessionPickerModal extends ModalPicker {
 		this.mode = "sessions";
 		this.pendingFallback = undefined;
 		this.setItems(this.toItems(), { keepSelection: true });
-		const scope = this.allProjects ? "все проекты" : "текущий проект";
-		this.setTitle("Сессии", `${scope} · ${this.sessions.length}`);
-		this.setFooter("↑/↓ — выбор · Enter — открыть · n — новая · f — fork · a — все проекты · r — обновить · Esc");
+		const scope = this.allProjects ? "all projects" : "current project";
+		this.setTitle("Sessions", `${scope} · ${this.sessions.length}`);
+		this.setFooter("↑/↓ select · Enter open · n new · f fork · a all projects · r refresh · Esc");
 	}
 
 	private toItems(): PickerItem[] {
@@ -105,7 +123,7 @@ export class SessionPickerModal extends ModalPicker {
 				this.mode = "sessions";
 				this.pendingFallback = undefined;
 				this.setItems(this.toItems());
-				this.setTitle("Сессии", `${this.allProjects ? "все проекты" : "текущий проект"} · ${this.sessions.length}`);
+				this.setTitle("Sessions", `${this.allProjects ? "all projects" : "current project"} · ${this.sessions.length}`);
 				return true;
 			}
 			return false;
@@ -190,7 +208,7 @@ export class SessionPickerModal extends ModalPicker {
 		switch (outcome.status) {
 			case "opened":
 				this.sessionOptions.onSessionChanged?.(summary);
-				this.sessionOptions.onNotice?.(`Сессия: ${summary.title || summary.preview || summary.id.slice(0, 8)}`);
+				this.sessionOptions.onNotice?.(`Session: ${summary.title || summary.preview || summary.id.slice(0, 8)}`);
 				this.dismiss();
 				this.sessionOptions.onClose?.();
 				return;
@@ -210,8 +228,8 @@ export class SessionPickerModal extends ModalPicker {
 		this.busy = true;
 		this.mode = "fallback";
 		this.pendingFallback = outcome;
-		this.setTitle("Модель недоступна", outcome.requestedModel ? `не найдена: ${outcome.requestedModel}` : "выберите fallback");
-		this.setFooter("↑/↓ — fallback · Enter — открыть сессию с этой моделью · Esc — назад");
+		this.setTitle("Model unavailable", outcome.requestedModel ? `not found: ${outcome.requestedModel}` : "choose a fallback");
+		this.setFooter("↑/↓ fallback · Enter open with this model · Esc back");
 		let result: ModelPickerResult;
 		try {
 			result = await this.actions.getModelPicker(undefined, 30);
@@ -229,7 +247,7 @@ export class SessionPickerModal extends ModalPicker {
 		}));
 		this.setItems(items);
 		this.busy = false;
-		if (items.length === 0) this.setFooter("Нет доступных моделей для fallback");
+		if (items.length === 0) this.setFooter("No fallback models available");
 	}
 
 	private async chooseFallback(item: PickerItem): Promise<void> {
@@ -248,7 +266,7 @@ export class SessionPickerModal extends ModalPicker {
 				this.dismiss();
 				this.sessionOptions.onClose?.();
 			} else if (outcome.status === "failed") this.setFooter(`Ошибка: ${outcome.error}`);
-			else this.setFooter("Модель всё ещё недоступна");
+			else this.setFooter("Model is still unavailable");
 		}
 	}
 

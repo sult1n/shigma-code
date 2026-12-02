@@ -79,15 +79,15 @@ async function boot(
 test("PTY /model: список, текущая модель, ←/→ thinking, Enter", async () => {
 	const app = await boot("model");
 	try {
-		await app.wait((s) => s.has("demo/demo-model") && s.has("Alt Model") && s.has("текущая"));
+		await app.wait((s) => s.has("demo/demo-model") && s.has("Alt Model") && s.has("current"));
 		const screen = app.screen();
-		assert.ok(screen.has("Модель"), screen.lines().join("\n"));
+		assert.ok(screen.has("Models"), screen.lines().join("\n"));
 		assert.ok(screen.has("RECENT"), "Recent-блок");
 		await app.key("right");
 		await app.wait((s) => s.has("thinking → high"));
 		await app.key("down");
 		await app.key("enter");
-		await app.wait((s) => s.has("Модель: demo/alt-model"));
+		await app.wait((s) => s.has("Model: demo/alt-model"));
 	} finally {
 		await app.close();
 	}
@@ -98,7 +98,7 @@ test("PTY /model: клик мышью выбирает строку", async () =
 	try {
 		await app.wait((s) => s.has("Alt Model"));
 		await app.clickText("Alt Model", 4);
-		await app.wait((s) => s.has("Модель: demo/alt-model"));
+		await app.wait((s) => s.has("Model: demo/alt-model"));
 	} finally {
 		await app.close();
 	}
@@ -109,7 +109,7 @@ test("PTY /sessions: список и переключение на сессию"
 	try {
 		await app.wait((s) => s.has("Рефакторинг авторизации") && s.has("Починить MCP-сервер"));
 		await app.key("enter");
-		await app.wait((s) => s.has("Сессия:"));
+		await app.wait((s) => s.has("Session:"));
 	} finally {
 		await app.close();
 	}
@@ -120,10 +120,10 @@ test("PTY /sessions: недоступная модель → fallback-пикер
 	try {
 		await app.wait((s) => s.has("Рефакторинг авторизации"));
 		await app.key("enter");
-		const screen = await app.wait((s) => s.has("Модель недоступна") && s.has("demo/demo-model"));
+		const screen = await app.wait((s) => s.has("Model unavailable") && s.has("demo/demo-model"));
 		assert.ok(screen.has("ghost/model"), screen.lines().join("\n"));
 		await app.key("enter");
-		await app.wait((s) => s.has("Сессия:"));
+		await app.wait((s) => s.has("Session:"));
 	} finally {
 		await app.close();
 	}
@@ -144,15 +144,15 @@ test("PTY /tree: дерево, метка и возврат текста в ин
 	const app = await boot("tree");
 	try {
 		const screen = await app.wait((s) => s.has("Подход A") && s.has("[milestone]"));
-		assert.ok(screen.has("Дерево диалога"));
+		assert.ok(screen.has("Session tree"));
 		assert.ok(screen.has("Подход B"));
 		await app.key("l");
-		await app.wait((s) => s.has("Метка"));
+		await app.wait((s) => s.has("Label"));
 		await app.write("checkpoint");
 		await app.key("enter");
-		await app.wait((s) => s.has("Метка: checkpoint"));
+		await app.wait((s) => s.has("Label: checkpoint"));
 		await app.key("enter");
-		await app.wait((s) => s.has("Ветка переключена") && s.has("Сделай фичу"));
+		await app.wait((s) => s.has("Branch switched") && s.has("Сделай фичу"));
 	} finally {
 		await app.close();
 	}
@@ -165,9 +165,9 @@ test("PTY /mcp: статусы, Space и рестарт RPC на той же с�
 		assert.ok(screen.has("active"), screen.lines().join("\n"));
 		assert.ok(screen.has("disabled"), screen.lines().join("\n"));
 		await app.key("space");
-		await app.wait((s) => s.has("alpha: выключен"));
+		await app.wait((s) => s.has("alpha: disabled"));
 		await app.key("r");
-		const after = await app.wait((s) => s.has("Активных MCP: 0"));
+		const after = await app.wait((s) => s.has("Active MCP: 0"));
 		assert.ok(after.has("сессия восстановлена"), after.lines().join("\n"));
 	} finally {
 		await app.close();
@@ -180,11 +180,11 @@ test("PTY автокомплит /: фильтр, вставка и открыт
 		await app.write("/");
 		await app.wait((s) => s.has("/compact") || s.has("/clear"));
 		await app.write("mo");
-		await app.wait((s) => s.has("выбрать модель"));
+		await app.wait((s) => s.has("/model"));
 		await app.key("enter");
 		await app.wait((s) => s.has("> /model"));
 		await app.key("enter");
-		await app.wait((s) => s.has("Модель") && s.has("Alt Model"));
+		await app.wait((s) => s.has("Models") && s.has("Alt Model"));
 	} finally {
 		await app.close();
 	}

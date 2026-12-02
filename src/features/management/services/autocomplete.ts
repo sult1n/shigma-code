@@ -316,6 +316,29 @@ export type AutocompleteState = {
 	selectedIndex: number;
 };
 
+export type AutocompleteWindow = {
+	/** Абсолютный индекс первого видимого пункта. */
+	start: number;
+	/** Абсолютный индекс за последним видимым пунктом (не включается). */
+	end: number;
+	/** Выбранный индекс, зажатый в границы списка. */
+	selected: number;
+};
+
+/**
+ * Скользящее окно для popup: выбранный пункт всегда виден, а список
+ * прокручивается только когда выделение выходит за пределы `maxVisible`.
+ */
+export function autocompleteWindow(total: number, selectedIndex: number, maxVisible: number): AutocompleteWindow {
+	const count = Math.max(0, Math.floor(total));
+	const limit = Math.max(1, Math.floor(maxVisible));
+	if (count === 0) return { start: 0, end: 0, selected: 0 };
+	const selected = Math.max(0, Math.min(Math.floor(selectedIndex), count - 1));
+	const start = Math.max(0, Math.min(selected - limit + 1, count - limit));
+	const end = Math.min(count, start + limit);
+	return { start, end, selected };
+}
+
 export type AutocompleteOptions = {
 	catalog?: readonly SlashCommandInfo[];
 	/** Уже построенный индекс файлов (может быть ленивым). */

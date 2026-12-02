@@ -228,8 +228,25 @@ export class MockBackend implements Backend {
 				case "get_model_picker":
 					reply({
 						rows: [
-							{ provider: "demo", id: "demo-model", name: "Demo Model", current: true, thinking: ["off", "low", "high"] },
-							{ provider: "demo", id: "alt-model", name: "Alt Model", thinking: ["off", "medium"] },
+							{
+								provider: "demo",
+								id: "demo-model",
+								name: "Demo Model",
+								current: true,
+								thinking: ["off", "low", "high"],
+								contextWindow: 128000,
+								source: "built-in catalog",
+								endpoint: "https://api.demo.dev/v1",
+							},
+							{
+								provider: "demo",
+								id: "alt-model",
+								name: "Alt Model",
+								thinking: ["off", "medium"],
+								contextWindow: 256000,
+								source: "~/.omp/agent/models.yml",
+								endpoint: "https://alt.demo.dev/v1",
+							},
 						],
 						recent: 0,
 						total: 2,

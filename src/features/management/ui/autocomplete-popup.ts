@@ -1,11 +1,14 @@
 /**
  * Выпадающий список автокомплита `/` и `@` над композером.
  * Не модалка: не перехватывает клавиши, только показывает состояние.
+ *
+ * Визуально — нижняя шторка без рамки: только тонкая акцентная полоса слева,
+ * разделитель сверху, строки и подпись с количеством/подсказками снизу.
  */
 import { BoxRenderable, TextRenderable, type CliRenderer, type MouseEvent } from "@opentui/core";
 import type { PickerItem, ThemeTokens } from "../types.ts";
-import type { AutocompleteState } from "../services/autocomplete.ts";
-import { styled, truncate, type Part } from "./styled.ts";
+import { autocompleteWindow, type AutocompleteState } from "../services/autocomplete.ts";
+import { rule, styled, truncate, type Part } from "./styled.ts";
 
 export type AutocompletePopupOptions = {
 	width?: number;
@@ -16,6 +19,11 @@ export type AutocompletePopupOptions = {
 	onWheel?: (delta: number) => void;
 };
 
+/** `surface` может ещё не быть в старом наборе токенов. */
+function surfaceColor(theme: ThemeTokens): string {
+	return (theme as { surface?: string }).surface ?? theme.bg;
+}
+
 export class AutocompletePopup {
 	readonly renderer: CliRenderer;
 	readonly theme: ThemeTokens;
@@ -25,6 +33,7 @@ export class AutocompletePopup {
 	private state: AutocompleteState | null = null;
 	private destroyed = false;
 	private composerRowsValue?: number;
+	private separator?: TextRenderable;
 
 	constructor(renderer: CliRenderer, theme: ThemeTokens, options: AutocompletePopupOptions = {}) {
 		this.renderer = renderer;
@@ -36,11 +45,10 @@ export class AutocompletePopup {
 			flexDirection: "column",
 			width: Math.min(options.width ?? 62, Math.max(20, renderer.width - 4)),
 			height: 3,
-			paddingX: 1,
-			border: true,
-			borderStyle: "single",
-			borderColor: theme.rule,
-			backgroundColor: theme.bg,
+			// Не рамка: только тонкая акцентная полоса слева.
+			border: ["left"],
+			borderColor: theme.accent,
+			backgroundColor: surfaceColor(theme),
 			visible: false,
 		});
 		renderer.root.add(this.root);
@@ -79,45 +87,87 @@ export class AutocompletePopup {
 			this.renderer.requestRender();
 			return;
 		}
+		this.separator = undefined;
 		for (const child of this.root.getChildren()) child.destroy();
 		const maxVisible = Math.max(3, this.options.maxVisible ?? 8);
-		const items = this.state.items.slice(0, maxVisible);
+		const visible = autocompleteWindow(this.state.items.length, this.state.selectedIndex, maxVisible);
+		const items = this.state.items.slice(visible.start, visible.end);
 		// Сначала геометрия (ширина/высота), иначе innerWidth == 1 и описания обрежутся.
+		// separator + rows + footer; у коробки нет верхней/нижней рамки.
 		this.root.height = items.length + 2;
 		this.layout(items.length + 2);
-		const selected = Math.min(this.state.selectedIndex, items.length - 1);
+		const surface = surfaceColor(this.theme);
+
+		const separator = new TextRenderable(this.renderer, {
+			content: rule(this.innerWidth),
+			fg: this.theme.rule,
+			height: 1,
+			width: "100%",
+			wrapMode: "none",
+			selectable: false,
+		});
+		this.separator = separator;
+		this.root.add(separator);
+
 		items.forEach((item, index) => {
-			const isSelected = index === selected;
-			const bg = isSelected ? this.theme.userBg : this.theme.bg;
+			const absoluteIndex = visible.start + index;
+			const isSelected = absoluteIndex === visible.selected;
 			const row = new BoxRenderable(this.renderer, {
 				width: "100%",
 				height: 1,
 				flexDirection: "row",
-				backgroundColor: bg,
+				paddingX: 1,
+				backgroundColor: isSelected ? this.theme.userBg : surface,
 			});
 			const parts: Part[] = [
 				{ text: isSelected ? "▸ " : "  ", fg: this.theme.accent, bold: isSelected },
-				{ text: item.title, fg: isSelected ? this.theme.fg : this.theme.muted, bold: isSelected },
+				{ text: item.title, fg: this.theme.fg, bold: true },
 			];
 			if (item.description) {
-				const popupWidth = Math.min(this.options.width ?? 62, Math.max(20, this.renderer.width - 4));
-				const room = Math.max(0, popupWidth - 4 - item.title.length - 4);
-				parts.push({ text: `  ${truncate(item.description, room)}`, fg: this.theme.dim });
+				const room = Math.max(0, this.innerWidth - 2 - 2 - item.title.length - 2);
+				parts.push({ text: `  ${truncate(item.description, room)}`, fg: this.theme.muted });
 			}
 			row.add(new TextRenderable(this.renderer, { content: styled(parts), wrapMode: "none", truncate: true }));
-			row.onMouseDown = () => this.options.onPick?.(item, index);
+			row.onMouseDown = () => this.options.onPick?.(item, absoluteIndex);
 			row.onMouseScroll = (event: MouseEvent) => {
 				const direction = event.scroll?.direction === "up" ? -1 : event.scroll?.direction === "down" ? 1 : 0;
 				if (direction !== 0) this.options.onWheel?.(direction * 3);
 			};
 			this.root.add(row);
 		});
+
+		const footer = new BoxRenderable(this.renderer, {
+			width: "100%",
+			height: 1,
+			flexDirection: "row",
+			justifyContent: "space-between",
+			paddingX: 1,
+			backgroundColor: surface,
+		});
+		footer.add(
+			new TextRenderable(this.renderer, {
+				content: styled([{ text: `${visible.selected + 1}/${this.state.items.length}`, fg: this.theme.dim }]),
+				wrapMode: "none",
+			}),
+		);
+		footer.add(
+			new TextRenderable(this.renderer, {
+				content: styled([
+					{ text: "↑ ↓ · ", fg: this.theme.dim },
+					{ text: "Tab", fg: this.theme.muted },
+				]),
+				wrapMode: "none",
+			}),
+		);
+		this.root.add(footer);
+
 		this.root.visible = true;
 		this.layout(items.length + 2);
 	}
 
 	private get innerWidth(): number {
-		return Math.max(1, this.root.width - 4);
+		// Только левая граница (1 колонка), без горизонтальных отступов у коробки.
+		return Math.max(1, this.root.width - 1);
 	}
 
 	private layout(explicitHeight?: number): void {
@@ -127,6 +177,8 @@ export class AutocompletePopup {
 		const maxWidth = Math.max(20, this.renderer.width - 4);
 		this.root.width = Math.min(this.options.width ?? 62, maxWidth);
 		this.root.left = 2;
+		// Разделитель всегда во всю внутреннюю ширину, в том числе после resize.
+		if (this.separator) this.separator.content = rule(this.innerWidth);
 		// Нижняя строка попапа — непосредственно над верхней линией композера.
 		this.root.top = Math.max(1, this.renderer.height - composerRows - height);
 		this.renderer.requestRender();

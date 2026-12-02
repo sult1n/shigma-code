@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import {
 	AutocompleteController,
 	applyCompletion,
+	autocompleteWindow,
 	buildCommandIndex,
 	buildFileIndex,
 	commandItems,
@@ -65,6 +66,19 @@ test("autocomplete: триггеры / и @", () => {
 	assert.equal(detectTrigger("x /model", 8), null);
 	const accepted = applyCompletion("hello @src/mo", detectTrigger("hello @src/mo", 13)!, "src/model.ts");
 	assert.deepEqual(accepted, { text: "hello @src/model.ts ", cursor: 20 });
+});
+
+test("autocomplete: скользящее окно держит выбранный пункт видимым", () => {
+	// Первая страница: выделение ещё не выходит за maxVisible.
+	assert.deepEqual(autocompleteWindow(12, 0, 8), { start: 0, end: 8, selected: 0 });
+	assert.deepEqual(autocompleteWindow(12, 7, 8), { start: 0, end: 8, selected: 7 });
+	// Выделение на 9-м пункте прокручивает окно на одну строку вниз.
+	assert.deepEqual(autocompleteWindow(12, 8, 8), { start: 1, end: 9, selected: 8 });
+	// Последний пункт прижимает окно к концу списка.
+	assert.deepEqual(autocompleteWindow(12, 11, 8), { start: 4, end: 12, selected: 11 });
+	// Короткий список и невалидный индекс не выходят за границы.
+	assert.deepEqual(autocompleteWindow(3, 99, 8), { start: 0, end: 3, selected: 2 });
+	assert.deepEqual(autocompleteWindow(0, 0, 8), { start: 0, end: 0, selected: 0 });
 });
 
 test("autocomplete: индекс файлов уважает .gitignore и node_modules/.git", () => {

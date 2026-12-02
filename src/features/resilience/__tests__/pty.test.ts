@@ -123,7 +123,7 @@ test("PTY /logs: модалка показывает кольцевой stderr-�
 		await app.write("/logs");
 		await app.key("enter");
 		const screen = await app.wait((s) => s.has("RPC logs") && s.has("omp stderr line"));
-		assert.ok(screen.has("ошибок"), screen.lines().join("\n"));
+		assert.ok(screen.has("errors"), screen.lines().join("\n"));
 		await app.key("escape");
 		await app.wait((s) => s.has("logs closed"));
 	} finally {

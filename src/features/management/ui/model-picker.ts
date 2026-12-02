@@ -2,6 +2,8 @@
  * `/model` и `Alt+P`: поиск по каталогу omp, `@`-роли, `←`/`→` — thinking,
  * индикатор текущей модели.
  */
+import { appendFileSync, mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { CliRenderer, KeyEvent } from "@opentui/core";
 import type {
 	ConfiguredThinkingLevel,
@@ -11,8 +13,10 @@ import type {
 	ThemeTokens,
 } from "../types.ts";
 import type { RpcActions } from "../services/rpc-actions.ts";
-import { ModalPicker } from "./modal-picker.ts";
+import { ModalPicker, type PreviewData } from "./modal-picker.ts";
+import type { RowView } from "./frame.ts";
 import type { Part } from "./styled.ts";
+import { formatTokens } from "../../../state/metrics.ts";
 
 export type ModelPickerActions = Pick<
 	RpcActions,
@@ -37,15 +41,26 @@ export class ModelPickerModal extends ModalPicker {
 	private pendingThinking = new Map<string, ConfiguredThinkingLevel>();
 	private loadToken = 0;
 	private busy = false;
+	private mode: "list" | "add" = "list";
+	private addField = 0;
+	private form = {
+		provider: "local",
+		id: "qwen3-next-80b",
+		url: "http://127.0.0.1:8080/v1",
+		context: "128k",
+	};
 
 	constructor(renderer: CliRenderer, theme: ThemeTokens, options: ModelPickerModalOptions) {
 		super(renderer, theme, {
-			title: "Модель",
+			title: "Models",
 			subtitle: "Alt+P",
 			items: [],
 			height: 24,
-			footer: "↑/↓ — выбор · Enter — применить · ←/→ — thinking · @role — роли · Esc — закрыть",
-			emptyText: "Каталог моделей пуст",
+			footer: "↑/↓ select · Enter use · ←/→ thinking · @role roles · a add · d delete · Esc",
+			footerRight: "Alt+P",
+			emptyText: "Model catalog is empty",
+			split: true,
+			preview: previewModel,
 			onActivate: (item, activation) => void this.choose(item, activation),
 			onCancel: () => options.onClose?.(),
 			onKey: (key, picker) => this.customKey(key, picker),
@@ -78,7 +93,7 @@ export class ModelPickerModal extends ModalPicker {
 			if (token !== this.loadToken) return;
 			this.result = result;
 			this.setItems(this.toItems(result), { keepSelection: false });
-			this.setFooter("↑/↓ — выбор · Enter — применить · ←/→ — thinking · @role — роли · Esc — закрыть");
+			this.setFooter("↑/↓ select · Enter use · ←/→ thinking · @role roles · a add · d delete · Esc");
 		} catch (error) {
 			if (token !== this.loadToken) return;
 			this.fail(error);
@@ -106,7 +121,14 @@ export class ModelPickerModal extends ModalPicker {
 	}
 
 	private customKey(key: KeyEvent, picker: ModalPicker): boolean {
+		if (this.mode === "add") return this.handleAddKey(key);
 		if (this.busy) return true;
+		if (key.name === "a" && !key.ctrl && !key.meta && !key.option) {
+			this.mode = "add";
+			this.addField = 0;
+			this.render();
+			return true;
+		}
 		if (key.name !== "left" && key.name !== "right") return false;
 		const item = picker.selectedItem;
 		if (!item) return true;
@@ -114,7 +136,7 @@ export class ModelPickerModal extends ModalPicker {
 		if (!row) return true;
 		const steps = item.thinking ?? row.thinking;
 		if (!steps || steps.length === 0) {
-			this.setFooter("У этой модели нет уровней thinking");
+			this.setFooter("This model has no thinking levels");
 			return true;
 		}
 		const current = this.pendingThinking.get(modelKey(row)) ?? item.thinkingLevel ?? steps[0]!;
@@ -123,7 +145,7 @@ export class ModelPickerModal extends ModalPicker {
 		this.pendingThinking.set(modelKey(row), next);
 		item.thinkingLevel = next;
 		this.setItems(this.itemsValue, { keepSelection: true });
-		this.setFooter(`thinking → ${next}${item.current ? " (применяю…)" : " (применится с моделью)"}`);
+		this.setFooter(`thinking → ${next}${item.current ? " (applying…)" : " (applies with model)"}`);
 		if (item.current) {
 			void this.actions
 				.setThinkingLevel(next)
@@ -133,12 +155,158 @@ export class ModelPickerModal extends ModalPicker {
 		return true;
 	}
 
+	protected render(): void {
+		if (this.mode === "add") {
+			this.renderAdd();
+			return;
+		}
+		super.render();
+	}
+
+	private addPath(): string {
+		const agent = process.env.PI_CODING_AGENT_DIR ?? join(process.env.HOME ?? ".", ".omp", "agent");
+		return join(agent, "models.yml");
+	}
+
+	private contextWindow(): number {
+		const raw = this.form.context.trim().toLowerCase();
+		const match = /^(\d+(?:\.\d+)?)([km])?$/.exec(raw);
+		if (!match) return 128_000;
+		const value = Number(match[1]);
+		const unit = match[2];
+		if (!Number.isFinite(value) || value <= 0) return 128_000;
+		if (unit === "k") return Math.round(value * 1000);
+		if (unit === "m") return Math.round(value * 1_000_000);
+		return Math.round(value);
+	}
+
+	private yamlPreview(): string {
+		return [
+			"providers:",
+			`  ${this.form.provider || "custom"}:`,
+			`    baseUrl: ${this.form.url || "http://127.0.0.1:8080/v1"}`,
+			"    models:",
+			`      - id: ${this.form.id || "custom-model"}`,
+			`        contextWindow: ${this.form.context || "128k"}`,
+		].join("\n");
+	}
+
+	private renderAdd(): void {
+		const labels = ["Provider", "Model ID", "Base URL", "Context"];
+		const values = [this.form.provider, this.form.id, this.form.url, this.form.context];
+		const width = Math.max(8, this.innerWidth);
+		const rows: RowView[] = [];
+		labels.forEach((label, index) => {
+			const active = index === this.addField;
+			rows.push({
+				parts: [
+					{ text: label.padEnd(11), fg: this.theme.muted },
+					{ text: values[index] ?? "", fg: this.theme.fg, bold: active },
+					{ text: active ? "▏" : "", fg: this.theme.accent },
+				],
+				flat: true,
+			});
+			rows.push({ parts: [{ text: "─".repeat(width), fg: active ? this.theme.accent : this.theme.rule }], flat: true });
+		});
+		rows.push({ parts: [{ text: "", fg: this.theme.dim }], flat: true });
+		rows.push({
+			parts: [
+				{ text: "Save Model", fg: this.theme.accent, bold: true },
+				{ text: "   Enter on last field", fg: this.theme.dim },
+			],
+			flat: true,
+		});
+		this.setTitle("Add Model (models.yml)", "save & restart RPC");
+		this.setFooter("Enter next/save · Esc back");
+		this.setFooterRight(this.addPath());
+		this.setRows(rows);
+		this.setSplit(true);
+		const preview = this.yamlPreview().split("\n").map<RowView>((line) => ({ parts: [{ text: line, fg: this.theme.muted }], flat: true }));
+		this.setPreviewRows([{ parts: [{ text: "models.yml", fg: this.theme.accent, bold: true }], flat: true }, ...preview]);
+	}
+
+	private handleAddKey(key: KeyEvent): boolean {
+		if (key.name === "escape") {
+			this.mode = "list";
+			this.setFooter("↑/↓ select · Enter use · ←/→ thinking · @role roles · a add · d delete · Esc");
+			this.setFooterRight("Alt+P");
+			this.render();
+			return true;
+		}
+		const keys = ["provider", "id", "url", "context"] as const;
+		const field = keys[this.addField]!;
+		if (key.name === "up") {
+			this.addField = Math.max(0, this.addField - 1);
+			this.render();
+			return true;
+		}
+		if (key.name === "down" || key.name === "tab") {
+			this.addField = Math.min(keys.length - 1, this.addField + 1);
+			this.render();
+			return true;
+		}
+		if (key.name === "backspace") {
+			this.form[field] = this.form[field].slice(0, -1);
+			this.render();
+			return true;
+		}
+		if (key.name === "return" || key.name === "enter") {
+			if (this.addField < keys.length - 1) {
+				this.addField += 1;
+				this.render();
+			} else {
+				this.saveModel();
+			}
+			return true;
+		}
+		if (key.ctrl || key.meta || key.option) return true;
+		if (typeof key.sequence === "string" && key.sequence.length === 1 && key.sequence >= " ") {
+			this.form[field] += key.sequence;
+			this.render();
+			return true;
+		}
+		return true;
+	}
+
+	private saveModel(): void {
+		const provider = this.form.provider.trim() || "custom";
+		const id = this.form.id.trim() || "custom-model";
+		const url = this.form.url.trim() || "http://127.0.0.1:8080/v1";
+		const context = this.contextWindow();
+		const path = this.addPath();
+		try {
+			mkdirSync(dirname(path), { recursive: true });
+			appendFileSync(
+				path,
+				`providers:\n  ${provider}:\n    baseUrl: ${url}\n    models:\n      - id: ${id}\n        contextWindow: ${this.form.context.trim() || "128k"}\n`,
+				"utf8",
+			);
+			const row: ModelPickerRow = {
+				provider,
+				id,
+				name: id,
+				thinking: ["off", "low", "medium", "high"],
+				contextWindow: context,
+				source: path,
+				endpoint: url,
+			};
+			this.result = { ...this.result, rows: [...this.result.rows, row], total: this.result.total + 1 };
+			this.setItems(this.toItems(this.result), { keepSelection: false });
+			this.mode = "list";
+			this.setFooterRight("Alt+P");
+			this.setFooter(`Added ${provider}/${id} to models.yml`);
+			this.render();
+		} catch (error) {
+			this.setFooter(`Failed to write models.yml: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+
 	private async choose(item: PickerItem, activation: "keyboard" | "mouse"): Promise<void> {
 		if (this.busy) return;
 		const row = item.payload as ModelPickerRow | undefined;
 		if (!row) return;
 		this.busy = true;
-		this.setFooter(`применяю ${row.role ? `@${row.role}` : `${row.provider}/${row.id}`}…`);
+		this.setFooter(`applying ${row.role ? `@${row.role}` : `${row.provider}/${row.id}`}…`);
 		try {
 			const thinking = this.pendingThinking.get(modelKey(row)) ?? item.thinkingLevel ?? row.thinkingLevel;
 			await this.actions.setModel(row.provider, row.id, thinking, row.role);
@@ -148,7 +316,7 @@ export class ModelPickerModal extends ModalPicker {
 		} catch (error) {
 			this.busy = false;
 			this.fail(error);
-			if (activation === "mouse") this.setFooter("не удалось применить модель");
+			if (activation === "mouse") this.setFooter("failed to apply model");
 		}
 	}
 
@@ -165,9 +333,24 @@ export class ModelPickerModal extends ModalPicker {
 
 	protected rowParts(item: PickerItem, selected: boolean): Part[] {
 		const parts = super.rowParts(item, selected);
-		if (item.current) parts.push({ text: "  текущая", fg: this.theme.success });
+		if (item.current) parts.push({ text: "  current", fg: this.theme.success });
 		return parts;
 	}
+}
+
+function previewModel(item: PickerItem): PreviewData | undefined {
+	const row = item.payload as ModelPickerRow | undefined;
+	if (!row) return undefined;
+	const thinking = row.thinking ?? item.thinking ?? [];
+	return {
+		title: row.role ? `@${row.role}` : `${row.provider}/${row.id}`,
+		lines: [
+			{ key: "Source", value: row.source ?? "built-in catalog" },
+			{ key: "Endpoint", value: row.endpoint ?? row.provider },
+			{ key: "Context", value: row.contextWindow && row.contextWindow > 0 ? formatTokens(row.contextWindow) : "—" },
+			{ key: "Thinking", value: thinking.length > 0 ? thinking.join(", ") : "—" },
+		],
+	};
 }
 
 function modelKey(row: ModelPickerRow): string {

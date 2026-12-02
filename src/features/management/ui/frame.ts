@@ -1,6 +1,7 @@
 /**
- * Каркас модалки: центрированная панель с рамкой `--rule`, фоном `--bg`,
- * заголовком и подсказкой внизу. Курсив не используется нигде.
+ * Каркас модалки в стиле Adaptive Bottom Sheet: без внешней коробки,
+ * `--surface` фон, accent-линия сверху, заголовок, body и footer.
+ * В приложении монтируется в общий SheetDock между лентой и композером.
  */
 import {
 	BoxRenderable,
@@ -11,6 +12,7 @@ import {
 	type Renderable,
 } from "@opentui/core";
 import type { ThemeTokens } from "../types.ts";
+import { getSheetHost } from "./sheet.ts";
 import { styled, type Part } from "./styled.ts";
 
 export type RowView = {
@@ -23,15 +25,25 @@ export type RowView = {
 	onWheel?: (direction: number) => void;
 	/** Не рисовать фон выделения. */
 	flat?: boolean;
+	/** Явный фон строки (фильтр и т.п.). */
+	background?: string;
 };
 
 export type ModalFrameOptions = {
 	title: string;
 	subtitle?: string;
 	footer?: string;
-	/** Желаемая ширина; ужмётся под терминал. */
+	/** Правая подпись футера, например `/resume` или `Alt+P`. */
+	footerRight?: string;
+	/** Своя линия статуса под списком. */
+	status?: string;
+	/** Разрешить split-preview на широком экране. */
+	split?: boolean;
+	/** Клик по `[Esc]` и Esc-логика модалки. */
+	onClose?: () => void;
+	/** Желаемая ширина fallback-режима без SheetDock. */
 	width?: number;
-	/** Желаемая высота; ужмётся под терминал. */
+	/** Желаемая высота fallback-режима без SheetDock. */
 	height?: number;
 	maxWidth?: number;
 	maxHeight?: number;
@@ -39,56 +51,167 @@ export type ModalFrameOptions = {
 
 const MIN_WIDTH = 34;
 const MIN_HEIGHT = 7;
+const MAX_SHEET_RATIO = 0.48;
 
-/**
- * Панель поверх renderer.root. Не перехватывает клавиши сама: контроллер
- * вызывает `handleKey` у конкретной модалки, поэтому основной App не ломается.
- */
 export class ModalFrame {
 	readonly renderer: CliRenderer;
 	readonly theme: ThemeTokens;
 	readonly root: BoxRenderable;
 	protected readonly header: TextRenderable;
 	protected readonly subtitleText: TextRenderable;
+	/** Левая колонка списка. */
 	protected readonly body: BoxRenderable;
 	protected readonly footerText: TextRenderable;
+	protected readonly sheetMode: boolean;
+	private readonly host?: BoxRenderable;
+	private readonly headerRow: BoxRenderable;
+	private readonly closeText: TextRenderable;
+	private readonly bodyOuter: BoxRenderable;
+	private readonly previewBox: BoxRenderable;
+	private readonly statusText: TextRenderable;
+	private readonly footerRule: TextRenderable;
+	private readonly footerRow: BoxRenderable;
+	private readonly footerRightText: TextRenderable;
 	private readonly options: ModalFrameOptions;
 	private readonly onResize: () => void;
+	private split = false;
+	private splitWanted = false;
 	private destroyed = false;
 
 	constructor(renderer: CliRenderer, theme: ThemeTokens, options: ModalFrameOptions) {
 		this.renderer = renderer;
 		this.theme = theme;
 		this.options = options;
+		this.host = getSheetHost();
+		this.sheetMode = Boolean(this.host);
+
+		const maxSheetHeight = this.maxSheetHeight();
 		this.root = new BoxRenderable(renderer, {
-			position: "absolute",
-			zIndex: 200,
+			position: this.sheetMode ? undefined : "absolute",
+			zIndex: this.sheetMode ? 0 : 200,
 			flexDirection: "column",
-			width: Math.max(MIN_WIDTH, options.width ?? 76),
-			height: Math.max(MIN_HEIGHT, options.height ?? 20),
+			width: this.sheetMode ? Math.max(20, renderer.width) : Math.max(MIN_WIDTH, options.width ?? 76),
+			height: this.sheetMode ? "auto" : Math.max(MIN_HEIGHT, options.height ?? 20),
+			maxHeight: this.sheetMode ? maxSheetHeight : options.maxHeight,
 			paddingX: 1,
-			border: true,
-			borderStyle: "single",
-			borderColor: theme.rule,
-			backgroundColor: theme.bg,
+			border: ["top"],
+			borderColor: theme.accent,
+			backgroundColor: theme.surface,
 		});
-		this.header = new TextRenderable(renderer, { content: "", fg: theme.fg, wrapMode: "none", truncate: true });
-		this.subtitleText = new TextRenderable(renderer, { content: "", fg: theme.muted, wrapMode: "none", truncate: true });
-		this.body = new BoxRenderable(renderer, {
+
+		this.headerRow = new BoxRenderable(renderer, {
+			flexDirection: "row",
+			width: "100%",
+			height: 1,
+			backgroundColor: theme.surface,
+		});
+		const titleWrap = new BoxRenderable(renderer, {
+			flexDirection: "row",
 			flexGrow: 1,
+			height: 1,
+			backgroundColor: theme.surface,
+		});
+		this.header = new TextRenderable(renderer, {
+			content: "",
+			fg: theme.fg,
+			wrapMode: "none",
+			truncate: true,
+			selectable: false,
+		});
+		this.subtitleText = new TextRenderable(renderer, {
+			content: "",
+			fg: theme.muted,
+			wrapMode: "none",
+			truncate: true,
+			selectable: false,
+		});
+		this.closeText = new TextRenderable(renderer, {
+			content: styled([{ text: "[Esc]", fg: theme.dim }]),
+			wrapMode: "none",
+			selectable: false,
+		});
+		this.closeText.onMouseDown = () => this.options.onClose?.();
+		titleWrap.add(this.header);
+		titleWrap.add(this.subtitleText);
+		this.headerRow.add(titleWrap);
+		this.headerRow.add(this.closeText);
+
+		this.bodyOuter = new BoxRenderable(renderer, {
 			flexDirection: "column",
 			width: "100%",
-			overflow: "hidden",
-			backgroundColor: theme.bg,
+			minHeight: 0,
+			backgroundColor: theme.surface,
 		});
-		this.footerText = new TextRenderable(renderer, { content: "", fg: theme.dim, wrapMode: "none", truncate: true });
-		this.root.add(this.header);
-		this.root.add(this.subtitleText);
-		this.root.add(this.body);
-		this.root.add(this.footerText);
-		renderer.root.add(this.root);
+		this.body = new BoxRenderable(renderer, {
+			flexDirection: "column",
+			flexGrow: 1,
+			flexShrink: 1,
+			minHeight: 0,
+			width: "100%",
+			overflow: "hidden",
+			backgroundColor: theme.surface,
+		});
+		this.previewBox = new BoxRenderable(renderer, {
+			flexDirection: "column",
+			width: "44%",
+			flexShrink: 0,
+			paddingLeft: 1,
+			border: ["left"],
+			borderColor: theme.rule,
+			overflow: "hidden",
+			backgroundColor: theme.surface,
+			visible: false,
+		});
+		this.bodyOuter.add(this.body);
+		this.bodyOuter.add(this.previewBox);
+
+		this.statusText = new TextRenderable(renderer, {
+			content: "",
+			fg: theme.accent,
+			wrapMode: "none",
+			truncate: true,
+			selectable: false,
+		});
+		this.statusText.visible = false;
+		this.footerRule = new TextRenderable(renderer, {
+			content: styled([{ text: "", fg: theme.rule }]),
+			wrapMode: "none",
+			selectable: false,
+		});
+		this.footerRow = new BoxRenderable(renderer, {
+			flexDirection: "row",
+			width: "100%",
+			height: 1,
+			backgroundColor: theme.surface,
+		});
+		this.footerText = new TextRenderable(renderer, {
+			content: "",
+			fg: theme.dim,
+			wrapMode: "none",
+			truncate: true,
+			flexGrow: 1,
+			selectable: false,
+		});
+		this.footerRightText = new TextRenderable(renderer, {
+			content: styled([{ text: options.footerRight ? `  ${options.footerRight}` : "", fg: theme.muted }]),
+			wrapMode: "none",
+			selectable: false,
+		});
+		this.footerRow.add(this.footerText);
+		this.footerRow.add(this.footerRightText);
+
+		this.root.add(this.headerRow);
+		this.root.add(this.bodyOuter);
+		this.root.add(this.statusText);
+		this.root.add(this.footerRule);
+		this.root.add(this.footerRow);
+
+		if (this.host) this.host.add(this.root);
+		else renderer.root.add(this.root);
 		this.setTitle(options.title, options.subtitle);
 		this.setFooter(options.footer ?? "");
+		if (options.status) this.setStatus(options.status);
+		this.updateFooterRule();
 		this.layout();
 		this.onResize = () => this.layout();
 		renderer.on("resize", this.onResize);
@@ -100,29 +223,75 @@ export class ModalFrame {
 	}
 
 	get innerWidth(): number {
-		return Math.max(1, this.root.width - 4);
+		const total = Math.max(1, this.root.width - 2);
+		if (this.split) return Math.max(10, Math.floor(total * 0.56));
+		return total;
 	}
 
 	get innerHeight(): number {
-		return Math.max(1, this.root.height - 5);
+		if (this.sheetMode) {
+			const chrome = 4 + (this.statusText.visible ? 1 : 0);
+			return Math.max(3, this.maxSheetHeight() - chrome);
+		}
+		return Math.max(1, this.root.height - 6);
 	}
 
 	setTitle(title: string, subtitle?: string): void {
 		this.header.content = styled([{ text: title, fg: this.theme.fg, bold: true }]);
-		this.subtitleText.content = subtitle ? styled([{ text: subtitle, fg: this.theme.muted }]) : "";
+		this.subtitleText.content = subtitle ? styled([{ text: `  ${subtitle}`, fg: this.theme.muted }]) : "";
 		this.subtitleText.visible = Boolean(subtitle);
 		this.requestRender();
 	}
 
 	setFooter(text: string): void {
 		this.footerText.content = text ? styled([{ text, fg: this.theme.dim }]) : "";
+		this.updateFooterRule();
 		this.requestRender();
 	}
 
-	/** Полностью заменить тело строками. */
+	setFooterRight(text: string): void {
+		this.footerRightText.content = text ? styled([{ text: `  ${text}`, fg: this.theme.muted }]) : "";
+		this.requestRender();
+	}
+
+	setStatus(text: string): void {
+		const value = text.trim();
+		this.statusText.content = value ? styled([{ text: value, fg: this.theme.accent }]) : "";
+		this.statusText.visible = Boolean(value);
+		this.requestRender();
+	}
+
+	/** Полностью заменить строки списка. */
 	setRows(rows: readonly RowView[]): void {
 		for (const child of this.body.getChildren()) child.destroy();
 		for (const row of rows) this.body.add(this.buildRow(row));
+		this.updateSheetHeight();
+		this.requestRender();
+	}
+
+	/** Строки правой split-preview. */
+	setPreviewRows(rows: readonly RowView[]): void {
+		for (const child of this.previewBox.getChildren()) child.destroy();
+		for (const row of rows) this.previewBox.add(this.buildRow(row));
+		this.requestRender();
+	}
+
+	setSplit(enabled: boolean): void {
+		this.splitWanted = enabled;
+		this.applySplit();
+	}
+
+	protected applySplit(): void {
+		const next = this.splitWanted && this.renderer.width >= 100;
+		if (next === this.split) {
+			this.previewBox.visible = next;
+			return;
+		}
+		this.split = next;
+		this.bodyOuter.flexDirection = next ? "row" : "column";
+		this.previewBox.visible = next;
+		this.previewBox.width = "44%";
+		this.updateSheetHeight();
 		this.requestRender();
 	}
 
@@ -132,21 +301,22 @@ export class ModalFrame {
 			width: "100%",
 			height: 1,
 			flexDirection: "row",
-			backgroundColor: background ?? this.theme.bg,
+			backgroundColor: background ?? this.theme.surface,
 		});
-		box.add(new TextRenderable(this.renderer, { content: styled(parts), wrapMode: "none", truncate: true }));
+		box.add(new TextRenderable(this.renderer, { content: styled(parts), wrapMode: "none", truncate: true, selectable: false }));
 		return box;
 	}
 
 	private buildRow(row: RowView): BoxRenderable {
-		const background = row.selected && !row.flat ? this.theme.userBg : this.theme.bg;
+		const background = row.background ?? (row.selected && !row.flat ? this.theme.userBg : this.theme.surface);
 		const box = new BoxRenderable(this.renderer, {
 			width: "100%",
 			height: 1,
+			flexShrink: 0,
 			flexDirection: "row",
 			backgroundColor: background,
 		});
-		box.add(new TextRenderable(this.renderer, { content: styled(row.parts), wrapMode: "none", truncate: true }));
+		box.add(new TextRenderable(this.renderer, { content: styled(row.parts), wrapMode: "none", truncate: true, selectable: false }));
 		if (row.onPress) {
 			box.onMouseDown = () => row.onPress?.();
 		}
@@ -161,6 +331,15 @@ export class ModalFrame {
 
 	layout(): void {
 		if (this.destroyed) return;
+		if (this.sheetMode) {
+			this.root.width = Math.max(20, this.renderer.width);
+			this.root.maxHeight = this.maxSheetHeight();
+			this.applySplit();
+			this.updateSheetHeight();
+			this.updateFooterRule();
+			this.requestRender();
+			return;
+		}
 		const cols = this.renderer.width;
 		const rows = this.renderer.height;
 		const maxWidth = Math.min(this.options.maxWidth ?? 96, Math.max(MIN_WIDTH, cols - 4));
@@ -197,5 +376,21 @@ export class ModalFrame {
 
 	protected addToBody(node: Renderable): void {
 		this.body.add(node);
+	}
+
+	private maxSheetHeight(): number {
+		return Math.max(MIN_HEIGHT, Math.floor(this.renderer.height * MAX_SHEET_RATIO));
+	}
+
+	/** Для auto-height: не даём коротким спискам занимать пустые строки. */
+	private updateSheetHeight(): void {
+		if (!this.sheetMode) return;
+		// height auto + maxHeight: контент сам решает высоту; maxHeight страхует.
+		this.root.maxHeight = this.maxSheetHeight();
+	}
+
+	private updateFooterRule(): void {
+		const width = Math.max(1, this.root.width - 2);
+		this.footerRule.content = styled([{ text: "─".repeat(width), fg: this.theme.rule }]);
 	}
 }

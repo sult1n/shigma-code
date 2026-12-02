@@ -32,6 +32,7 @@ import {
 	type ThemeTokens,
 } from "./index.ts";
 import { styled } from "./ui/styled.ts";
+import { setSheetHost } from "./ui/sheet.ts";
 import { BoxRenderable, TextRenderable } from "@opentui/core";
 
 type Args = {
@@ -437,14 +438,17 @@ async function main(): Promise<void> {
 			{ text: " · Alt+P модель · /model /sessions /tree /mcp /settings", fg: theme.muted },
 		]),
 	});
-	const spacer = new BoxRenderable(renderer, { flexGrow: 1, width: "100%", backgroundColor: theme.bg });
+	const spacer = new BoxRenderable(renderer, { flexGrow: 1, flexShrink: 1, minHeight: 0, width: "100%", backgroundColor: theme.bg });
+	const sheet = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", flexShrink: 0, backgroundColor: theme.surface });
 	const composer = new TextRenderable(renderer, { content: "> ", fg: theme.accent });
 	const notice = new TextRenderable(renderer, { content: "", fg: theme.muted });
 	root.add(header);
 	root.add(hint);
 	root.add(spacer);
+	root.add(sheet);
 	root.add(composer);
 	root.add(notice);
+	setSheetHost(sheet);
 	renderer.root.add(root);
 
 	let noticeText = "";

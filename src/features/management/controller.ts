@@ -246,9 +246,9 @@ export class ManagementController {
 		const modal = new ModelPickerModal(this.options.renderer, this.themeValue, {
 			actions: this.actions,
 			initialQuery,
-			onChanged: (row, thinking) => this.notice(`Модель: ${row.provider}/${row.id}${thinking ? ` · ${thinking}` : ""}`),
+			onChanged: (row, thinking) => this.notice(`Model: ${row.provider}/${row.id}${thinking ? ` · ${thinking}` : ""}`),
 			onClose: () => this.clearModal("model"),
-			onError: (message) => this.notice(`Модель: ${message}`),
+			onError: (message) => this.notice(`Model: ${message}`),
 		});
 		this.modal = modal;
 		this.modalKind = "model";
@@ -260,7 +260,7 @@ export class ManagementController {
 			actions: this.actions,
 			cwd: this.options.cwd,
 			sessionsRoot: this.options.sessionsRoot,
-			onSessionChanged: (session) => this.notice(`Сессия: ${session.title || session.preview || session.id.slice(0, 8)}`),
+			onSessionChanged: (session) => this.notice(`Session: ${session.title || session.preview || session.id.slice(0, 8)}`),
 			onNotice: (message) => this.notice(message),
 			onClose: () => this.clearModal("sessions"),
 		});

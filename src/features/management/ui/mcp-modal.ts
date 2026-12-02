@@ -13,7 +13,7 @@ import {
 	type McpEffectiveServer,
 	type McpSnapshot,
 } from "../services/mcp-manager.ts";
-import { ModalPicker } from "./modal-picker.ts";
+import { ModalPicker, type PreviewData } from "./modal-picker.ts";
 import type { Part } from "./styled.ts";
 
 export type McpReconnectResult = {
@@ -42,12 +42,15 @@ export class McpModal extends ModalPicker {
 		const paths = options.paths ?? resolveMcpPaths({ cwd: options.cwd });
 		const snapshot = readMcpSnapshot(paths);
 		super(renderer, theme, {
-			title: "MCP-серверы",
-			subtitle: `${snapshot.activeCount} активных · ${snapshot.disabledCount} выкл`,
+			title: "MCP",
+			subtitle: `${snapshot.activeCount} active · ${snapshot.disabledCount} disabled`,
 			items: snapshot.servers.map(serverItem),
 			height: 24,
-			footer: "↑/↓ — выбор · Space/клик — вкл/выкл · r — переподключить (рестарт RPC) · Esc",
-			emptyText: "MCP-серверы не настроены",
+			footer: "↑/↓ select · Space/click toggle · r reconnect (RPC restart) · Esc",
+			footerRight: "/mcp",
+			emptyText: "No MCP servers configured",
+			split: true,
+			preview: previewMcp,
 			onActivate: (item) => {
 				// Клик по строке переключает сервер, как Space.
 				if (this.query === "") void this.toggle(item);
@@ -70,7 +73,7 @@ export class McpModal extends ModalPicker {
 	reload(): void {
 		this.snapshot = readMcpSnapshot(this.modalOptions.paths ?? resolveMcpPaths({ cwd: this.modalOptions.cwd }));
 		this.setItems(this.snapshot.servers.map(serverItem), { keepSelection: true });
-		this.setTitle("MCP-серверы", `${this.snapshot.activeCount} активных · ${this.snapshot.disabledCount} выкл`);
+		this.setTitle("MCP", `${this.snapshot.activeCount} active · ${this.snapshot.disabledCount} disabled`);
 		this.modalOptions.onSnapshot?.(this.snapshot);
 	}
 
@@ -108,10 +111,10 @@ export class McpModal extends ModalPicker {
 			});
 			this.snapshot = result.snapshot;
 			this.setItems(this.snapshot.servers.map(serverItem), { keepSelection: true });
-			this.setTitle("MCP-серверы", `${this.snapshot.activeCount} активных · ${this.snapshot.disabledCount} выкл`);
+			this.setTitle("MCP", `${this.snapshot.activeCount} active · ${this.snapshot.disabledCount} disabled`);
 			this.modalOptions.onSnapshot?.(this.snapshot);
 			this.modalOptions.onNotice?.(
-				`${server.name}: ${next ? "включён" : "выключен"} · ${result.mode === "entry" ? "в mcp.json" : "в user-списке"} · применится после r`,
+				`${server.name}: ${next ? "enabled" : "disabled"} · ${result.mode === "entry" ? "in mcp.json" : "in user list"} · applies after r`,
 			);
 		} catch (error) {
 			this.setFooter(`Ошибка записи MCP: ${error instanceof Error ? error.message : String(error)}`);
@@ -125,17 +128,17 @@ export class McpModal extends ModalPicker {
 		try {
 			if (!this.modalOptions.onReconnect) {
 				this.reload();
-				this.setFooter(`Переподключение не подключено. Активных MCP: ${countActiveMcpServers(this.modalOptions.paths)}`);
+				this.setFooter(`Reconnect handler is not configured. Active MCP: ${countActiveMcpServers(this.modalOptions.paths)}`);
 				return;
 			}
 			const result = await this.modalOptions.onReconnect();
 			this.snapshot = result.snapshot ?? readMcpSnapshot(this.modalOptions.paths ?? resolveMcpPaths({ cwd: this.modalOptions.cwd }));
 			this.setItems(this.snapshot.servers.map(serverItem), { keepSelection: true });
-			this.setTitle("MCP-серверы", `${this.snapshot.activeCount} активных · ${this.snapshot.disabledCount} выкл`);
+			this.setTitle("MCP", `${this.snapshot.activeCount} active · ${this.snapshot.disabledCount} disabled`);
 			this.modalOptions.onSnapshot?.(this.snapshot);
 			const duration = result.durationMs !== undefined ? ` · ${result.durationMs} мс` : "";
 			const restored = result.sessionRestored === false ? " · сессия не восстановлена" : " · сессия восстановлена";
-			this.setFooter(`RPC перезапущен${duration}${restored}. Активных MCP: ${result.activeCount}`);
+			this.setFooter(`RPC restarted${duration}${restored}. Active MCP: ${result.activeCount}`);
 			this.modalOptions.onNotice?.(`MCP: активно ${result.activeCount}`);
 		} catch (error) {
 			this.setFooter(`Рестарт не удался: ${error instanceof Error ? error.message : String(error)}`);
@@ -160,6 +163,30 @@ export class McpModal extends ModalPicker {
 		if (server.shadowed) parts.push({ text: "  перекрыт", fg: t.dim });
 		return parts;
 	}
+}
+
+function previewMcp(item: PickerItem): PreviewData | undefined {
+	const server = item.payload as McpEffectiveServer | undefined;
+	if (!server) return undefined;
+	const command = server.config?.command;
+	const url = server.config?.url;
+	const commandText = Array.isArray(command)
+		? command.map(String).join(" ")
+		: typeof command === "string"
+			? command
+			: typeof url === "string"
+				? url
+				: "—";
+	const tools = Array.isArray(server.config?.tools) ? String(server.config.tools.length) : "—";
+	return {
+		title: server.name,
+		lines: [
+			{ key: "Status", value: server.enabled ? "connected" : "disabled", color: server.enabled ? "success" : "warn" },
+			{ key: "Source", value: `${server.scope === "user" ? "global" : "project"} mcp.json` },
+			{ key: "Tools", value: tools },
+			{ key: "Command", value: commandText, color: "muted" },
+		],
+	};
 }
 
 function serverItem(server: McpEffectiveServer): PickerItem {

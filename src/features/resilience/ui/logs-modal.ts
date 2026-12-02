@@ -1,5 +1,7 @@
 /**
- * `/logs` и `L` при падении RPC: кольцевой лог stderr/ошибок в стиле проекта.
+ * `/logs` и `L` при падении RPC: кольцевой лог stderr/ошибок в стиле
+ * Adaptive Bottom Sheet — без внешней рамки, accent-линия сверху, split-preview
+ * справа на широком экране.
  */
 import {
 	BoxRenderable,
@@ -9,7 +11,17 @@ import {
 	type MouseEvent,
 } from "@opentui/core";
 import type { LogEntry, ThemeTokens } from "../types.ts";
+import { getSheetHost } from "../../management/ui/sheet.ts";
 import { styled, truncate, type Part } from "./styled.ts";
+
+/** Необязательные данные о состоянии RPC-воркера для правой панели. */
+export type RpcStatus = {
+	command?: string;
+	protocol?: string;
+	state?: string;
+	pid?: number;
+	stderrLines?: number;
+};
 
 export type LogsModalOptions = {
 	title?: string;
@@ -18,7 +30,17 @@ export type LogsModalOptions = {
 	/** `c` — скопировать весь лог через колбэк (например, OSC 52). */
 	onCopy?: (text: string) => void;
 	maxVisible?: number;
+	/** Сводка RPC для split-preview; при отсутствии часть полей выводится из лога. */
+	rpcStatus?: RpcStatus;
+	/** Необязательная accent-строка статуса над горизонтальной линией. */
+	status?: string;
 };
+
+const MIN_HEIGHT = 7;
+const MIN_VISIBLE = 3;
+const MAX_SHEET_RATIO = 0.48;
+const DEFAULT_COMMAND = "omp --mode rpc-ui";
+const DEFAULT_PROTOCOL = "v2";
 
 function clock(at: number): string {
 	const date = new Date(at);
@@ -35,12 +57,25 @@ export class LogsModal {
 	readonly theme: ThemeTokens;
 	readonly root: BoxRenderable;
 	private readonly options: LogsModalOptions;
+	private readonly host?: BoxRenderable;
+	private readonly sheetMode: boolean;
+	private readonly headerRow: BoxRenderable;
 	private readonly header: TextRenderable;
-	private readonly footer: TextRenderable;
+	private readonly subtitleText: TextRenderable;
+	private readonly closeText: TextRenderable;
+	private readonly bodyOuter: BoxRenderable;
 	private readonly body: BoxRenderable;
+	private readonly previewRule: BoxRenderable;
+	private readonly previewBox: BoxRenderable;
+	private readonly statusText: TextRenderable;
+	private readonly footerRule: TextRenderable;
+	private readonly footerRow: BoxRenderable;
+	private readonly footerText: TextRenderable;
+	private readonly footerRightText: TextRenderable;
 	private entries: LogEntry[];
 	private scroll = 0;
 	private maxVisible: number;
+	private split = false;
 	private closed = false;
 	private readonly onResize: () => void;
 
@@ -49,37 +84,154 @@ export class LogsModal {
 		this.theme = theme;
 		this.options = options;
 		this.entries = [...options.entries];
-		this.maxVisible = Math.max(5, options.maxVisible ?? 18);
+		this.maxVisible = Math.max(MIN_VISIBLE, options.maxVisible ?? 18);
+		this.host = getSheetHost();
+		this.sheetMode = Boolean(this.host);
+
+		const maxSheetHeight = this.maxSheetHeight();
 		this.root = new BoxRenderable(renderer, {
-			position: "absolute",
-			zIndex: 210,
-			flexDirection: "column",
-			width: 90,
-			height: Math.min(26, renderer.height - 2),
-			paddingX: 1,
-			border: true,
-			borderStyle: "single",
-			borderColor: theme.rule,
-			backgroundColor: theme.bg,
-		});
-		this.header = new TextRenderable(renderer, { content: "", fg: theme.fg, wrapMode: "none", truncate: true });
-		this.footer = new TextRenderable(renderer, {
-			content: styled([{ text: "↑/↓ · PgUp/PgDn — скролл · c — копировать · Esc — закрыть", fg: theme.dim }]),
-			wrapMode: "none",
-			truncate: true,
-		});
-		this.body = new BoxRenderable(renderer, {
-			flexGrow: 1,
+			position: this.sheetMode ? undefined : "absolute",
+			zIndex: this.sheetMode ? 0 : 210,
 			flexDirection: "column",
 			width: "100%",
-			overflow: "hidden",
-			backgroundColor: theme.bg,
+			height: this.sheetMode ? "auto" : Math.max(MIN_HEIGHT, maxSheetHeight),
+			maxHeight: maxSheetHeight,
+			left: this.sheetMode ? undefined : 0,
+			top: this.sheetMode ? undefined : Math.max(0, renderer.height - Math.max(MIN_HEIGHT, maxSheetHeight)),
+			paddingX: 1,
+			border: ["top"],
+			borderColor: theme.accent,
+			backgroundColor: theme.surface,
 		});
-		this.root.add(this.header);
-		this.root.add(this.body);
-		this.root.add(this.footer);
-		renderer.root.add(this.root);
-		this.onResize = () => this.layout();
+
+		this.headerRow = new BoxRenderable(renderer, {
+			flexDirection: "row",
+			width: "100%",
+			height: 1,
+			flexShrink: 0,
+			backgroundColor: theme.surface,
+		});
+		const titleWrap = new BoxRenderable(renderer, {
+			flexDirection: "row",
+			flexGrow: 1,
+			height: 1,
+			minWidth: 0,
+			backgroundColor: theme.surface,
+		});
+		this.header = new TextRenderable(renderer, {
+			content: "",
+			fg: theme.fg,
+			wrapMode: "none",
+			truncate: true,
+			flexShrink: 1,
+			selectable: false,
+		});
+		this.subtitleText = new TextRenderable(renderer, {
+			content: "",
+			fg: theme.muted,
+			wrapMode: "none",
+			truncate: true,
+			flexShrink: 1,
+			selectable: false,
+		});
+		this.closeText = new TextRenderable(renderer, {
+			content: styled([{ text: "[Esc]", fg: theme.dim }]),
+			wrapMode: "none",
+			flexShrink: 0,
+			selectable: false,
+		});
+		this.closeText.onMouseDown = () => this.close();
+		titleWrap.add(this.header);
+		titleWrap.add(this.subtitleText);
+		this.headerRow.add(titleWrap);
+		this.headerRow.add(this.closeText);
+
+		this.bodyOuter = new BoxRenderable(renderer, {
+			flexDirection: "column",
+			width: "100%",
+			minHeight: 0,
+			backgroundColor: theme.surface,
+		});
+		this.body = new BoxRenderable(renderer, {
+			flexDirection: "column",
+			flexGrow: 1,
+			flexShrink: 1,
+			minHeight: 0,
+			minWidth: 0,
+			overflow: "hidden",
+			backgroundColor: theme.surface,
+		});
+		this.previewRule = new BoxRenderable(renderer, {
+			flexDirection: "column",
+			width: 1,
+			flexShrink: 0,
+			backgroundColor: theme.rule,
+			visible: false,
+		});
+		this.previewBox = new BoxRenderable(renderer, {
+			flexDirection: "column",
+			width: "44%",
+			flexShrink: 0,
+			paddingLeft: 1,
+			overflow: "hidden",
+			backgroundColor: theme.surface,
+			visible: false,
+		});
+		this.bodyOuter.add(this.body);
+		this.bodyOuter.add(this.previewRule);
+		this.bodyOuter.add(this.previewBox);
+
+		this.statusText = new TextRenderable(renderer, {
+			content: "",
+			fg: theme.accent,
+			wrapMode: "none",
+			truncate: true,
+			flexShrink: 0,
+			selectable: false,
+		});
+		this.statusText.visible = false;
+		this.footerRule = new TextRenderable(renderer, {
+			content: styled([{ text: "", fg: theme.rule }]),
+			wrapMode: "none",
+			flexShrink: 0,
+			selectable: false,
+		});
+		this.footerRow = new BoxRenderable(renderer, {
+			flexDirection: "row",
+			width: "100%",
+			height: 1,
+			flexShrink: 0,
+			backgroundColor: theme.surface,
+		});
+		this.footerText = new TextRenderable(renderer, {
+			content: styled([{ text: "↑/↓ · PgUp/PgDn scroll · c copy", fg: theme.dim }]),
+			wrapMode: "none",
+			truncate: true,
+			flexGrow: 1,
+			selectable: false,
+		});
+		this.footerRightText = new TextRenderable(renderer, {
+			content: styled([{ text: "/logs", fg: theme.muted }]),
+			wrapMode: "none",
+			flexShrink: 0,
+			selectable: false,
+		});
+		this.footerRow.add(this.footerText);
+		this.footerRow.add(this.footerRightText);
+
+		this.root.add(this.headerRow);
+		this.root.add(this.bodyOuter);
+		this.root.add(this.statusText);
+		this.root.add(this.footerRule);
+		this.root.add(this.footerRow);
+
+		if (this.host) this.host.add(this.root);
+		else renderer.root.add(this.root);
+
+		this.onResize = () => {
+			this.layout();
+			this.render();
+		};
 		renderer.on("resize", this.onResize);
 		this.layout();
 		this.render();
@@ -95,6 +247,7 @@ export class LogsModal {
 
 	setEntries(entries: readonly LogEntry[]): void {
 		this.entries = [...entries];
+		this.layout();
 		this.render();
 	}
 
@@ -155,16 +308,59 @@ export class LogsModal {
 		this.options.onClose?.();
 	}
 
+	private maxSheetHeight(): number {
+		return Math.max(MIN_HEIGHT, Math.floor(this.renderer.height * MAX_SHEET_RATIO));
+	}
+
+	private hasStatus(): boolean {
+		return Boolean(this.options.status?.trim());
+	}
+
+	private innerWidth(): number {
+		const raw = this.root.width;
+		const width = typeof raw === "number" ? raw : this.renderer.width;
+		return Math.max(1, Math.floor(width) - 2);
+	}
+
 	private layout(): void {
-		const width = Math.min(90, Math.max(34, this.renderer.width - 4));
-		const height = Math.min(26, Math.max(7, this.renderer.height - 2));
+		if (this.closed) return;
+		this.updateFooterRule();
+		const chrome = 4 + (this.hasStatus() ? 1 : 0);
+		const maxSheetHeight = this.maxSheetHeight();
+		const bodyRows = Math.max(MIN_VISIBLE, maxSheetHeight - chrome);
+		const cap = this.options.maxVisible ?? bodyRows;
+		this.maxVisible = Math.max(MIN_VISIBLE, Math.min(bodyRows, cap));
+		this.applySplit();
+
+		if (this.sheetMode) {
+			this.root.width = "100%";
+			this.root.height = "auto";
+			this.root.maxHeight = maxSheetHeight;
+			this.clampScroll();
+			this.updateFooterRule();
+			this.renderer.requestRender?.();
+			return;
+		}
+
+		const width = Math.max(1, this.renderer.width);
+		const visibleRows = Math.min(Math.max(this.entries.length, 1), this.maxVisible);
+		const height = Math.max(MIN_HEIGHT, Math.min(maxSheetHeight, chrome + visibleRows));
 		this.root.width = width;
 		this.root.height = height;
-		this.root.left = Math.max(1, Math.floor((this.renderer.width - width) / 2));
-		this.root.top = Math.max(1, Math.floor((this.renderer.height - height) / 2));
-		this.maxVisible = Math.max(5, height - 4);
+		this.root.maxHeight = maxSheetHeight;
+		this.root.left = 0;
+		this.root.top = Math.max(0, this.renderer.height - height);
 		this.clampScroll();
+		this.updateFooterRule();
 		this.renderer.requestRender?.();
+	}
+
+	private applySplit(): void {
+		const next = this.renderer.width >= 100;
+		this.split = next;
+		this.bodyOuter.flexDirection = next ? "row" : "column";
+		this.previewRule.visible = next;
+		this.previewBox.visible = next;
 	}
 
 	private clampScroll(): void {
@@ -175,31 +371,51 @@ export class LogsModal {
 		if (this.closed) return;
 		this.clampScroll();
 		const errorCount = this.entries.filter((entry) => entry.level === "error").length;
-		this.header.content = styled([
-			{ text: this.options.title ?? "RPC logs", fg: this.theme.fg, bold: true },
-			{ text: `  ${this.entries.length} строк · ${errorCount} ошибок`, fg: this.theme.muted },
+		this.header.content = styled([{ text: this.options.title ?? "RPC logs", fg: this.theme.fg, bold: true }]);
+		this.subtitleText.content = styled([
+			{ text: `  ${this.entries.length} lines · ${errorCount} errors`, fg: this.theme.muted },
 		]);
+
+		const status = this.options.status?.trim() ?? "";
+		this.statusText.content = status ? styled([{ text: status, fg: this.theme.accent }]) : "";
+		this.statusText.visible = Boolean(status);
+
 		for (const child of this.body.getChildren()) child.destroy();
+		if (this.entries.length === 0) {
+			this.body.add(
+				new TextRenderable(this.renderer, {
+					content: styled([{ text: "No logs yet", fg: this.theme.muted }]),
+					wrapMode: "none",
+					truncate: true,
+					selectable: false,
+				}),
+			);
+		}
 		const start = this.scroll;
 		const end = Math.min(this.entries.length, start + this.maxVisible);
-		if (this.entries.length === 0) {
-			this.body.add(new TextRenderable(this.renderer, { content: styled([{ text: "Логов пока нет", fg: this.theme.muted }]) }));
-		}
+		const textWidth = Math.max(10, this.innerWidth() - 18);
 		for (let index = start; index < end; index += 1) {
 			const entry = this.entries[index]!;
 			const color =
-				entry.level === "error" ? this.theme.warn : entry.level === "warn" ? this.theme.accent : entry.level === "info" ? this.theme.success : this.theme.muted;
+				entry.level === "error"
+					? this.theme.warn
+					: entry.level === "warn"
+						? this.theme.accent
+						: entry.level === "info"
+							? this.theme.success
+							: this.theme.muted;
 			const line: Part[] = [
 				{ text: `${clock(entry.at)} `, fg: this.theme.dim },
 				{ text: `[${entry.level}] `, fg: color, bold: entry.level === "error" },
-				{ text: truncate(entry.text, Math.max(10, this.root.width - 18)), fg: color },
+				{ text: truncate(entry.text, textWidth), fg: color },
 			];
 			const row = new BoxRenderable(this.renderer, {
 				width: "100%",
 				height: 1,
-				backgroundColor: this.theme.bg,
+				flexShrink: 0,
+				backgroundColor: this.theme.surface,
 			});
-			row.add(new TextRenderable(this.renderer, { content: styled(line), wrapMode: "none", truncate: true }));
+			row.add(new TextRenderable(this.renderer, { content: styled(line), wrapMode: "none", truncate: true, selectable: false }));
 			row.onMouseScroll = (event: MouseEvent) => {
 				const direction = event.scroll?.direction === "up" ? -1 : event.scroll?.direction === "down" ? 1 : 0;
 				if (direction !== 0) {
@@ -209,7 +425,79 @@ export class LogsModal {
 			};
 			this.body.add(row);
 		}
+
+		this.renderPreview();
+		this.updateFooterRule();
 		this.renderer.requestRender?.();
+	}
+
+	private renderPreview(): void {
+		for (const child of this.previewBox.getChildren()) child.destroy();
+		if (!this.split) return;
+
+		this.previewBox.add(
+			new TextRenderable(this.renderer, {
+				content: styled([{ text: "RPC summary", fg: this.theme.accent, bold: true }]),
+				wrapMode: "none",
+				truncate: true,
+				selectable: false,
+			}),
+		);
+
+		const rpc = this.options.rpcStatus ?? {};
+		const state = rpc.state ?? this.deriveState();
+		const stderrLines = rpc.stderrLines ?? this.entries.filter((entry) => entry.level === "stderr").length;
+		const stateColor =
+			state === "connected" || state === "ready"
+				? this.theme.success
+				: state === "idle" || state === "unknown"
+					? this.theme.muted
+					: this.theme.warn;
+
+		this.previewBox.add(this.previewRow("Command", rpc.command ?? DEFAULT_COMMAND));
+		this.previewBox.add(this.previewRow("Protocol", rpc.protocol ?? DEFAULT_PROTOCOL));
+		this.previewBox.add(this.previewRow("State", state, stateColor));
+		this.previewBox.add(this.previewRow("PID", rpc.pid === undefined ? "—" : String(rpc.pid)));
+		this.previewBox.add(this.previewRow("Stderr lines", String(stderrLines)));
+	}
+
+	private previewRow(key: string, value: string, valueColor?: string): BoxRenderable {
+		const row = new BoxRenderable(this.renderer, {
+			flexDirection: "row",
+			width: "100%",
+			height: 1,
+			flexShrink: 0,
+			backgroundColor: this.theme.surface,
+		});
+		const keyText = new TextRenderable(this.renderer, {
+			content: styled([{ text: key, fg: this.theme.muted }]),
+			wrapMode: "none",
+			truncate: true,
+			width: 13,
+			flexShrink: 0,
+			selectable: false,
+		});
+		const valueText = new TextRenderable(this.renderer, {
+			content: styled([{ text: value, fg: valueColor ?? this.theme.fg }]),
+			wrapMode: "none",
+			truncate: true,
+			flexGrow: 1,
+			selectable: false,
+		});
+		row.add(keyText);
+		row.add(valueText);
+		return row;
+	}
+
+	private deriveState(): string {
+		if (this.entries.some((entry) => entry.level === "error")) return "degraded";
+		if (this.entries.length === 0) return "idle";
+		return "connected";
+	}
+
+	private updateFooterRule(): void {
+		const width = Math.max(1, (this.sheetMode ? this.renderer.width : this.innerWidth()) - 2);
+		this.footerRule.content = styled([{ text: "─".repeat(width), fg: this.theme.rule }]);
 	}
 }
 

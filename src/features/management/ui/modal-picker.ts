@@ -1,6 +1,7 @@
 /**
- * Единый переиспользуемый оверлей-пикер:
- * фильтр, скролл колесом, ↑/↓ и Ctrl+P/N, Enter, Esc, клик мышью.
+ * Единый переиспользуемый нижний пикер: фильтр, скользящее окно, ↑/↓ и
+ * Ctrl+P/N, Enter, Esc, клик мышью. Без внешней коробки; на широком экране
+ * умеет показывать правую split-preview.
  */
 import type { KeyEvent } from "@opentui/core";
 import type { PickerItem, ThemeTokens } from "../types.ts";
@@ -10,10 +11,24 @@ import { padEnd, plain, styled, truncate, type Part } from "./styled.ts";
 
 export type PickerActivation = "keyboard" | "mouse";
 
+export type PreviewLine = {
+	key?: string;
+	value: string;
+	color?: "fg" | "muted" | "dim" | "accent" | "success" | "warn";
+	bold?: boolean;
+};
+
+export type PreviewData = {
+	title?: string;
+	lines: PreviewLine[];
+};
+
 export type ModalPickerOptions = {
 	title: string;
 	subtitle?: string;
 	footer?: string;
+	footerRight?: string;
+	status?: string;
 	items: readonly PickerItem[];
 	width?: number;
 	height?: number;
@@ -25,6 +40,10 @@ export type ModalPickerOptions = {
 	filter?: (item: PickerItem, query: string) => boolean;
 	/** Своя отрисовка строки (без префикса выбора). */
 	rowRenderer?: (item: PickerItem, selected: boolean, picker: ModalPicker) => Part[];
+	/** Правая split-preview; включается только при ширине >= 100. */
+	preview?: (item: PickerItem) => PreviewData | undefined;
+	/** Принудительно включить/выключить split. */
+	split?: boolean;
 	onActivate: (item: PickerItem, activation: PickerActivation) => void;
 	onCancel: () => void;
 	/** Кастомные клавиши до стандартной обработки. true — клавиша поглощена. */
@@ -50,6 +69,23 @@ export function fitParts(parts: readonly Part[], width: number): Part[] {
 	return out;
 }
 
+function previewColor(theme: ThemeTokens, color: PreviewLine["color"]): string {
+	switch (color) {
+		case "muted":
+			return theme.muted;
+		case "dim":
+			return theme.dim;
+		case "accent":
+			return theme.accent;
+		case "success":
+			return theme.success;
+		case "warn":
+			return theme.warn;
+		default:
+			return theme.fg;
+	}
+}
+
 export class ModalPicker extends ModalFrame {
 	protected readonly pickerOptions: ModalPickerOptions;
 	protected itemsValue: PickerItem[];
@@ -65,7 +101,11 @@ export class ModalPicker extends ModalFrame {
 		const frameOptions: ModalFrameOptions = {
 			title: options.title,
 			subtitle: options.subtitle,
-			footer: options.footer ?? "↑/↓ · Ctrl+P/N — выбор · Enter — открыть · Esc — закрыть",
+			footer: options.footer ?? "↑/↓ · Ctrl+P/N — select · Enter — open · Esc — close",
+			footerRight: options.footerRight,
+			status: options.status,
+			split: options.split ?? Boolean(options.preview),
+			onClose: options.onCancel,
 			width: options.width ?? 78,
 			height: options.height ?? 22,
 		};
@@ -76,6 +116,7 @@ export class ModalPicker extends ModalFrame {
 			this.selectedValue = Math.max(0, Math.min(options.initialIndex, this.itemsValue.length - 1));
 		}
 		this.pageSize = this.computePageSize();
+		this.setSplit(options.split ?? Boolean(options.preview));
 		this.render();
 	}
 
@@ -255,17 +296,16 @@ export class ModalPicker extends ModalFrame {
 		const t = this.theme;
 		const parts: Part[] = [
 			{ text: selected ? "▸ " : "  ", fg: t.accent, bold: selected },
-			{ text: item.current ? "● " : item.disabled ? "○ " : "  ", fg: item.disabled ? t.dim : t.success },
 			{ text: item.title, fg: item.disabled ? t.dim : t.fg, bold: selected || item.current },
 		];
 		if (item.role) parts.push({ text: ` @${item.role}`, fg: t.inlineCode });
 		if (item.roles && item.roles.length > 0) {
 			parts.push({ text: ` ${item.roles.map((role) => `@${role.label}`).join(" ")}`, fg: t.inlineCode });
 		}
-		if (item.thinkingLevel) parts.push({ text: ` [${item.thinkingLevel}]`, fg: t.modeEdit });
-		if (item.badge) parts.push({ text: `  ${item.badge}`, fg: t.dim });
-		if (item.overContext) parts.push({ text: "  over context", fg: t.warn });
 		if (item.description) parts.push({ text: `  ${item.description}`, fg: t.muted });
+		if (item.thinkingLevel) parts.push({ text: `  ${item.thinkingLevel}`, fg: t.modeEdit });
+		if (item.overContext) parts.push({ text: "  over context", fg: t.warn });
+		if (item.badge) parts.push({ text: `  ${item.badge}`, fg: item.current ? t.success : t.dim });
 		return parts;
 	}
 
@@ -288,8 +328,6 @@ export class ModalPicker extends ModalFrame {
 		}
 		const total = this.itemsValue.length;
 		const shown = this.filteredValue.length;
-		// setTitle() мог быть переопределён подклассом (fallback «Модель недоступна»):
-		// render не должен затирать его исходным заголовком опций.
 		const baseTitle = this.customTitle ?? this.pickerOptions.title;
 		const baseSubtitle = this.customSubtitle ?? this.pickerOptions.subtitle;
 		const subtitle = baseSubtitle ? `${baseSubtitle} · ${shown}/${total}` : `${shown}/${total}`;
@@ -306,16 +344,17 @@ export class ModalPicker extends ModalFrame {
 							]
 						: [
 								{ text: "> ", fg: this.theme.accent, bold: true },
-								{ text: "фильтр…", fg: this.theme.dim },
+								{ text: "filter...", fg: this.theme.dim },
 							],
 				flat: true,
+				background: this.theme.userBg,
 			});
-			rows.push({ parts: [{ text: "─".repeat(Math.max(1, this.innerWidth)), fg: this.theme.rule }], flat: true });
 		}
 
 		if (shown === 0) {
-			rows.push({ parts: [{ text: this.pickerOptions.emptyText ?? "Ничего не найдено", fg: this.theme.muted }], flat: true });
+			rows.push({ parts: [{ text: this.pickerOptions.emptyText ?? "Nothing found", fg: this.theme.muted }], flat: true });
 			this.setRows(rows);
+			this.setPreviewRows([]);
 			return;
 		}
 
@@ -344,6 +383,58 @@ export class ModalPicker extends ModalFrame {
 			});
 		}
 		this.setRows(rows);
+		this.renderPreview();
+		this.applySplit();
+	}
+
+	private renderPreview(): void {
+		const item = this.selectedItem;
+		const data = item ? this.pickerOptions.preview?.(item) : undefined;
+		if (!data) {
+			this.setPreviewRows([]);
+			return;
+		}
+		const rows: RowView[] = [];
+		if (data.title) rows.push({ parts: [{ text: data.title, fg: this.theme.accent, bold: true }], flat: true });
+		for (const line of data.lines) {
+			if (line.key) {
+				rows.push({
+					parts: [
+						{ text: padEnd(line.key, 10), fg: this.theme.muted },
+						{ text: line.value, fg: previewColor(this.theme, line.color), bold: line.bold },
+					],
+					flat: true,
+				});
+			} else {
+				for (const part of this.wrapPreview(line.value, this.previewWidth())) {
+					rows.push({ parts: [{ text: part, fg: previewColor(this.theme, line.color), bold: line.bold }], flat: true });
+				}
+			}
+		}
+		this.setPreviewRows(rows);
+	}
+
+	private previewWidth(): number {
+		return Math.max(12, Math.floor((this.root.width - 2) * 0.44) - 2);
+	}
+
+	private wrapPreview(text: string, width: number): string[] {
+		const out: string[] = [];
+		for (const logical of text.split("\n")) {
+			if (logical.length <= width) {
+				out.push(logical);
+				continue;
+			}
+			let rest = logical;
+			while (rest.length > width) {
+				let cut = rest.lastIndexOf(" ", width);
+				if (cut <= 0) cut = width;
+				out.push(rest.slice(0, cut));
+				rest = rest.slice(cut).replace(/^ /, "");
+			}
+			out.push(rest);
+		}
+		return out.length > 0 ? out : [""];
 	}
 
 	destroy(): void {

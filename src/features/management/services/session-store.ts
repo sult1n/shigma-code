@@ -244,6 +244,32 @@ export function readSessionSummary(path: string, maxFileBytes = 4 * 1024 * 1024)
 	};
 }
 
+/** Полный (не обрезанный) текст первого промпта пользователя для split-preview. */
+export function readSessionPromptText(path: string): string | undefined {
+	let raw: string;
+	try {
+		raw = readFileSync(path, "utf8");
+	} catch {
+		return undefined;
+	}
+	for (const line of raw.split("\n")) {
+		const trimmed = line.trim();
+		if (!trimmed) continue;
+		let record: Record<string, unknown>;
+		try {
+			record = JSON.parse(trimmed) as Record<string, unknown>;
+		} catch {
+			continue;
+		}
+		if (record.type !== "message") continue;
+		const message = (record.message ?? {}) as Record<string, unknown>;
+		if (message.role !== "user") continue;
+		const text = textFromContent(message.content).trim();
+		if (text) return text;
+	}
+	return undefined;
+}
+
 /** Список сессий: по умолчанию для `cwd`, иначе все. Свежие сверху. */
 export function indexSessions(options: SessionIndexOptions = {}): SessionSummary[] {
 	const root = options.sessionsRoot ?? defaultSessionsRoot();

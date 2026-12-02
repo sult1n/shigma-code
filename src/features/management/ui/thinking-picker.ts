@@ -175,6 +175,7 @@ export class ThinkingPickerModal extends ModalPicker {
 			showFilter: false,
 			emptyText: "No thinking levels available",
 			footer: "↑/↓ — select · Enter — apply · Esc — close",
+			footerRight: "/thinking",
 			onActivate: (item) => {
 				const level = item.payload;
 				if (typeof level !== "string") return;

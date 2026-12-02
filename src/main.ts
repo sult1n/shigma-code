@@ -20,6 +20,7 @@ import { RpcActions } from "./features/management/services/rpc-actions.ts";
 import { ManagementController } from "./features/management/controller.ts";
 import type { ConfiguredThinkingLevel } from "./features/management/types.ts";
 import { ModelPickerModal } from "./features/management/ui/model-picker.ts";
+import { ThemePickerModal, type ThemeChoice } from "./features/management/ui/theme-picker.ts";
 import {
 	THINKING_FALLBACK_LEVELS,
 	ThinkingPickerModal,
@@ -230,6 +231,7 @@ async function main(): Promise<void> {
 		themes: registry.names,
 		onTheme: (name) => {
 			if (!registry.has(name)) return;
+			themeName = name;
 			theme = registry.get(name);
 			app.setTheme(theme);
 			renderer.setBackgroundColor?.(theme.colors.bg);
@@ -248,8 +250,8 @@ async function main(): Promise<void> {
 				modelPicker = undefined;
 				app.requestRender();
 			},
-			onChanged: (row) => app.setNotice(`Модель: ${row.provider}/${row.id}`),
-			onError: (message) => app.setNotice(`Модель: ${message}`),
+			onChanged: (row) => app.setNotice(`Model: ${row.provider}/${row.id}`),
+			onError: (message) => app.setNotice(`Model: ${message}`),
 		});
 		app.attachOverlay(modelPicker.root);
 	};
@@ -389,6 +391,35 @@ async function main(): Promise<void> {
 		}
 	}
 
+	function applyThemeName(name: string): void {
+		if (!registry.has(name)) return;
+		themeName = name;
+		theme = registry.get(name);
+		app.setTheme(theme);
+		renderer.setBackgroundColor?.(theme.colors.bg);
+		management.setTheme(theme.colors);
+		app.setNotice(`Theme: ${name}`);
+	}
+
+	let themePicker: ThemePickerModal | undefined;
+	const openThemePicker = (): void => {
+		themePicker?.close();
+		const choices: ThemeChoice[] = registry.names.map((id) => {
+			const value = registry.get(id);
+			return { id, name: value.name, accent: value.colors.accent, success: value.colors.success, inlineCode: value.colors.inlineCode };
+		});
+		themePicker = new ThemePickerModal(renderer, theme.colors, {
+			themes: choices,
+			current: themeName,
+			onSelect: (choice) => applyThemeName(choice.id),
+			onClose: () => {
+				themePicker = undefined;
+				app.requestRender();
+			},
+		});
+		app.attachOverlay(themePicker.root);
+	};
+
 	let thinkingPicker: ThinkingPickerModal | undefined;
 	const openThinkingPicker = async (): Promise<void> => {
 		try {
@@ -439,18 +470,14 @@ async function main(): Promise<void> {
 			case "theme": {
 				const next = argument.trim();
 				if (!next) {
-					app.setNotice(`Темы: ${registry.names.join(", ")}`);
+					setTimeout(openThemePicker, 0);
 					return;
 				}
 				if (!registry.has(next)) {
-					app.setNotice(`Нет темы ${next}`);
+					app.setNotice(`Unknown theme ${next}`);
 					return;
 				}
-				theme = registry.get(next);
-				app.setTheme(theme);
-				renderer.setBackgroundColor?.(theme.colors.bg);
-				management.setTheme(theme.colors);
-				app.setNotice(`Тема: ${next}`);
+				applyThemeName(next);
 				return;
 			}
 			case "copy": {
@@ -552,6 +579,11 @@ async function main(): Promise<void> {
 		if (thinkingPicker) {
 			key.preventDefault();
 			thinkingPicker.handleKey(key as never);
+			return;
+		}
+		if (themePicker) {
+			key.preventDefault();
+			themePicker.handleKey(key as never);
 			return;
 		}
 		if (app.autocompleteOpen) {
@@ -748,6 +780,13 @@ async function main(): Promise<void> {
 		logs?.close();
 		logs = new LogsModal(renderer, themeColorsProxy(), {
 			entries: watchdogLog.entries(),
+			rpcStatus: {
+				command: backend.name === "mock" ? "mock backend" : "omp --mode rpc-ui",
+				protocol: "v2",
+				state: watchdog?.stateValue.status ?? (backend.name === "mock" ? "mock" : "starting"),
+				pid: process.pid,
+				stderrLines: watchdogLog.entries().filter((entry) => entry.level === "stderr").length,
+			},
 			onCopy: (text) => copyText(text),
 			onClose: () => {
 				logs = undefined;

@@ -19,6 +19,7 @@ export type ThemeTokens = {
 	warn: string;
 	modeEdit: string;
 	modePlan: string;
+	surface: string;
 };
 
 export const DEFAULT_THEME: ThemeTokens = {
@@ -36,6 +37,7 @@ export const DEFAULT_THEME: ThemeTokens = {
 	warn: "#ce7f87",
 	modeEdit: "#7aa2f7",
 	modePlan: "#5cdb7a",
+	surface: "#171718",
 };
 
 /** Одна отрисованная строка транскрипта. */

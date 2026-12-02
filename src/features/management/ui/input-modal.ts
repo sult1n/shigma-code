@@ -95,15 +95,16 @@ export class InputModal extends ModalFrame {
 	private render(): void {
 		const shown = this.inputOptions.secret ? this.value.replace(/./g, "•") : this.value;
 		const rows: RowView[] = [];
+		const rule = "─".repeat(Math.max(8, this.innerWidth));
 		if (this.inputOptions.multiline) {
 			const lines = shown.split("\n");
 			const visible = lines.slice(-Math.max(1, this.innerHeight - 3));
 			for (const line of visible) {
-				rows.push({ parts: [{ text: "│ ", fg: this.theme.dim }, { text: line || " ", fg: this.theme.fg }] });
+				rows.push({ parts: [{ text: "  ", fg: this.theme.dim }, { text: line || " ", fg: this.theme.fg }] });
 			}
-			rows.push({ parts: [{ text: " ", fg: this.theme.dim }] });
+			rows.push({ parts: [{ text: rule, fg: this.theme.rule }] });
 			rows.push({
-				parts: [{ text: "> ", fg: this.theme.accent, bold: true }, { text: "Ctrl+Enter — отправить", fg: this.theme.dim }],
+				parts: [{ text: "> ", fg: this.theme.accent, bold: true }, { text: "Ctrl+Enter submit", fg: this.theme.dim }],
 			});
 		} else {
 			rows.push({
@@ -113,6 +114,7 @@ export class InputModal extends ModalFrame {
 					{ text: "▏", fg: this.theme.accent },
 				],
 			});
+			rows.push({ parts: [{ text: rule, fg: this.theme.accent }] });
 			if (this.value.length === 0 && this.inputOptions.placeholder) {
 				rows.push({ parts: [{ text: `  ${this.inputOptions.placeholder}`, fg: this.theme.dim }] });
 			}
