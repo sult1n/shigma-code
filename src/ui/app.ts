@@ -33,9 +33,9 @@ import { isSheetHosted, setSheetHost } from "../features/management/ui/sheet.ts"
 export type PermissionMode = "bypass permissions on" | "accept edits on" | "plan mode";
 
 export const PERMISSION_MODES: readonly PermissionMode[] = [
-	"bypass permissions on",
 	"accept edits on",
 	"plan mode",
+	"bypass permissions on",
 ];
 
 export type AppHandlers = {
