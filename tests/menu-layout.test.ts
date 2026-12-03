@@ -49,7 +49,9 @@ async function assertComposerSurface(
 	hint: string,
 ): Promise<void> {
 	const ruleRow = assertComposerGap(screen, hint);
-	assert.equal(await app.bgAt(ruleRow, 4), 0x171718, `composer rule cell must use surface bg:\n${screen.join("\n")}`);
+	// `▔` рисуется в верхней восьмой клетки, фон клетки — bg, а surface
+	// заканчивается ровно на предыдущей строке.
+	assert.equal(await app.bgAt(ruleRow, 4), 0x111111, `composer rule cell must use bg below the glyph:\n${screen.join("\n")}`);
 }
 
 function sheetTop(screen: readonly string[], header: string): number {

@@ -595,7 +595,9 @@ export class App {
 		if (!this.composerTopRule || !this.composerTopRuleText) return;
 		const open = this.sheetOpen || this.autocompleteOpen;
 		const width = Math.max(1, this.renderer.width);
-		this.composerTopRule.backgroundColor = open ? this.themeValue.colors.surface : this.themeValue.colors.bg;
+		// `▔` — верхняя восьмая клетки: линия ложится вплотную к surface выше.
+		// Фон клетки остаётся bg, чтобы ниже линии сразу начинался композер.
+		this.composerTopRule.backgroundColor = this.themeValue.colors.bg;
 		this.composerTopRuleText.content = styled([
 			{ text: (open ? "▔" : "─").repeat(width), fg: this.themeValue.colors.rule },
 		]);
