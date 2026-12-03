@@ -98,6 +98,7 @@ export class ModalPicker extends ModalFrame {
 	private closed = false;
 	private readonly previewHeightCache = new Map<string, number>();
 	private previewCacheWidth = 0;
+	private layoutReady = false;
 
 	constructor(renderer: ConstructorParameters<typeof ModalFrame>[0], theme: ThemeTokens, options: ModalPickerOptions) {
 		const frameOptions: ModalFrameOptions = {
@@ -120,6 +121,7 @@ export class ModalPicker extends ModalFrame {
 		this.pageSize = this.computePageSize();
 		this.setSplit(options.split ?? Boolean(options.preview));
 		this.render();
+		this.layoutReady = true;
 	}
 
 	get query(): string {
@@ -326,7 +328,8 @@ export class ModalPicker extends ModalFrame {
 		if (this.closed) return;
 		this.ensureFiltered();
 		const filterRows = this.pickerOptions.showFilter === false ? 0 : 1;
-		const previewMax = this.maxPreviewLines();
+		// На узком экране правой панели нет — не резервируем её высоту.
+		const previewMax = this.split ? this.maxPreviewLines() : 0;
 		const contentRows = Math.max(this.filteredValue.length + filterRows, previewMax);
 		const bodyHeight = Math.max(3, Math.min(this.maxBodyHeight, contentRows));
 		this.pageSize = Math.max(1, Math.min(this.pickerOptions.maxVisible ?? 12, bodyHeight - filterRows));
@@ -420,6 +423,11 @@ export class ModalPicker extends ModalFrame {
 			}
 		}
 		return rows;
+	}
+
+	protected onLayout(): void {
+		if (!this.layoutReady) return;
+		this.render();
 	}
 
 	/** Самое высокое превью среди всех элементов — высота не прыгает при ↑/↓. */

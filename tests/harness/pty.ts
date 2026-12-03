@@ -59,6 +59,7 @@ const KEY_SEQUENCES: Record<string, string> = {
 	"ctrl+f": "\x06",
 	"ctrl+o": "\x0f",
 	"ctrl+t": "\x14",
+	"alt+p": "\x1bp",
 	"ctrl+u": "\x15",
 	"ctrl+w": "\x17",
 	"ctrl+a": "\x01",

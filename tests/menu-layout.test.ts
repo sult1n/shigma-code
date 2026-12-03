@@ -132,3 +132,35 @@ test("/ autocomplete: hint sits exactly above the composer rule", { timeout: 90_
 		await app.close();
 	}
 });
+
+test("/sessions 80x24: hidden preview does not reserve body rows", { timeout: 90_000 }, async () => {
+	const root = sessionFixture();
+	writeSession(root, "only", "2026-12-02T12:00:00.000Z", "Only session prompt");
+	const app = startPty({ cols: 80, rows: 24, cwd: CWD, delayScale: 0.1, extraEnv: { PI_CODING_AGENT_DIR: root } });
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("/resume");
+		await app.key("enter");
+		const screen = await app.waitForText("Sessions", 20_000);
+		assert.ok(bodyRows(screen, "↑/↓ select") <= 3, `hidden preview reserved space:\n${screen.join("\n")}`);
+		assertComposerGap(screen, "↑/↓ select");
+	} finally {
+		await app.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("Alt+P dismisses autocomplete so the sheet footer touches the composer", { timeout: 90_000 }, async () => {
+	const app = startPty({ cols: 120, rows: 36, cwd: CWD, delayScale: 0.1 });
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("/");
+		await app.waitForText("Tab complete · Enter run · Esc hide", 10_000);
+		await app.key("alt+p");
+		const screen = await app.waitForText("Models", 10_000);
+		assert.ok(!screen.some((line) => line.includes("Tab complete · Enter run · Esc hide")), screen.join("\n"));
+		assertComposerGap(screen, "↑/↓ select");
+	} finally {
+		await app.close();
+	}
+});

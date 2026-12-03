@@ -55,6 +55,8 @@ export type ManagementControllerOptions = {
 	onTheme?: (theme: string) => void;
 	onNotice?: (message: string) => void;
 	onEditorText?: (text: string) => void;
+	/** Колбэк перед открытием любой шторки: скрыть autocomplete App. */
+	onSheetOpen?: () => void;
 	/** `ask`/`form` начался или получил ответ — для ленты и bell. */
 	onAskEvent?: (event: AskEvent) => void;
 	/** Called after a session is opened/created; undefined = new session. */
@@ -365,6 +367,7 @@ export class ManagementController {
 	}
 
 	private openExtension(request: ExtensionUiRequest): void {
+		this.options.onSheetOpen?.();
 		const isAsk = request.method === "ask" || request.method === "form";
 		if (isAsk) this.options.onAskEvent?.({ phase: "start", id: request.id, request });
 		let askNotes: Record<string, string> | undefined;
@@ -410,6 +413,7 @@ export class ManagementController {
 	}
 
 	private resetModal(): void {
+		this.options.onSheetOpen?.();
 		if (this.modal) {
 			this.modal.dismiss();
 			this.modal = undefined;

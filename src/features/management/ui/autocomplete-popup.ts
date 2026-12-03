@@ -245,6 +245,7 @@ export class AutocompletePopup {
 	destroy(): void {
 		if (this.destroyed) return;
 		this.destroyed = true;
+		if (this.options.host) this.options.host.height = 0;
 		this.renderer.off("resize", this.resizeHandler);
 		try {
 			this.root.destroyRecursively();

@@ -236,6 +236,7 @@ export class App {
 		this.dockBox = new BoxRenderable(renderer, {
 			flexDirection: "column",
 			width: "100%",
+			height: 0,
 			flexShrink: 0,
 			paddingX: 1,
 			backgroundColor: theme.colors.bg,

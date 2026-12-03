@@ -279,6 +279,7 @@ async function main(): Promise<void> {
 		},
 		onNotice: (message) => app.setNotice(message),
 		onEditorText: (text) => app.setInput(text),
+		onSheetOpen: () => app.dismissAutocomplete(),
 		onAskEvent: (event) => handleAskEvent(event),
 		onSessionChanged: (summary) => void loadSession(summary),
 		isGenerating: () => streaming || shellRunning,
@@ -296,6 +297,7 @@ async function main(): Promise<void> {
 	let modelPicker: ModelPickerModal | undefined;
 	let logs: LogsModal | undefined;
 	const openModelPicker = (): void => {
+		app.dismissAutocomplete();
 		modelPicker?.close();
 		modelPicker = new ModelPickerModal(renderer, theme.colors, {
 			actions,
@@ -511,6 +513,7 @@ async function main(): Promise<void> {
 
 	let themePicker: ThemePickerModal | undefined;
 	const openThemePicker = (): void => {
+		app.dismissAutocomplete();
 		themePicker?.close();
 		const choices: ThemeChoice[] = registry.names.map((id) => {
 			const value = registry.get(id);
@@ -530,6 +533,7 @@ async function main(): Promise<void> {
 
 	let thinkingPicker: ThinkingPickerModal | undefined;
 	const openThinkingPicker = async (): Promise<void> => {
+		app.dismissAutocomplete();
 		try {
 			const levels = await loadThinkingLevels(actions);
 			thinkingPicker?.close();
@@ -961,6 +965,7 @@ async function main(): Promise<void> {
 	// ── watchdog: кольцевой лог, рестарт на той же сессии ──────────────────
 	const watchdogLog = new RingLog(200);
 	const openLogs = (): void => {
+		app.dismissAutocomplete();
 		logs?.close();
 		logs = new LogsModal(renderer, themeColorsProxy(), {
 			entries: watchdogLog.entries(),

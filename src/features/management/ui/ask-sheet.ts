@@ -786,8 +786,13 @@ export class AskSheet extends ModalFrame {
 		const max = Math.max(4, Math.floor(this.renderer.height * 0.48) - 4);
 		if (question.options.length === 0) return Math.min(3, max);
 		// question + options + Other + динамическая строка (description/input)
-		const desired = 1 + question.options.length + 1 + 1;
-		return Math.min(this.split ? Math.max(9, desired) : desired, max);
+		const listHeight = 1 + question.options.length + 1 + 1;
+		if (!this.split) return Math.min(listHeight, max);
+		let previewMax = this.previewRows(question, undefined).length;
+		for (const option of question.options) {
+			previewMax = Math.max(previewMax, this.previewRows(question, option).length);
+		}
+		return Math.min(Math.max(listHeight, previewMax), max);
 	}
 
 	private styledParts(parts: readonly { text: string; fg: string; bold?: boolean }[]) {

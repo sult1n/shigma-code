@@ -389,6 +389,7 @@ export class ModalFrame {
 			this.updateSheetHeight();
 			this.updateFooterRule();
 			this.requestRender();
+			this.onLayout();
 			return;
 		}
 		const cols = this.renderer.width;
@@ -402,7 +403,11 @@ export class ModalFrame {
 		this.root.left = Math.max(1, Math.floor((cols - width) / 2));
 		this.root.top = Math.max(1, Math.floor((rows - height) / 2));
 		this.requestRender();
+		this.onLayout();
 	}
+
+	/** Хук после resize/layout: пикеры пересчитывают строки и высоту. */
+	protected onLayout(): void {}
 
 	/** Клавиши по умолчанию обрабатывает наследник; база закрывается по Esc. */
 	handleKey(_key: KeyEvent): boolean {
