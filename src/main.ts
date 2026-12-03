@@ -8,6 +8,7 @@
  * по умолчанию: omp --mode rpc-ui (JSONL, protocol v2)
  */
 import { createCliRenderer } from "@opentui/core";
+import { writeFileSync } from "node:fs";
 import { App, PERMISSION_MODES, type PermissionMode } from "./ui/app.ts";
 import { MockBackend } from "./backend/mock.ts";
 import { OmpRpcBackend } from "./backend/rpc.ts";
@@ -702,6 +703,18 @@ async function main(): Promise<void> {
 		} finally {
 			process.exit(code);
 		}
+	}
+
+	if (process.env.SHIGMA_LAYOUT_DUMP) {
+		const path = process.env.SHIGMA_LAYOUT_DUMP;
+		const timer = setInterval(() => {
+			try {
+				writeFileSync(path, app.debugLayout());
+			} catch {
+				// диагностика не должна ронять TUI
+			}
+		}, 250);
+		timer.unref?.();
 	}
 
 	renderer.keyInput.on("keypress", (key) => {

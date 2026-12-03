@@ -9,6 +9,7 @@ import {
 	TextareaRenderable,
 	type CliRenderer,
 	type MouseEvent,
+	type Renderable,
 } from "@opentui/core";
 import type { Block, UiState } from "../state/types.ts";
 import { contextBar, contextBarTone, contextPercent, formatTokens } from "../state/metrics.ts";
@@ -170,6 +171,7 @@ export class App {
 		this.scroll.onMouseScroll = (event: MouseEvent) => this.onWheel(event);
 
 		this.composer = new BoxRenderable(renderer, {
+			id: "app.composer",
 			flexDirection: "row",
 			width: "100%",
 			height: 3,
@@ -283,6 +285,15 @@ export class App {
 			backgroundColor: theme.colors.bg,
 		});
 
+		this.root.id = "app.root";
+		this.scroll.id = "app.scroll";
+		this.content.id = "app.content";
+		this.newOutputRow.id = "app.newOutputRow";
+		this.dockBox.id = "app.dockBox";
+		this.generationRow.id = "app.generationRow";
+		this.noticeRow.id = "app.noticeRow";
+		this.sheetDock.id = "app.sheetDock";
+		this.autocompleteDock.id = "app.autocompleteDock";
 		this.content.onMouseScroll = (event: MouseEvent) => this.onWheel(event);
 		this.root.add(this.scroll);
 		this.root.add(this.newOutputRow);
@@ -765,6 +776,21 @@ export class App {
 	}
 
 
+
+	/** Отладочный дамп Yoga-дерева (только для PTY-диагностики). */
+	debugLayout(): string {
+		const lines: string[] = [];
+		const walk = (node: Renderable, depth: number): void => {
+			const text = node instanceof TextRenderable ? String(node.content ?? "") : "";
+			const label = text ? ` text=${JSON.stringify(text.slice(0, 40))}` : "";
+			lines.push(
+				`${"  ".repeat(depth)}${node.constructor.name} id=${node.id || "-"} visible=${node.visible} y=${node.y} screenY=${node.screenY} h=${node.height}${label}`,
+			);
+			for (const child of node.getChildren()) walk(child, depth + 1);
+		};
+		walk(this.root, 0);
+		return lines.join("\n");
+	}
 
 	destroy(): void {
 		if (this.ticker) clearInterval(this.ticker);

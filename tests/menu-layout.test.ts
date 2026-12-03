@@ -34,9 +34,10 @@ function isRule(line: string): boolean {
 }
 
 function assertComposerGap(screen: readonly string[], hint: string): void {
-	const hintRow = screen.findIndex((line) => line.includes(hint));
-	assert.ok(hintRow >= 0, `${hint} is not visible:\n${screen.join("\n")}`);
-	assert.ok(isRule(screen[hintRow + 1] ?? ""), `composer rule must be exactly one row below ${hint}:\n${screen.join("\n")}`);
+	const footerRow = screen.findIndex((line) => line.includes(hint));
+	assert.ok(footerRow >= 0, `${hint} is not visible:\n${screen.join("\n")}`);
+	const ruleRow = screen.findIndex((line, index) => index >= footerRow && isRule(line));
+	assert.equal(ruleRow, footerRow + 1, `composer rule must be exactly one row below ${hint}:\n${screen.join("\n")}`);
 }
 
 function sheetTop(screen: readonly string[], header: string): number {
@@ -55,6 +56,22 @@ function bodyRows(screen: readonly string[], hint: string): number {
 	assert.ok(filterRow > 0, screen.join("\n"));
 	return ruleRow - filterRow;
 }
+
+test("/sessions 0 items: empty picker has no gap before composer", { timeout: 90_000 }, async () => {
+	const root = sessionFixture();
+	const app = startPty({ cols: 120, rows: 36, cwd: CWD, delayScale: 0.1, extraEnv: { PI_CODING_AGENT_DIR: root } });
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("/resume");
+		await app.key("enter");
+		const screen = await app.waitForText("No sessions found", 20_000);
+		assert.ok(screen.some((line) => line.includes("Sessions")), screen.join("\n"));
+		assertComposerGap(screen, "↑/↓ select");
+	} finally {
+		await app.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
 
 test("/models: compact body, stable sheet top, no gap before composer", { timeout: 90_000 }, async () => {
 	const app = startPty({ cols: 120, rows: 36, cwd: CWD, delayScale: 0.1 });
