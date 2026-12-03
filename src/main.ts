@@ -134,6 +134,13 @@ async function main(): Promise<void> {
 		process.exitCode = 2;
 		return;
 	}
+	// `msb exec <name> -- shigma` does not allocate a PTY: the TUI exits
+	// silently and the terminal keeps the old frame from the previous process.
+	if (!process.stdin.isTTY || !process.stdout.isTTY) {
+		console.error("shigma: interactive TUI requires a TTY. Run `msbx sh <sandbox>` and then `shigma`.");
+		process.exitCode = 1;
+		return;
+	}
 	const registry = loadThemes();
 	const configStore = new ConfigStore({ path: args.configPath });
 	let themeName = args.theme ?? configStore.config.theme ?? DEFAULT_THEME;
