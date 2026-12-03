@@ -18,7 +18,7 @@ import { AutocompleteController } from "../features/management/services/autocomp
 import { AutocompletePopup } from "../features/management/ui/autocomplete-popup.ts";
 import type { SlashCommandInfo } from "../features/management/types.ts";
 import type { Theme } from "../themes/index.ts";
-import { styled } from "./styled.ts";
+import { opaqueParts, styled } from "./styled.ts";
 import {
 	buildTranscriptLines,
 	columnToIndex,
@@ -293,7 +293,7 @@ export class App {
 			flexDirection: "column",
 			width: "100%",
 			flexShrink: 0,
-			backgroundColor: theme.colors.surface,
+			backgroundColor: theme.colors.bg,
 		});
 		setSheetHost(this.sheetDock);
 		this.autocompleteDock = new BoxRenderable(renderer, {
@@ -423,7 +423,7 @@ export class App {
 				flexShrink: 0,
 				border: ["top"],
 				borderColor: this.themeValue.colors.accent,
-				backgroundColor: this.themeValue.colors.surface,
+				backgroundColor: this.themeValue.colors.bg,
 				paddingX: 1,
 			});
 			this.sheetDock.add(this.promptsBox);
@@ -438,19 +438,29 @@ export class App {
 		if (!box) return;
 		const t = this.themeValue.colors;
 		for (const child of box.getChildren()) child.destroy();
-		const header = new BoxRenderable(this.renderer, { flexDirection: "row", width: "100%", height: 1, backgroundColor: t.surface });
+		const header = new BoxRenderable(this.renderer, { flexDirection: "row", width: "100%", height: 1, backgroundColor: t.bg });
 		header.add(
 			new TextRenderable(this.renderer, {
-				content: styled([
-					{ text: "Prompts", fg: t.fg, bold: true },
-					{ text: `  ${this.promptItems.length}`, fg: t.muted },
-				]),
+				content: styled(
+					opaqueParts(
+						[
+							{ text: "Prompts", fg: t.fg, bold: true },
+							{ text: `  ${this.promptItems.length}`, fg: t.muted },
+						],
+						t.bg,
+					),
+				),
 				flexGrow: 1,
 				truncate: true,
 				selectable: false,
 			}),
 		);
-		header.add(new TextRenderable(this.renderer, { content: styled([{ text: "[Esc]", fg: t.dim }]), selectable: false }));
+		header.add(
+			new TextRenderable(this.renderer, {
+				content: styled(opaqueParts([{ text: "[Esc]", fg: t.dim }], t.bg)),
+				selectable: false,
+			}),
+		);
 		box.add(header);
 		this.promptItems.forEach((item, index) => {
 			const selected = index === this.promptIndex;
@@ -458,14 +468,21 @@ export class App {
 				flexDirection: "row",
 				width: "100%",
 				height: 1,
-				backgroundColor: selected ? t.userBg : t.surface,
+				backgroundColor: selected ? t.userBg : t.bg,
 			});
+			const rowBg = selected ? t.userBg : t.bg;
 			row.add(
 				new TextRenderable(this.renderer, {
-					content: styled([
-						{ text: selected ? "▸ " : "  ", fg: t.accent, bold: selected },
-						{ text: item.text.replace(/\s+/g, " ").slice(0, 120), fg: selected ? t.fg : t.muted },
-					]),
+					content: styled(
+						opaqueParts(
+							[
+								{ text: selected ? "▸ " : "  ", fg: t.accent, bold: selected },
+								{ text: item.text.replace(/\s+/g, " ").slice(0, 120), fg: selected ? t.fg : t.muted },
+							],
+							rowBg,
+						),
+					),
+					bg: rowBg,
 					truncate: true,
 					selectable: false,
 				}),
@@ -478,10 +495,11 @@ export class App {
 			box.add(row);
 		});
 		box.add(new TextRenderable(this.renderer, { content: styled([{ text: "─".repeat(Math.max(1, this.renderer.width - 2)), fg: t.rule }]), selectable: false }));
-		const footer = new BoxRenderable(this.renderer, { flexDirection: "row", width: "100%", height: 1, backgroundColor: t.surface });
+		const footer = new BoxRenderable(this.renderer, { flexDirection: "row", width: "100%", height: 1, backgroundColor: t.bg });
 		footer.add(
 			new TextRenderable(this.renderer, {
-				content: styled([{ text: "Enter jump · R rewind · Esc close", fg: t.dim }]),
+				content: styled(opaqueParts([{ text: "Enter jump · R rewind · Esc close", fg: t.dim }], t.bg)),
+				bg: t.bg,
 				flexGrow: 1,
 				truncate: true,
 				selectable: false,
@@ -586,20 +604,13 @@ export class App {
 		this.renderer.requestRender?.();
 	}
 
-	/**
-	 * Верхняя граница композера. При открытой шторке/автокомплите красим фон
-	 * ячейки в surface и рисуем `▔`: строка ложится в верхние пиксели клетки,
-	 * поэтому между серым фоном меню и линией нет чёрной щели.
-	 */
+	/** Верхняя граница композера: обычный `─` на общем фоне `--bg`. */
 	private renderComposerRule(): void {
 		if (!this.composerTopRule || !this.composerTopRuleText) return;
-		const open = this.sheetOpen || this.autocompleteOpen;
 		const width = Math.max(1, this.renderer.width);
-		// `▔` — верхняя восьмая клетки: линия ложится вплотную к surface выше.
-		// Фон клетки остаётся bg, чтобы ниже линии сразу начинался композер.
 		this.composerTopRule.backgroundColor = this.themeValue.colors.bg;
 		this.composerTopRuleText.content = styled([
-			{ text: (open ? "▔" : "─").repeat(width), fg: this.themeValue.colors.rule },
+			{ text: "─".repeat(width), fg: this.themeValue.colors.rule },
 		]);
 		this.renderer.requestRender?.();
 	}
@@ -689,7 +700,7 @@ export class App {
 		this.root.backgroundColor = theme.colors.bg;
 		this.scroll.backgroundColor = theme.colors.bg;
 		this.content.backgroundColor = theme.colors.bg;
-		this.sheetDock.backgroundColor = theme.colors.surface;
+		this.sheetDock.backgroundColor = theme.colors.bg;
 		this.autocompleteDock.backgroundColor = theme.colors.bg;
 		this.renderComposerRule();
 		this.renderTranscript();

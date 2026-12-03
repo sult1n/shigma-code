@@ -1,6 +1,6 @@
 /**
  * Каркас модалки в стиле Adaptive Bottom Sheet: без внешней коробки,
- * `--surface` фон, accent-линия сверху, заголовок, body и footer.
+ * `--bg` фон, accent-линия сверху, заголовок, body и footer.
  * В приложении монтируется в общий SheetDock между лентой и композером.
  */
 import {
@@ -13,7 +13,7 @@ import {
 } from "@opentui/core";
 import type { ThemeTokens } from "../types.ts";
 import { getSheetHost } from "./sheet.ts";
-import { styled, type Part } from "./styled.ts";
+import { opaqueParts, styled, type Part } from "./styled.ts";
 
 export type RowView = {
 	/** Части строки; для клика/колеса. */
@@ -97,20 +97,20 @@ export class ModalFrame {
 			paddingX: 1,
 			border: ["top"],
 			borderColor: theme.accent,
-			backgroundColor: theme.surface,
+			backgroundColor: theme.bg,
 		});
 
 		this.headerRow = new BoxRenderable(renderer, {
 			flexDirection: "row",
 			width: "100%",
 			height: 1,
-			backgroundColor: theme.surface,
+			backgroundColor: theme.bg,
 		});
 		const titleWrap = new BoxRenderable(renderer, {
 			flexDirection: "row",
 			flexGrow: 1,
 			height: 1,
-			backgroundColor: theme.surface,
+			backgroundColor: theme.bg,
 		});
 		this.header = new TextRenderable(renderer, {
 			content: "",
@@ -127,7 +127,7 @@ export class ModalFrame {
 			selectable: false,
 		});
 		this.closeText = new TextRenderable(renderer, {
-			content: styled([{ text: "[Esc]", fg: theme.dim }]),
+			content: styled(opaqueParts([{ text: "[Esc]", fg: theme.dim }], theme.bg)),
 			wrapMode: "none",
 			selectable: false,
 		});
@@ -141,7 +141,7 @@ export class ModalFrame {
 			flexDirection: "column",
 			width: "100%",
 			minHeight: 0,
-			backgroundColor: theme.surface,
+			backgroundColor: theme.bg,
 		});
 		this.body = new BoxRenderable(renderer, {
 			flexDirection: "column",
@@ -150,7 +150,7 @@ export class ModalFrame {
 			minHeight: 0,
 			width: "100%",
 			overflow: "hidden",
-			backgroundColor: theme.surface,
+			backgroundColor: theme.bg,
 		});
 		this.previewBox = new BoxRenderable(renderer, {
 			flexDirection: "column",
@@ -160,7 +160,7 @@ export class ModalFrame {
 			border: ["left"],
 			borderColor: theme.rule,
 			overflow: "hidden",
-			backgroundColor: theme.surface,
+			backgroundColor: theme.bg,
 			visible: false,
 		});
 		this.bodyOuter.add(this.body);
@@ -183,7 +183,7 @@ export class ModalFrame {
 			flexDirection: "row",
 			width: "100%",
 			height: 1,
-			backgroundColor: theme.surface,
+			backgroundColor: theme.bg,
 		});
 		this.footerText = new TextRenderable(renderer, {
 			content: "",
@@ -194,7 +194,7 @@ export class ModalFrame {
 			selectable: false,
 		});
 		this.footerRightText = new TextRenderable(renderer, {
-			content: styled([{ text: options.footerRight ? `  ${options.footerRight}` : "", fg: theme.muted }]),
+			content: styled(opaqueParts([{ text: options.footerRight ? `  ${options.footerRight}` : "", fg: theme.muted }], theme.bg)),
 			wrapMode: "none",
 			selectable: false,
 		});
@@ -246,33 +246,37 @@ export class ModalFrame {
 	}
 
 	setTitle(title: string, subtitle?: string): void {
-		this.header.content = styled([{ text: title, fg: this.theme.fg, bold: true }]);
-		this.subtitleText.content = subtitle ? styled([{ text: `  ${subtitle}`, fg: this.theme.muted }]) : "";
+		this.header.content = styled(opaqueParts([{ text: title, fg: this.theme.fg, bold: true }], this.theme.bg));
+		this.subtitleText.content = subtitle
+			? styled(opaqueParts([{ text: `  ${subtitle}`, fg: this.theme.muted }], this.theme.bg))
+			: "";
 		this.subtitleText.visible = Boolean(subtitle);
 		this.requestRender();
 	}
 
 	setFooter(text: string): void {
-		this.footerText.content = text ? styled([{ text, fg: this.theme.dim }]) : "";
+		this.footerText.content = text ? styled(opaqueParts([{ text, fg: this.theme.dim }], this.theme.bg)) : "";
 		this.updateFooterRule();
 		this.requestRender();
 	}
 
 	setFooterRight(text: string): void {
-		this.footerRightText.content = text ? styled([{ text: `  ${text}`, fg: this.theme.muted }]) : "";
+		this.footerRightText.content = text
+			? styled(opaqueParts([{ text: `  ${text}`, fg: this.theme.muted }], this.theme.bg))
+			: "";
 		this.requestRender();
 	}
 
 	setStatus(text: string): void {
 		const value = text.trim();
-		this.statusText.content = value ? styled([{ text: value, fg: this.theme.accent }]) : "";
+		this.statusText.content = value ? styled(opaqueParts([{ text: value, fg: this.theme.accent }], this.theme.bg)) : "";
 		this.statusText.visible = Boolean(value);
 		this.requestRender();
 	}
 
 	/** Текст правой подписи шапки, например `[Esc skip]`. */
 	setCloseLabel(text: string): void {
-		this.closeText.content = styled([{ text, fg: this.theme.dim }]);
+		this.closeText.content = styled(opaqueParts([{ text, fg: this.theme.dim }], this.theme.bg));
 		this.requestRender();
 	}
 
@@ -352,14 +356,22 @@ export class ModalFrame {
 			width: "100%",
 			height: 1,
 			flexDirection: "row",
-			backgroundColor: background ?? this.theme.surface,
+			backgroundColor: background ?? this.theme.bg,
 		});
-		box.add(new TextRenderable(this.renderer, { content: styled(parts), wrapMode: "none", truncate: true, selectable: false }));
+		box.add(
+			new TextRenderable(this.renderer, {
+				content: styled(opaqueParts(parts, background ?? this.theme.bg)),
+				bg: background ?? this.theme.bg,
+				wrapMode: "none",
+				truncate: true,
+				selectable: false,
+			}),
+		);
 		return box;
 	}
 
 	private buildRow(row: RowView): BoxRenderable {
-		const background = row.background ?? (row.selected && !row.flat ? this.theme.userBg : this.theme.surface);
+		const background = row.background ?? (row.selected && !row.flat ? this.theme.userBg : this.theme.bg);
 		const box = new BoxRenderable(this.renderer, {
 			width: "100%",
 			height: 1,
@@ -367,7 +379,15 @@ export class ModalFrame {
 			flexDirection: "row",
 			backgroundColor: background,
 		});
-		box.add(new TextRenderable(this.renderer, { content: styled(row.parts), wrapMode: "none", truncate: true, selectable: false }));
+		box.add(
+			new TextRenderable(this.renderer, {
+				content: styled(opaqueParts(row.parts, background)),
+				bg: background,
+				wrapMode: "none",
+				truncate: true,
+				selectable: false,
+			}),
+		);
 		if (row.onPress) {
 			box.onMouseDown = () => row.onPress?.();
 		}

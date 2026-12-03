@@ -12,7 +12,7 @@ import {
 } from "@opentui/core";
 import type { LogEntry, ThemeTokens } from "../types.ts";
 import { getSheetHost } from "../../management/ui/sheet.ts";
-import { styled, truncate, type Part } from "./styled.ts";
+import { opaqueParts, styled, truncate, type Part } from "./styled.ts";
 
 /** Необязательные данные о состоянии RPC-воркера для правой панели. */
 export type RpcStatus = {
@@ -101,7 +101,7 @@ export class LogsModal {
 			paddingX: 1,
 			border: ["top"],
 			borderColor: theme.accent,
-			backgroundColor: theme.surface,
+			backgroundColor: theme.bg,
 		});
 
 		this.headerRow = new BoxRenderable(renderer, {
@@ -109,14 +109,14 @@ export class LogsModal {
 			width: "100%",
 			height: 1,
 			flexShrink: 0,
-			backgroundColor: theme.surface,
+			backgroundColor: theme.bg,
 		});
 		const titleWrap = new BoxRenderable(renderer, {
 			flexDirection: "row",
 			flexGrow: 1,
 			height: 1,
 			minWidth: 0,
-			backgroundColor: theme.surface,
+			backgroundColor: theme.bg,
 		});
 		this.header = new TextRenderable(renderer, {
 			content: "",
@@ -135,7 +135,7 @@ export class LogsModal {
 			selectable: false,
 		});
 		this.closeText = new TextRenderable(renderer, {
-			content: styled([{ text: "[Esc]", fg: theme.dim }]),
+			content: styled(opaqueParts([{ text: "[Esc]", fg: theme.dim }], theme.bg)),
 			wrapMode: "none",
 			flexShrink: 0,
 			selectable: false,
@@ -150,7 +150,7 @@ export class LogsModal {
 			flexDirection: "column",
 			width: "100%",
 			minHeight: 0,
-			backgroundColor: theme.surface,
+			backgroundColor: theme.bg,
 		});
 		this.body = new BoxRenderable(renderer, {
 			flexDirection: "column",
@@ -159,7 +159,7 @@ export class LogsModal {
 			minHeight: 0,
 			minWidth: 0,
 			overflow: "hidden",
-			backgroundColor: theme.surface,
+			backgroundColor: theme.bg,
 		});
 		this.previewRule = new BoxRenderable(renderer, {
 			flexDirection: "column",
@@ -174,7 +174,7 @@ export class LogsModal {
 			flexShrink: 0,
 			paddingLeft: 1,
 			overflow: "hidden",
-			backgroundColor: theme.surface,
+			backgroundColor: theme.bg,
 			visible: false,
 		});
 		this.bodyOuter.add(this.body);
@@ -201,17 +201,17 @@ export class LogsModal {
 			width: "100%",
 			height: 1,
 			flexShrink: 0,
-			backgroundColor: theme.surface,
+			backgroundColor: theme.bg,
 		});
 		this.footerText = new TextRenderable(renderer, {
-			content: styled([{ text: "↑/↓ · PgUp/PgDn scroll · c copy", fg: theme.dim }]),
+			content: styled(opaqueParts([{ text: "↑/↓ · PgUp/PgDn scroll · c copy", fg: theme.dim }], theme.bg)),
 			wrapMode: "none",
 			truncate: true,
 			flexGrow: 1,
 			selectable: false,
 		});
 		this.footerRightText = new TextRenderable(renderer, {
-			content: styled([{ text: "/logs", fg: theme.muted }]),
+			content: styled(opaqueParts([{ text: "/logs", fg: theme.muted }], theme.bg)),
 			wrapMode: "none",
 			flexShrink: 0,
 			selectable: false,
@@ -371,20 +371,23 @@ export class LogsModal {
 		if (this.closed) return;
 		this.clampScroll();
 		const errorCount = this.entries.filter((entry) => entry.level === "error").length;
-		this.header.content = styled([{ text: this.options.title ?? "RPC logs", fg: this.theme.fg, bold: true }]);
-		this.subtitleText.content = styled([
-			{ text: `  ${this.entries.length} lines · ${errorCount} errors`, fg: this.theme.muted },
-		]);
+		this.header.content = styled(opaqueParts([{ text: this.options.title ?? "RPC logs", fg: this.theme.fg, bold: true }], this.theme.bg));
+		this.subtitleText.content = styled(
+			opaqueParts(
+				[{ text: `  ${this.entries.length} lines · ${errorCount} errors`, fg: this.theme.muted }],
+				this.theme.bg,
+			),
+		);
 
 		const status = this.options.status?.trim() ?? "";
-		this.statusText.content = status ? styled([{ text: status, fg: this.theme.accent }]) : "";
+		this.statusText.content = status ? styled(opaqueParts([{ text: status, fg: this.theme.accent }], this.theme.bg)) : "";
 		this.statusText.visible = Boolean(status);
 
 		for (const child of this.body.getChildren()) child.destroy();
 		if (this.entries.length === 0) {
 			this.body.add(
 				new TextRenderable(this.renderer, {
-					content: styled([{ text: "No logs yet", fg: this.theme.muted }]),
+					content: styled(opaqueParts([{ text: "No logs yet", fg: this.theme.muted }], this.theme.bg)),
 					wrapMode: "none",
 					truncate: true,
 					selectable: false,
@@ -413,9 +416,17 @@ export class LogsModal {
 				width: "100%",
 				height: 1,
 				flexShrink: 0,
-				backgroundColor: this.theme.surface,
+				backgroundColor: this.theme.bg,
 			});
-			row.add(new TextRenderable(this.renderer, { content: styled(line), wrapMode: "none", truncate: true, selectable: false }));
+			row.add(
+				new TextRenderable(this.renderer, {
+					content: styled(opaqueParts(line, this.theme.bg)),
+					bg: this.theme.bg,
+					wrapMode: "none",
+					truncate: true,
+					selectable: false,
+				}),
+			);
 			row.onMouseScroll = (event: MouseEvent) => {
 				const direction = event.scroll?.direction === "up" ? -1 : event.scroll?.direction === "down" ? 1 : 0;
 				if (direction !== 0) {
@@ -437,7 +448,8 @@ export class LogsModal {
 
 		this.previewBox.add(
 			new TextRenderable(this.renderer, {
-				content: styled([{ text: "RPC summary", fg: this.theme.accent, bold: true }]),
+				content: styled(opaqueParts([{ text: "RPC summary", fg: this.theme.accent, bold: true }], this.theme.bg)),
+				bg: this.theme.bg,
 				wrapMode: "none",
 				truncate: true,
 				selectable: false,
@@ -467,10 +479,11 @@ export class LogsModal {
 			width: "100%",
 			height: 1,
 			flexShrink: 0,
-			backgroundColor: this.theme.surface,
+			backgroundColor: this.theme.bg,
 		});
 		const keyText = new TextRenderable(this.renderer, {
-			content: styled([{ text: key, fg: this.theme.muted }]),
+			content: styled(opaqueParts([{ text: key, fg: this.theme.muted }], this.theme.bg)),
+			bg: this.theme.bg,
 			wrapMode: "none",
 			truncate: true,
 			width: 13,
@@ -478,7 +491,8 @@ export class LogsModal {
 			selectable: false,
 		});
 		const valueText = new TextRenderable(this.renderer, {
-			content: styled([{ text: value, fg: valueColor ?? this.theme.fg }]),
+			content: styled(opaqueParts([{ text: value, fg: valueColor ?? this.theme.fg }], this.theme.bg)),
+			bg: this.theme.bg,
 			wrapMode: "none",
 			truncate: true,
 			flexGrow: 1,

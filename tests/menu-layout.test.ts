@@ -30,7 +30,7 @@ function clean(line: string): string {
 }
 
 function isRule(line: string): boolean {
-	return /^[─▔]+$/.test(clean(line));
+	return /^─+$/.test(clean(line));
 }
 
 function assertComposerGap(screen: readonly string[], hint: string): number {
@@ -39,7 +39,7 @@ function assertComposerGap(screen: readonly string[], hint: string): number {
 	const ruleRow = screen.findIndex((line, index) => index >= footerRow && isRule(line));
 	assert.equal(ruleRow, footerRow + 1, `composer rule must be exactly one row below ${hint}:\n${screen.join("\n")}`);
 	const glyph = clean(screen[ruleRow]!);
-	assert.match(glyph, /^▔+$/, `composer rule must use U+2594 while a sheet is open:\n${screen.join("\n")}`);
+	assert.match(glyph, /^─+$/, `composer rule must be a normal U+2500 line:\n${screen.join("\n")}`);
 	return ruleRow;
 }
 
@@ -49,9 +49,9 @@ async function assertComposerSurface(
 	hint: string,
 ): Promise<void> {
 	const ruleRow = assertComposerGap(screen, hint);
-	// `▔` рисуется в верхней восьмой клетки, фон клетки — bg, а surface
-	// заканчивается ровно на предыдущей строке.
-	assert.equal(await app.bgAt(ruleRow, 4), 0x111111, `composer rule cell must use bg below the glyph:\n${screen.join("\n")}`);
+	const footerRow = screen.findIndex((line) => line.includes(hint));
+	assert.equal(await app.bgAt(footerRow, 4), 0x111111, `sheet footer must use bg:\n${screen.join("\n")}`);
+	assert.equal(await app.bgAt(ruleRow, 4), 0x111111, `composer rule cell must use bg:\n${screen.join("\n")}`);
 }
 
 function sheetTop(screen: readonly string[], header: string): number {
@@ -96,6 +96,9 @@ test("/models: compact body, stable sheet top, no gap before composer", { timeou
 		const screen = await app.waitForText("Source", 20_000);
 		assert.ok(screen.some((line) => line.includes("Models")), screen.join("\n"));
 		assert.ok(bodyRows(screen, "↑/↓ select") <= 5, `body is too tall:\n${screen.join("\n")}`);
+		const previewRow = screen.findIndex((line) => line.includes("Thinking"));
+		assert.ok(previewRow > 0, screen.join("\n"));
+		assert.equal(await app.bgAt(previewRow, 60), 0x111111, `preview pane must use bg:\n${screen.join("\n")}`);
 		await assertComposerSurface(app, screen, "↑/↓ select");
 		const top = sheetTop(screen, "Models ");
 		await app.key("down");

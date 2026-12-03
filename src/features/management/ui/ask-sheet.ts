@@ -516,7 +516,7 @@ export class AskSheet extends ModalFrame {
 		rows.push({
 			parts: [{ text: question.question, fg: this.theme.fg, bold: true }],
 			flat: true,
-			background: this.theme.surface,
+			background: this.theme.bg,
 		});
 
 		if (question.options.length === 0) {
@@ -612,7 +612,7 @@ export class AskSheet extends ModalFrame {
 		const desired = Math.min(this.questions.length + 2, Math.max(4, Math.floor(this.renderer.height * 0.48) - 4));
 		this.setBodyHeight(desired);
 		const rows: RowView[] = [
-			{ parts: [{ text: "Review answers & submit", fg: this.theme.fg, bold: true }], flat: true, background: this.theme.surface },
+			{ parts: [{ text: "Review answers & submit", fg: this.theme.fg, bold: true }], flat: true, background: this.theme.bg },
 		];
 		this.questions.forEach((question, index) => {
 			const labels = answerLabels(this.draft(question), question);
@@ -653,7 +653,7 @@ export class AskSheet extends ModalFrame {
 		];
 		if (option.recommended) {
 			const used = parts.reduce((sum, part) => sum + part.text.length, 0);
-			parts.push({ text: padEnd("", Math.max(1, width - used - 11)) , fg: this.theme.surface });
+			parts.push({ text: padEnd("", Math.max(1, width - used - 11)) , fg: this.theme.bg });
 			parts.push({ text: "recommended", fg: this.theme.success });
 		}
 		return {
@@ -676,7 +676,7 @@ export class AskSheet extends ModalFrame {
 		];
 		if (draft.customText) {
 			const used = parts.reduce((sum, part) => sum + part.text.length, 0);
-			parts.push({ text: padEnd("", Math.max(1, width - used - Math.min(24, draft.customText.length + 2))), fg: this.theme.surface });
+			parts.push({ text: padEnd("", Math.max(1, width - used - Math.min(24, draft.customText.length + 2))), fg: this.theme.bg });
 			parts.push({ text: `"${draft.customText}"`, fg: this.theme.inlineCode });
 		}
 		return {
@@ -698,29 +698,29 @@ export class AskSheet extends ModalFrame {
 		const value = this.buffer;
 		return {
 			parts: [
-				{ text: "  ", fg: this.theme.surface },
+				{ text: "  ", fg: this.theme.bg },
 				{ text: `${label} `, fg: this.theme.accent, bold: true },
 				{ text: value, fg: this.theme.fg },
 				...(value.length === 0 ? [{ text: placeholder, fg: this.theme.dim }] : []),
 				{ text: "▏", fg: this.theme.accent },
 			],
-			background: this.theme.surface,
+			background: this.theme.bg,
 			flat: true,
 		};
 	}
 
 	private descriptionRow(question: SheetQuestion, width: number): RowView {
-		if (this.split) return { parts: [], flat: true, background: this.theme.surface };
+		if (this.split) return { parts: [], flat: true, background: this.theme.bg };
 		const option = this.cursor < question.options.length ? question.options[this.cursor] : undefined;
 		const description = option?.description;
-		if (!description) return { parts: [], flat: true, background: this.theme.surface };
+		if (!description) return { parts: [], flat: true, background: this.theme.bg };
 		return {
 			parts: [
-				{ text: "  ", fg: this.theme.surface },
+				{ text: "  ", fg: this.theme.bg },
 				{ text: padEnd(description, Math.max(1, width - 2)), fg: this.theme.muted },
 			],
 			flat: true,
-			background: this.theme.surface,
+			background: this.theme.bg,
 		};
 	}
 

@@ -16,7 +16,7 @@ test("autocomplete: sits on composer line, full top rule, descriptions, builtins
 		const footerRow = screen.findIndex((line) => line.includes("Tab complete · Enter run · Esc hide"));
 		assert.ok(footerRow > 0, text);
 		const composerRule = screen[footerRow + 1] ?? "";
-		assert.match(composerRule, /^[─▔]{40,}/, `composer line must be directly below popup:\n${text}`);
+		assert.match(composerRule, /^─{40,}/, `composer line must be directly below popup:\n${text}`);
 		assert.ok(screen[footerRow + 2]?.includes("> /"), text);
 
 		// Top border of the popup is a full-width rule, not one glyph.

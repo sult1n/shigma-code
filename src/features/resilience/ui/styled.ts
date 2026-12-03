@@ -14,6 +14,19 @@ export function color(hex: string): RGBA {
 	return value;
 }
 
+/** Пробелы с явным bg: при bg-фоне меню diff-рендер иначе оставляет старые глифы. */
+export function opaqueParts(parts: readonly Part[], background: string): Part[] {
+	const out: Part[] = [];
+	for (const part of parts) {
+		for (const token of part.text.split(/(\s+)/)) {
+			if (!token) continue;
+			const space = /^\s+$/.test(token);
+			out.push({ ...part, text: token, fg: space ? background : part.fg, bg: part.bg ?? background });
+		}
+	}
+	return out;
+}
+
 export function styled(parts: readonly Part[]): StyledText {
 	return new StyledText(
 		parts

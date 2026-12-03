@@ -8,11 +8,22 @@
 import { BoxRenderable, TextRenderable, type CliRenderer, type MouseEvent } from "@opentui/core";
 import type { PickerItem, ThemeTokens } from "../types.ts";
 import { autocompleteWindow, type AutocompleteState } from "../services/autocomplete.ts";
-import { padEnd, rule, styled, truncate, type Part } from "./styled.ts";
+import { opaqueParts, padEnd, rule, styled, truncate, type Part } from "./styled.ts";
 
 export const AUTOCOMPLETE_DEFAULT_WIDTH = 72;
 export const AUTOCOMPLETE_TITLE_WIDTH = 15;
 export const AUTOCOMPLETE_FOOTER_HINT = "Tab complete · Enter run · Esc hide";
+
+/** Пробелы с явным bg: иначе diff-рендер оставляет старые глифы под меню. */
+function opaqueText(text: string, fg: string, bg: string): Part[] {
+	const parts: Part[] = [];
+	for (const token of text.split(/(\s+)/)) {
+		if (!token) continue;
+		const space = /^\s+$/.test(token);
+		parts.push({ text: token, fg: space ? bg : fg, bg });
+	}
+	return parts;
+}
 
 /** Ширина попапа: 72 колонки или на четыре меньше renderer'а, если он уже. */
 export function autocompletePopupWidth(rendererWidth: number, preferred = AUTOCOMPLETE_DEFAULT_WIDTH): number {
@@ -59,11 +70,6 @@ export type AutocompletePopupOptions = {
 	onWheel?: (delta: number) => void;
 };
 
-/** `surface` может ещё не быть в старом наборе токенов. */
-function surfaceColor(theme: ThemeTokens): string {
-	return (theme as { surface?: string }).surface ?? theme.bg;
-}
-
 export class AutocompletePopup {
 	readonly renderer: CliRenderer;
 	readonly theme: ThemeTokens;
@@ -88,7 +94,7 @@ export class AutocompletePopup {
 			// Не рамка: только тонкая акцентная полоса слева.
 			border: ["left"],
 			borderColor: theme.accent,
-			backgroundColor: surfaceColor(theme),
+			backgroundColor: theme.bg,
 			visible: false,
 		});
 		if (options.host) {
@@ -143,12 +149,13 @@ export class AutocompletePopup {
 		// separator + rows + footer; у коробки нет верхней/нижней рамки.
 		this.root.height = items.length + 2;
 		this.layout(items.length + 2);
-		const surface = surfaceColor(this.theme);
+		const background = this.theme.bg;
 		const titleWidth = autocompleteTitleWidth(this.state.trigger.kind, items.map((item) => item.title));
 
 		const separator = new TextRenderable(this.renderer, {
 			content: rule(this.innerWidth),
 			fg: this.theme.rule,
+			bg: background,
 			height: 1,
 			width: "100%",
 			wrapMode: "none",
@@ -165,10 +172,17 @@ export class AutocompletePopup {
 				height: 1,
 				flexDirection: "row",
 				paddingX: 1,
-				backgroundColor: isSelected ? this.theme.userBg : surface,
+				backgroundColor: isSelected ? this.theme.userBg : background,
 			});
 			const parts = autocompleteRowParts(item, isSelected, this.innerWidth, this.theme, titleWidth);
-			row.add(new TextRenderable(this.renderer, { content: styled(parts), wrapMode: "none", truncate: true }));
+			row.add(
+				new TextRenderable(this.renderer, {
+					content: styled(opaqueParts(parts, isSelected ? this.theme.userBg : background)),
+					bg: isSelected ? this.theme.userBg : background,
+					wrapMode: "none",
+					truncate: true,
+				}),
+			);
 			row.onMouseDown = () => this.options.onPick?.(item, absoluteIndex);
 			row.onMouseScroll = (event: MouseEvent) => {
 				const direction = event.scroll?.direction === "up" ? -1 : event.scroll?.direction === "down" ? 1 : 0;
@@ -183,17 +197,19 @@ export class AutocompletePopup {
 			flexDirection: "row",
 			justifyContent: "space-between",
 			paddingX: 1,
-			backgroundColor: surface,
+			backgroundColor: background,
 		});
 		footer.add(
 			new TextRenderable(this.renderer, {
-				content: styled([{ text: autocompleteFooterCount(visible.selected, this.state.items.length), fg: this.theme.dim }]),
+				content: styled(opaqueText(autocompleteFooterCount(visible.selected, this.state.items.length), this.theme.dim, background)),
+				bg: background,
 				wrapMode: "none",
 			}),
 		);
 		footer.add(
 			new TextRenderable(this.renderer, {
-				content: styled([{ text: AUTOCOMPLETE_FOOTER_HINT, fg: this.theme.muted }]),
+				content: styled(opaqueText(AUTOCOMPLETE_FOOTER_HINT, this.theme.muted, background)),
+				bg: background,
 				wrapMode: "none",
 			}),
 		);
