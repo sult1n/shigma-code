@@ -171,7 +171,7 @@ export class ModalPicker extends ModalFrame {
 	}
 
 	setPageSize(size: number): void {
-		this.pageSize = Math.max(3, size);
+		this.pageSize = Math.max(1, size);
 		this.clampScroll();
 		this.render();
 	}
@@ -271,7 +271,7 @@ export class ModalPicker extends ModalFrame {
 	}
 
 	protected computePageSize(): number {
-		return Math.max(3, Math.min(this.pickerOptions.maxVisible ?? 12, this.innerHeight - 2));
+		return Math.max(1, Math.min(this.pickerOptions.maxVisible ?? 12, this.innerHeight - 2));
 	}
 
 	protected ensureFiltered(): void {
@@ -331,7 +331,7 @@ export class ModalPicker extends ModalFrame {
 		// На узком экране правой панели нет — не резервируем её высоту.
 		const previewMax = this.split ? this.maxPreviewLines() : 0;
 		const contentRows = Math.max(this.filteredValue.length + filterRows, previewMax);
-		const bodyHeight = Math.max(3, Math.min(this.maxBodyHeight, contentRows));
+		const bodyHeight = Math.max(1, Math.min(this.maxBodyHeight, contentRows));
 		this.pageSize = Math.max(1, Math.min(this.pickerOptions.maxVisible ?? 12, bodyHeight - filterRows));
 		this.clampScroll();
 		if (this.selectedValue >= this.filteredValue.length && this.filteredValue.length > 0) {
@@ -366,7 +366,7 @@ export class ModalPicker extends ModalFrame {
 			rows.push({ parts: [{ text: this.pickerOptions.emptyText ?? "Nothing found", fg: this.theme.muted }], flat: true });
 			this.setRows(rows);
 			this.setPreviewRows([]);
-			this.setBodyHeight(Math.max(3, Math.min(this.maxBodyHeight, rows.length)));
+			this.setBodyHeight(Math.max(1, Math.min(this.maxBodyHeight, rows.length)));
 			return;
 		}
 
@@ -398,7 +398,7 @@ export class ModalPicker extends ModalFrame {
 		this.setPreviewRows(this.previewRows(this.selectedItem));
 		// previewMax — максимум по всем элементам, а не только по выбранному:
 		// иначе шторка прыгает при ↑/↓.
-		this.setBodyHeight(Math.max(3, Math.min(this.maxBodyHeight, Math.max(rows.length, previewMax))));
+		this.setBodyHeight(Math.max(1, Math.min(this.maxBodyHeight, Math.max(rows.length, previewMax))));
 		this.applySplit();
 	}
 

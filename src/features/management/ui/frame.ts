@@ -242,7 +242,7 @@ export class ModalFrame {
 	get maxBodyHeight(): number {
 		if (!this.sheetMode) return Math.max(1, this.root.height - 6);
 		const chrome = 4 + (this.statusText.visible ? 1 : 0);
-		return Math.max(3, this.maxSheetHeight() - chrome);
+		return Math.max(1, this.maxSheetHeight() - chrome);
 	}
 
 	setTitle(title: string, subtitle?: string): void {
@@ -288,7 +288,7 @@ export class ModalFrame {
 			this.body.height = "auto";
 			this.previewBox.height = "auto";
 		} else {
-			const value = Math.max(3, Math.min(Math.round(height), this.maxBodyHeight));
+			const value = Math.max(1, Math.min(Math.round(height), this.maxBodyHeight));
 			this.fixedBodyHeight = value;
 			this.bodyOuter.height = value;
 			this.body.height = value;

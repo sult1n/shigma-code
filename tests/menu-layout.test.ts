@@ -142,7 +142,7 @@ test("/sessions 80x24: hidden preview does not reserve body rows", { timeout: 90
 		await app.type("/resume");
 		await app.key("enter");
 		const screen = await app.waitForText("Sessions", 20_000);
-		assert.ok(bodyRows(screen, "↑/↓ select") <= 3, `hidden preview reserved space:\n${screen.join("\n")}`);
+		assert.equal(bodyRows(screen, "↑/↓ select"), 2, `1 item must use exactly filter + row, without a blank line:\n${screen.join("\n")}`);
 		assertComposerGap(screen, "↑/↓ select");
 	} finally {
 		await app.close();

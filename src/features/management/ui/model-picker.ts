@@ -228,7 +228,7 @@ export class ModelPickerModal extends ModalPicker {
 			...this.yamlPreview().split("\n").map<RowView>((line) => ({ parts: [{ text: line, fg: this.theme.muted }], flat: true })),
 		];
 		this.setPreviewRows(preview);
-		this.setBodyHeight(Math.max(3, Math.min(this.maxBodyHeight, Math.max(rows.length, preview.length))));
+		this.setBodyHeight(Math.max(1, Math.min(this.maxBodyHeight, Math.max(rows.length, preview.length))));
 	}
 
 	private handleAddKey(key: KeyEvent): boolean {
