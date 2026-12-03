@@ -328,6 +328,14 @@ export class ModalPicker extends ModalFrame {
 		if (this.closed) return;
 		this.ensureFiltered();
 		const filterRows = this.pickerOptions.showFilter === false ? 0 : 1;
+		const total = this.itemsValue.length;
+		const shown = this.filteredValue.length;
+		const wantSplit =
+			(this.pickerOptions.split ?? Boolean(this.pickerOptions.preview)) &&
+			shown > 0 &&
+			Boolean(this.pickerOptions.preview);
+		// Пустой список и списки без preview не должны показывать одинокий `│`.
+		this.setSplit(wantSplit);
 		// На узком экране правой панели нет — не резервируем её высоту.
 		const previewMax = this.split ? this.maxPreviewLines() : 0;
 		const contentRows = Math.max(this.filteredValue.length + filterRows, previewMax);
@@ -337,8 +345,6 @@ export class ModalPicker extends ModalFrame {
 		if (this.selectedValue >= this.filteredValue.length && this.filteredValue.length > 0) {
 			this.selectedValue = this.filteredValue.length - 1;
 		}
-		const total = this.itemsValue.length;
-		const shown = this.filteredValue.length;
 		const baseTitle = this.customTitle ?? this.pickerOptions.title;
 		const baseSubtitle = this.customSubtitle ?? this.pickerOptions.subtitle;
 		const subtitle = baseSubtitle ? `${baseSubtitle} · ${shown}/${total}` : `${shown}/${total}`;
@@ -358,7 +364,7 @@ export class ModalPicker extends ModalFrame {
 								{ text: "filter...", fg: this.theme.dim },
 							],
 				flat: true,
-				background: this.theme.userBg,
+				background: this.theme.bg,
 			});
 		}
 
@@ -399,7 +405,6 @@ export class ModalPicker extends ModalFrame {
 		// previewMax — максимум по всем элементам, а не только по выбранному:
 		// иначе шторка прыгает при ↑/↓.
 		this.setBodyHeight(Math.max(1, Math.min(this.maxBodyHeight, Math.max(rows.length, previewMax))));
-		this.applySplit();
 	}
 
 	private previewRows(item: PickerItem | undefined): RowView[] {

@@ -23,6 +23,41 @@ export type RpcOptions = {
 
 const PROTOCOL_VERSION = 2;
 
+/** Число из number/строки; undefined, если значения нет или оно не число. */
+function firstNumber(...values: unknown[]): number | undefined {
+	for (const value of values) {
+		const number = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : Number.NaN;
+		if (Number.isFinite(number)) return number;
+	}
+	return undefined;
+}
+
+/** Непустая строка из первого подходящего значения. */
+function firstString(...values: unknown[]): string | undefined {
+	for (const value of values) {
+		if (typeof value === "string" && value.trim()) return value;
+	}
+	return undefined;
+}
+
+/**
+ * `CompactionResult` разных версий omp: `summary` бывает строкой или
+ * объектом `{ summary, tokensBefore, tokensAfter, method, shortSummary }`.
+ * Токены могут лежать и на верхнем уровне.
+ */
+export function parseCompactionResult(result: unknown): { summary?: string; tokensBefore?: number; tokensAfter?: number } {
+	const record = result && typeof result === "object" ? (result as Frame) : {};
+	const nested = record.summary && typeof record.summary === "object" ? (record.summary as Frame) : undefined;
+	const summary = firstString(record.summary, nested?.summary, record.shortSummary, nested?.shortSummary);
+	const tokensBefore = firstNumber(record.tokensBefore, nested?.tokensBefore, record.before, nested?.before);
+	const tokensAfter = firstNumber(record.tokensAfter, nested?.tokensAfter, record.after, nested?.after);
+	return {
+		...(summary ? { summary } : {}),
+		...(tokensBefore !== undefined ? { tokensBefore } : {}),
+		...(tokensAfter !== undefined ? { tokensAfter } : {}),
+	};
+}
+
 /** Команда джобы: из args завершившегося bash-вызова. */
 function jobCommand(frame: Frame): string {
 	const args = (frame.args ?? {}) as Frame;
@@ -73,6 +108,7 @@ export class OmpRpcBackend implements Backend {
 	private inputTotal = 0;
 	private costTotal = 0;
 	private autoCompaction?: boolean;
+	private compactionId?: string;
 	private thinkingLevel?: string;
 	private modelId?: string;
 	private mcpServers = 0;
@@ -183,7 +219,11 @@ export class OmpRpcBackend implements Backend {
 	async slash(name: string, argument: string): Promise<void> {
 		switch (name) {
 			case "compact":
-				this.send({ type: "compact", id: this.nextId("compact") });
+				this.send({
+					type: "compact",
+					...(argument.trim() ? { customInstructions: argument } : {}),
+					id: this.nextId("compact"),
+				});
 				return;
 			case "new":
 				this.send({ type: "new_session", id: this.nextId("new") });
@@ -366,6 +406,18 @@ export class OmpRpcBackend implements Backend {
 				this.emitCommands(frame.commands);
 				return;
 			}
+			case "manual_compaction_start":
+				this.beginCompaction("manual", frame);
+				return;
+			case "auto_compaction_start":
+				this.beginCompaction("auto", frame);
+				return;
+			case "manual_compaction_end":
+				this.endCompaction("manual", frame);
+				return;
+			case "auto_compaction_end":
+				this.endCompaction("auto", frame);
+				return;
 			case "todo_reminder":
 			case "todo_auto_clear":
 			case "todos_update":
@@ -500,6 +552,38 @@ export class OmpRpcBackend implements Backend {
 			default:
 				return;
 		}
+	}
+
+	/** Начало ручной/авто-компакции: один стабильный id на весь прогон. */
+	private beginCompaction(mode: "manual" | "auto", frame: Frame): void {
+		const id = this.compactionId ?? this.nextId("compact");
+		this.compactionId = id;
+		this.emit({
+			type: "compaction_start",
+			id,
+			mode,
+			...(typeof frame.reason === "string" ? { reason: frame.reason } : {}),
+			...(typeof frame.action === "string" ? { action: frame.action } : {}),
+			at: Date.now(),
+		});
+	}
+
+	/** Конец компакции: результат + перезапрос состояния для инфобара. */
+	private endCompaction(mode: "manual" | "auto", frame: Frame): void {
+		const id = this.compactionId ?? this.nextId("compact");
+		this.compactionId = undefined;
+		const parsed = parseCompactionResult(frame.result);
+		this.emit({
+			type: "compaction_end",
+			id,
+			mode,
+			...parsed,
+			...(frame.aborted === true ? { aborted: true } : {}),
+			...(frame.skipped === true ? { skipped: true } : {}),
+			...(typeof frame.errorMessage === "string" && frame.errorMessage ? { error: frame.errorMessage } : {}),
+			at: Date.now(),
+		});
+		this.send({ type: "get_state", id: this.nextId("state") });
 	}
 
 	/** `available_commands_update` / ответ `get_available_commands` → каталог для `/`. */

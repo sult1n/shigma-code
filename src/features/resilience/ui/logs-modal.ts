@@ -98,7 +98,6 @@ export class LogsModal {
 			maxHeight: maxSheetHeight,
 			left: this.sheetMode ? undefined : 0,
 			top: this.sheetMode ? undefined : Math.max(0, renderer.height - Math.max(MIN_HEIGHT, maxSheetHeight)),
-			paddingX: 1,
 			border: ["top"],
 			borderColor: theme.accent,
 			backgroundColor: theme.bg,
@@ -109,6 +108,7 @@ export class LogsModal {
 			width: "100%",
 			height: 1,
 			flexShrink: 0,
+			paddingX: 1,
 			backgroundColor: theme.bg,
 		});
 		const titleWrap = new BoxRenderable(renderer, {
@@ -187,6 +187,7 @@ export class LogsModal {
 			wrapMode: "none",
 			truncate: true,
 			flexShrink: 0,
+			paddingX: 1,
 			selectable: false,
 		});
 		this.statusText.visible = false;
@@ -201,6 +202,7 @@ export class LogsModal {
 			width: "100%",
 			height: 1,
 			flexShrink: 0,
+			paddingX: 1,
 			backgroundColor: theme.bg,
 		});
 		this.footerText = new TextRenderable(renderer, {
@@ -231,6 +233,12 @@ export class LogsModal {
 		this.onResize = () => {
 			this.layout();
 			this.render();
+			setTimeout(() => {
+				if (!this.closed) {
+					this.layout();
+					this.render();
+				}
+			}, 0).unref?.();
 		};
 		renderer.on("resize", this.onResize);
 		this.layout();
@@ -388,6 +396,7 @@ export class LogsModal {
 			this.body.add(
 				new TextRenderable(this.renderer, {
 					content: styled(opaqueParts([{ text: "No logs yet", fg: this.theme.muted }], this.theme.bg)),
+					paddingX: 1,
 					wrapMode: "none",
 					truncate: true,
 					selectable: false,
@@ -416,6 +425,7 @@ export class LogsModal {
 				width: "100%",
 				height: 1,
 				flexShrink: 0,
+				paddingX: 1,
 				backgroundColor: this.theme.bg,
 			});
 			row.add(
@@ -479,6 +489,7 @@ export class LogsModal {
 			width: "100%",
 			height: 1,
 			flexShrink: 0,
+			paddingX: 1,
 			backgroundColor: this.theme.bg,
 		});
 		const keyText = new TextRenderable(this.renderer, {
@@ -510,7 +521,7 @@ export class LogsModal {
 	}
 
 	private updateFooterRule(): void {
-		const width = Math.max(1, (this.sheetMode ? this.renderer.width : this.innerWidth()) - 2);
+		const width = Math.max(1, this.sheetMode ? this.renderer.width : this.root.width);
 		this.footerRule.content = styled([{ text: "─".repeat(width), fg: this.theme.rule }]);
 	}
 }

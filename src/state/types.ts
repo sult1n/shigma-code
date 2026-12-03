@@ -34,6 +34,26 @@ export type BackendEvent =
 			type: "commands_update";
 			commands: { name: string; source?: string; aliases?: string[]; description?: string }[];
 	  }
+	| {
+			type: "compaction_start";
+			id: string;
+			mode: "manual" | "auto";
+			reason?: string;
+			action?: string;
+			at: number;
+	  }
+	| {
+			type: "compaction_end";
+			id: string;
+			mode: "manual" | "auto";
+			tokensBefore?: number;
+			tokensAfter?: number;
+			summary?: string;
+			aborted?: boolean;
+			skipped?: boolean;
+			error?: string;
+			at: number;
+	  }
 	| { type: "todos_update"; phases: TodoPhase[] }
 	| { type: "subagent_update"; agent: SubagentInfo }
 	| { type: "job_update"; job: JobInfo }

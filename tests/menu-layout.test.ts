@@ -33,6 +33,22 @@ function isRule(line: string): boolean {
 	return /^─+$/.test(clean(line));
 }
 
+/** Правило должно начинаться в колонке 0 и доходить до последней колонки. */
+function assertFullWidthRule(line: string, width: number, label: string): void {
+	assert.equal(line[0], "─", `${label} must start at x=0 (len=${line.length}):\n${line}`);
+	assert.equal(line[width - 1], "─", `${label} must reach x=${width - 1} (len=${line.length}):\n${line}`);
+}
+
+function assertSheetRules(app: ReturnType<typeof startPty>, screen: readonly string[], header: string): void {
+	const hintRow = screen.findIndex((line) => line.includes("↑/↓"));
+	assert.ok(hintRow > 0, `footer hint missing:\n${screen.join("\n")}`);
+	const footerRuleRow = hintRow - 1;
+	assert.ok(isRule(screen[footerRuleRow] ?? ""), `sheet footer rule missing:\n${screen.join("\n")}`);
+	assertFullWidthRule(screen[footerRuleRow]!, app.cols, "sheet footer rule");
+	const top = sheetTop(screen, header);
+	assertFullWidthRule(screen[top]!, app.cols, "sheet top accent");
+}
+
 function assertComposerGap(screen: readonly string[], hint: string): number {
 	const footerRow = screen.findIndex((line) => line.includes(hint));
 	assert.ok(footerRow >= 0, `${hint} is not visible:\n${screen.join("\n")}`);
@@ -52,6 +68,7 @@ async function assertComposerSurface(
 	const footerRow = screen.findIndex((line) => line.includes(hint));
 	assert.equal(await app.bgAt(footerRow, 4), 0x111111, `sheet footer must use bg:\n${screen.join("\n")}`);
 	assert.equal(await app.bgAt(ruleRow, 4), 0x111111, `composer rule cell must use bg:\n${screen.join("\n")}`);
+	assertFullWidthRule(screen[ruleRow]!, app.cols, "composer rule");
 }
 
 function sheetTop(screen: readonly string[], header: string): number {
@@ -96,6 +113,7 @@ test("/models: compact body, stable sheet top, no gap before composer", { timeou
 		const screen = await app.waitForText("Source", 20_000);
 		assert.ok(screen.some((line) => line.includes("Models")), screen.join("\n"));
 		assert.ok(bodyRows(screen, "↑/↓ select") <= 5, `body is too tall:\n${screen.join("\n")}`);
+		assertSheetRules(app, screen, "Models ");
 		const previewRow = screen.findIndex((line) => line.includes("Thinking"));
 		assert.ok(previewRow > 0, screen.join("\n"));
 		assert.equal(await app.bgAt(previewRow, 60), 0x111111, `preview pane must use bg:\n${screen.join("\n")}`);
@@ -121,6 +139,12 @@ test("/sessions 1 item: compact body and no gap before composer", { timeout: 90_
 		const screen = await app.waitForText("Directory", 20_000);
 		assert.ok(screen.some((line) => line.includes("Sessions")), screen.join("\n"));
 		assert.ok(bodyRows(screen, "↑/↓ select") <= 5, `body is too tall for 1 item:\n${screen.join("\n")}`);
+		assertSheetRules(app, screen, "Sessions ");
+		const filterRow = screen.findIndex((line) => line.includes("> filter..."));
+		const selectedRow = screen.findIndex((line, index) => index > filterRow && line.includes("▸"));
+		assert.ok(filterRow > 0 && selectedRow > filterRow, screen.join("\n"));
+		assert.equal(await app.bgAt(filterRow, 4), 0x111111, `filter row must use neutral bg:\n${screen.join("\n")}`);
+		assert.equal(await app.bgAt(selectedRow, 4), 0x3e3e3e, `selected row must use userBg:\n${screen.join("\n")}`);
 		await assertComposerSurface(app, screen, "↑/↓ select");
 	} finally {
 		await app.close();
@@ -237,7 +261,14 @@ test("/mcp 0 servers 80x24: no blank row between sheet footer and composer", { t
 		await app.key("enter");
 		const screen = await app.waitForText("No MCP servers configured", 20_000);
 		assert.equal(bodyRows(screen, "↑/↓ select"), 2, `empty MCP picker must be filter + empty row:\n${screen.join("\n")}`);
-		assertComposerGap(screen, "↑/↓ select");
+		assertSheetRules(app, screen, "MCP ");
+		const emptyRow = screen.findIndex((line) => line.includes("No MCP servers configured"));
+		assert.ok(emptyRow > 0, screen.join("\n"));
+		assert.equal(screen[emptyRow]!.indexOf("No MCP servers configured"), 1, `empty text must keep the 1-space body indent:\n${screen.join("\n")}`);
+		const hintRow = screen.findIndex((line) => line.includes("↑/↓ select"));
+		const top = sheetTop(screen, "MCP ");
+		assert.ok(!screen.slice(top + 1, hintRow).some((line) => line.includes("│")), `empty MCP must not draw a split divider:\n${screen.join("\n")}`);
+		await assertComposerSurface(app, screen, "↑/↓ select");
 	} finally {
 		await app.close();
 	}

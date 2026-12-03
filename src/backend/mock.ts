@@ -297,6 +297,7 @@ export class MockBackend implements Backend {
 	private started = false;
 	private shellCounter = 0;
 	private aborted = false;
+	private compactingId?: string;
 
 	start(): void {
 		this.started = true;
@@ -334,6 +335,11 @@ export class MockBackend implements Backend {
 	abort(): void {
 		this.aborted = true;
 		this.clearTimers();
+		const id = this.compactingId;
+		this.compactingId = undefined;
+		if (id) {
+			this.emit({ type: "compaction_end", id, mode: "manual", aborted: true, error: "cancelled", at: Date.now() });
+		}
 	}
 
 	/** `!cmd` в mock: тулз-строка + детерминированный результат. */
@@ -352,6 +358,8 @@ export class MockBackend implements Backend {
 		const backend = this;
 		const listeners = new Set<(frame: Record<string, unknown>) => void>();
 		let fresh = false;
+		let mockContextUsed = 1200;
+		let compactCounter = 0;
 		const emit = (frame: Record<string, unknown>) => {
 			for (const listener of listeners) listener(frame);
 		};
@@ -392,6 +400,7 @@ export class MockBackend implements Backend {
 						model: { provider: "demo", id: "demo-model", name: "Demo Model" },
 						thinkingLevel: "high",
 						thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"],
+						contextUsage: { tokens: mockContextUsed, contextWindow: 128_000 },
 						autoCompactionEnabled: true,
 						sessionId: fresh ? "mock-new-session" : "mock-demo-session",
 						sessionFile: fresh
@@ -429,6 +438,37 @@ export class MockBackend implements Backend {
 				case "handoff":
 					reply({ savedPath: "/tmp/shigma-handoff.jsonl" });
 					return;
+				case "compact": {
+					const id = `compact-mock-${++compactCounter}`;
+					const summary = "Compacted mock conversation: earlier turns were summarized.";
+					mockContextUsed = 12_300;
+					reply({ summary, tokensBefore: 12_300, tokensAfter: 4_100 });
+					// `SHIGMA_MOCK_COMPACT=1` — сценарий для PTY: живая строка и
+					// тул-блок компакции без запуска omp.
+					if (process.env.SHIGMA_MOCK_COMPACT) {
+						backend.compactingId = id;
+						backend.timers.push(
+							setTimeout(() => {
+								backend.emit({ type: "compaction_start", id, mode: "manual", at: Date.now() });
+							}, 50),
+							setTimeout(() => {
+								backend.compactingId = undefined;
+								mockContextUsed = 4_100;
+								backend.emit({
+									type: "compaction_end",
+									id,
+									mode: "manual",
+									tokensBefore: 12_300,
+									tokensAfter: 4_100,
+									summary,
+									at: Date.now(),
+								});
+								backend.emit({ type: "state_update", state: { contextUsed: 4_100, contextWindow: 128_000 } });
+							}, 400),
+						);
+					}
+					return;
+				}
 				case "new_session":
 					fresh = true;
 					reply({ sessionId: "mock-new-session", sessionFile: "/tmp/mock-new-session.jsonl" });

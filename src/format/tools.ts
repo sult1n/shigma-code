@@ -165,6 +165,23 @@ function lineRange(args: Record<string, unknown>): string | undefined {
 	return undefined;
 }
 
+function tokenNumber(value: unknown): number | undefined {
+	const number = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : Number.NaN;
+	return Number.isFinite(number) && number >= 0 ? number : undefined;
+}
+
+/** Компактное число токенов для строки компакции: `12.3k`, `4.1k`, `1.0M`. */
+function compactTokens(value: number): string {
+	if (value < 1000) return `${Math.round(value)}`;
+	if (value < 1_000_000) {
+		const thousands = value / 1000;
+		const rounded = Math.round(thousands * 10) / 10;
+		return thousands < 100 ? `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}k` : `${Math.round(thousands)}k`;
+	}
+	if (value !== 1_000_000 && value < 1_050_000) return `${Math.round(value / 1000)}k`;
+	return `${(value / 1_000_000).toFixed(1)}M`;
+}
+
 /** `● Read ~/.zshrc (lines 110–118)` */
 export function summarizeTool(name: string, args: unknown, details?: unknown, status?: string): ToolSummary {
 	const a = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
@@ -217,6 +234,20 @@ export function summarizeTool(name: string, args: unknown, details?: unknown, st
 	if (tool === "glob" || tool === "find" || tool === "ls") {
 		const pattern = clip(str(a, "pattern", "glob", "path") ?? "?");
 		return { label: `Listed ${shortenHome(pattern)}`, kind: "search" };
+	}
+
+	if (tool === "compact") {
+		if (status === "pending") return { label: "Compacting context", kind: "other", detail: "esc to cancel" };
+		const record = (details && typeof details === "object" ? details : {}) as Record<string, unknown>;
+		const before = tokenNumber(a.before ?? a.tokensBefore ?? record.before ?? record.tokensBefore);
+		const after = tokenNumber(a.after ?? a.tokensAfter ?? record.after ?? record.tokensAfter);
+		let label = "Compacted context";
+		if (before !== undefined && after !== undefined) label += ` (${compactTokens(before)} → ${compactTokens(after)})`;
+		else if (before !== undefined) label += ` (${compactTokens(before)} tokens)`;
+		if (record.aborted === true) return { label, kind: "other", detail: "cancelled" };
+		if (record.skipped === true) return { label, kind: "other", detail: "skipped" };
+		if (record.error !== undefined || status === "error") return { label, kind: "other", detail: "failed" };
+		return { label, kind: "other" };
 	}
 
 	const payload = str(a, "path", "file_path", "command", "query", "pattern");

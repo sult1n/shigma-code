@@ -127,7 +127,7 @@ async function main(): Promise<void> {
 		return;
 	}
 	if (args.version) {
-		console.log("shigma code 19.4.9");
+		console.log("shigma code 19.5.0");
 		return;
 	}
 	if (args.errors.length > 0) {
@@ -178,7 +178,7 @@ async function main(): Promise<void> {
 	const app = new App(
 		renderer,
 		theme,
-		{ version: "19.4.9", cwd: args.cwd },
+		{ version: "19.5.0", cwd: args.cwd },
 		{
 			onSubmit: (text) => void submit(text),
 			onAbort: () => {
@@ -396,6 +396,7 @@ async function main(): Promise<void> {
 	let lastTurnStartedAt: number | undefined;
 	let shellRunning = false;
 	let streaming = false;
+	let compacting = false;
 	let lastEsc = 0;
 
 	// ── живая строка генерации ───────────────────────────────────────────────
@@ -445,6 +446,13 @@ async function main(): Promise<void> {
 
 	function cancelWork(): void {
 		endGeneration();
+		if (compacting) {
+			compacting = false;
+			streaming = false;
+			backend.abort();
+			app.setNotice("Cancelled");
+			return;
+		}
 		if (shellRunning) {
 			backend.abortShell?.();
 			shellRunning = false;
@@ -467,7 +475,11 @@ async function main(): Promise<void> {
 	/** Ctrl+C по матрице resilience: copy → abort → clear input → exit. */
 	function handleCtrlC(): void {
 		performCtrlC(
-			{ selectionText: app.hasSelection() ? app.selectedText() : "", isStreaming: streaming || shellRunning, inputText: app.getInput() },
+			{
+				selectionText: app.hasSelection() ? app.selectedText() : "",
+				isStreaming: streaming || shellRunning || compacting,
+				inputText: app.getInput(),
+			},
 			{
 				copy: (text) => copyText(text, { env: process.env }),
 				clearSelection: () => app.clearSelection(),
@@ -679,13 +691,26 @@ async function main(): Promise<void> {
 				}
 				return;
 			}
-			case "compact":
-				if (backend.name === "mock") {
-					app.setNotice(`/${name}: unavailable in mock mode`);
+			case "compact": {
+				if (streaming || shellRunning || compacting) {
+					app.setNotice("Wait for the current response or press Esc to cancel");
 					return;
 				}
-				await (backend as OmpRpcBackend).slash(name, argument);
+				if (backend.name === "mock" && !process.env.SHIGMA_MOCK_COMPACT) {
+					app.setNotice(`/${name}: unavailable in mock mode (set SHIGMA_MOCK_COMPACT=1)`);
+					return;
+				}
+				compacting = true;
+				beginGeneration("Compacting context");
+				try {
+					await actions.compact(argument.trim() || undefined);
+				} catch (error) {
+					compacting = false;
+					endGeneration();
+					app.setNotice(`Compact failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
 				return;
+			}
 			default:
 				app.setNotice(`Unknown command /${name}`);
 		}
@@ -795,7 +820,7 @@ async function main(): Promise<void> {
 				app.clearSelection();
 				return;
 			}
-			if (streaming || shellRunning) {
+			if (streaming || shellRunning || compacting) {
 				cancelWork();
 				return;
 			}
@@ -924,6 +949,7 @@ async function main(): Promise<void> {
 	}
 
 	const bindBackend = (instance: Backend): void => {
+		const finishedCompactions = new Set<string>();
 		instance.onEvent((event) => {
 			if (event.type === "thinking_delta") addGenerationTokens(event.delta);
 			if (event.type === "assistant_text") addGenerationTokens(event.delta);
@@ -966,6 +992,69 @@ async function main(): Promise<void> {
 				case "assistant_end":
 					streaming = false;
 					break;
+				case "compaction_start": {
+					compacting = true;
+					if (!streaming || event.mode === "manual") beginGeneration("Compacting context");
+					else generationAction = "Compacting context";
+					const id = `compact:${event.id}`;
+					if (!state.blocks.some((block) => block.id === id)) {
+						state = applyEvent(state, { type: "tool_call", id, name: "compact", args: { mode: event.mode } });
+					}
+					break;
+				}
+				case "compaction_end": {
+					compacting = false;
+					if (event.mode === "manual" || !streaming) endGeneration();
+					else generationAction = "Thinking";
+					if (event.error) app.setNotice(`Compact failed: ${event.error}`);
+					else if (event.aborted) app.setNotice("Compaction cancelled");
+					else if (event.skipped) app.setNotice("Nothing to compact");
+					if (finishedCompactions.has(event.id)) break;
+					finishedCompactions.add(event.id);
+					const id = `compact:${event.id}`;
+					const before = event.tokensBefore;
+					const summary = event.summary ?? "";
+					// get_state обновляет инфобар и, если omp не отдал tokensAfter,
+					// даёт его из свежего contextUsage.
+					void (async () => {
+						let after = event.tokensAfter;
+						try {
+							const snapshot = await actions.getState();
+							const mapped = sessionStateFromSnapshot(snapshot, args.cwd);
+							if (after === undefined) after = mapped.contextUsed;
+							state = { ...state, session: { ...state.session, ...mapped } };
+						} catch {
+							// backend уже сам запросил get_state после события
+						}
+						const details = {
+							mode: event.mode,
+							before,
+							after,
+							tokensBefore: before,
+							tokensAfter: after,
+							summary,
+							...(event.aborted ? { aborted: true } : {}),
+							...(event.skipped ? { skipped: true } : {}),
+							...(event.error ? { error: event.error } : {}),
+						};
+						state = applyEvent(state, {
+							type: "tool_call",
+							id,
+							name: "compact",
+							args: { mode: event.mode, before, after },
+						});
+						state = applyEvent(state, {
+							type: "tool_result",
+							id,
+							ok: !event.aborted && !event.error,
+							output: summary,
+							details,
+						});
+						search.setBlocks(state.blocks);
+						app.setState(state);
+					})();
+					break;
+				}
 				case "turn_metrics":
 					streaming = false;
 					endGeneration();

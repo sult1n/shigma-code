@@ -5,9 +5,9 @@
  * разбирается `@xterm/headless`: получаем реальную сетку, цвета ячеек и
  * историю OSC 52.
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -44,6 +44,7 @@ const { Terminal } = require("@xterm/headless") as {
 			};
 		};
 		write(data: string, callback?: () => void): void;
+		resize(cols: number, rows: number): void;
 		dispose(): void;
 	};
 };
@@ -91,6 +92,8 @@ export type BootOptions = {
 export type PtySession = {
 	readonly cols: number;
 	readonly rows: number;
+	/** Изменить размер PTY приложения и сетки @xterm/headless. */
+	resize(cols: number, rows: number): Promise<void>;
 	key(name: string): Promise<void>;
 	type(text: string): Promise<void>;
 	click(col: number, row: number): Promise<void>;
@@ -114,9 +117,68 @@ export type PtySession = {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Непосредственные дети процесса из procfs. */
+function readChildren(pid: number): number[] {
+	try {
+		return readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8")
+			.trim()
+			.split(/\s+/)
+			.filter(Boolean)
+			.map(Number)
+			.filter((value) => Number.isInteger(value) && value > 0);
+	} catch {
+		return [];
+	}
+}
+
+function readComm(pid: number): string | undefined {
+	try {
+		return readFileSync(`/proc/${pid}/comm`, "utf8").trim();
+	} catch {
+		return undefined;
+	}
+}
+
+function readFd(pid: number, fd: number): string | undefined {
+	try {
+		return readlinkSync(`/proc/${pid}/fd/${fd}`);
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * `script` запускает `sh -c "...; node ..."`, поэтому node — не прямой ребёнок,
+ * а потомок. Ищем его рекурсивно: сначала по comm=node и PTY в fd, затем по
+ * любому PTY-потомку (на случай, если node заменил shell через exec).
+ */
+function findAppProcess(rootPid: number | undefined): { pid: number; pts: string } | undefined {
+	if (!rootPid) return undefined;
+	const descendants: number[] = [];
+	const queue = readChildren(rootPid);
+	while (queue.length > 0) {
+		const pid = queue.shift()!;
+		if (descendants.includes(pid)) continue;
+		descendants.push(pid);
+		queue.push(...readChildren(pid));
+	}
+
+	let nodePid: number | undefined;
+	let fallback: { pid: number; pts: string } | undefined;
+	for (const pid of descendants) {
+		const pts = [readFd(pid, 0), readFd(pid, 1), readFd(pid, 2)].find((fd) => fd?.startsWith("/dev/pts/"));
+		const isNode = readComm(pid) === "node";
+		if (isNode && pts) return { pid, pts };
+		if (isNode && nodePid === undefined) nodePid = pid;
+		if (pts && fallback === undefined) fallback = { pid, pts };
+	}
+	if (nodePid !== undefined && fallback) return { pid: nodePid, pts: fallback.pts };
+	return fallback;
+}
+
 export function startPty(options: BootOptions): PtySession {
-	const cols = options.cols;
-	const rows = options.rows;
+	let cols = options.cols;
+	let rows = options.rows;
 	const configRoot = mkdtempSync(join(tmpdir(), "shigma-e2e-"));
 	const appLine = `stty rows ${rows} cols ${cols} 2>/dev/null; node --experimental-ffi --experimental-strip-types src/main.ts --mock --cwd ${options.cwd}`;
 	const child: ChildProcess = spawn("script", ["-qf", "/dev/null", "-c", appLine], {
@@ -168,7 +230,10 @@ export function startPty(options: BootOptions): PtySession {
 		const result: string[] = [];
 		for (let row = 0; row < rows; row += 1) {
 			const line = buffer.getLine(buffer.viewportY + row);
-			result.push(line ? line.translateToString(true) : "");
+			// Alternate-screen buffer не рефлоуится при resize: старые ячейки
+			// за пределами новой ширины остаются в строке. Видимая сетка —
+			// только текущие cols, поэтому обрезаем по ним.
+			result.push(line ? line.translateToString(true, 0, cols) : "");
 		}
 		return result;
 	}
@@ -195,8 +260,30 @@ export function startPty(options: BootOptions): PtySession {
 	}
 
 	const session: PtySession = {
-		cols,
-		rows,
+		get cols() {
+			return cols;
+		},
+		get rows() {
+			return rows;
+		},
+		async resize(nextCols, nextRows) {
+			if (!Number.isInteger(nextCols) || !Number.isInteger(nextRows) || nextCols < 1 || nextRows < 1) {
+				throw new Error(`invalid terminal size ${nextCols}x${nextRows}`);
+			}
+			const target = findAppProcess(child.pid);
+			if (!target) throw new Error("cannot locate node app process under script");
+			execFileSync("stty", ["-F", target.pts, "rows", String(nextRows), "cols", String(nextCols)], {
+				timeout: 2_000,
+			});
+			process.kill(target.pid, "SIGWINCH");
+			terminal.resize(nextCols, nextRows);
+			cols = nextCols;
+			rows = nextRows;
+			// Дать рендереру обработать SIGWINCH (у @opentui debounce 100 мс)
+			// и перерисовать экран до того, как тест начнёт читать сетку.
+			await sleep(250);
+			await refresh();
+		},
 		async key(name) {
 			const sequence = KEY_SEQUENCES[name] ?? (name.length === 1 ? name : undefined);
 			if (!sequence) throw new Error(`unknown key ${name}`);
@@ -211,26 +298,36 @@ export function startPty(options: BootOptions): PtySession {
 			await sleep(150);
 		},
 		async click(col, row) {
-			child.stdin?.write(`\x1b[<0;${col};${row}M`);
+			const safeCol = Math.max(1, Math.min(cols, col));
+			const safeRow = Math.max(1, Math.min(rows, row));
+			child.stdin?.write(`\x1b[<0;${safeCol};${safeRow}M`);
 			await sleep(40);
-			child.stdin?.write(`\x1b[<0;${col};${row}m`);
+			child.stdin?.write(`\x1b[<0;${safeCol};${safeRow}m`);
 			await sleep(250);
 		},
 		async drag(startCol, startRow, endCol, endRow) {
-			child.stdin?.write(`\x1b[<0;${startCol};${startRow}M`);
+			const clampCol = (value: number) => Math.max(1, Math.min(cols, value));
+			const clampRow = (value: number) => Math.max(1, Math.min(rows, value));
+			const fromCol = clampCol(startCol);
+			const fromRow = clampRow(startRow);
+			const toCol = clampCol(endCol);
+			const toRow = clampRow(endRow);
+			const midCol = clampCol(Math.round((fromCol + toCol) / 2));
+			const midRow = clampRow(Math.round((fromRow + toRow) / 2));
+			child.stdin?.write(`\x1b[<0;${fromCol};${fromRow}M`);
 			await sleep(50);
-			const midCol = Math.round((startCol + endCol) / 2);
-			const midRow = Math.round((startRow + endRow) / 2);
 			child.stdin?.write(`\x1b[<32;${midCol};${midRow}M`);
 			await sleep(50);
-			child.stdin?.write(`\x1b[<32;${endCol};${endRow}M`);
+			child.stdin?.write(`\x1b[<32;${toCol};${toRow}M`);
 			await sleep(50);
-			child.stdin?.write(`\x1b[<0;${endCol};${endRow}m`);
+			child.stdin?.write(`\x1b[<0;${toCol};${toRow}m`);
 			await sleep(350);
 		},
 		async scroll(col, row, direction) {
 			const button = direction === "up" ? 64 : 65;
-			child.stdin?.write(`\x1b[<${button};${col};${row}M`);
+			const safeCol = Math.max(1, Math.min(cols, col));
+			const safeRow = Math.max(1, Math.min(rows, row));
+			child.stdin?.write(`\x1b[<${button};${safeCol};${safeRow}M`);
 			await sleep(200);
 		},
 		lines,
@@ -250,6 +347,7 @@ export function startPty(options: BootOptions): PtySession {
 		},
 		async bgAt(row, col) {
 			await refresh();
+			if (row < 0 || row >= rows || col < 0 || col >= cols) return undefined;
 			const buffer = terminal.buffer.active;
 			const line = buffer.getLine(buffer.viewportY + row);
 			const cell = line?.getCell(col, buffer.getNullCell()) as
@@ -260,6 +358,7 @@ export function startPty(options: BootOptions): PtySession {
 		},
 		async bgCount(row, color) {
 			await refresh();
+			if (row < 0 || row >= rows) return 0;
 			const buffer = terminal.buffer.active;
 			const line = buffer.getLine(buffer.viewportY + row);
 			const nullCell = buffer.getNullCell();

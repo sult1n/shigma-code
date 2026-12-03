@@ -1,0 +1,151 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { Block, UiState } from "../src/state/types.ts";
+import { BUILTIN_THEMES } from "../src/themes/builtin.ts";
+import { buildTranscriptLines, renderMarkdownLines, type ViewLine } from "../src/ui/transcript.ts";
+
+const colors = BUILTIN_THEMES["claude-dark"]!.colors;
+
+function state(blocks: Block[]): UiState {
+	return {
+		blocks,
+		session: {},
+		todos: [],
+		subagents: [],
+		jobs: [],
+		dockExpanded: false,
+		defaultToolsExpanded: false,
+		defaultThinkingExpanded: false,
+		steering: [],
+		followUp: [],
+	};
+}
+
+function assistant(id: string, text: string): Block {
+	return {
+		kind: "assistant",
+		id,
+		text,
+		startedAt: 0,
+		metrics: {
+			mode: "default",
+			model: "deepseek-v4",
+			durationMs: 1200,
+			outputTokens: 100,
+			contextUsed: 1000,
+			contextLimit: 128000,
+		},
+	};
+}
+
+function isSpacer(line: ViewLine | undefined): boolean {
+	return line?.kind === "spacer";
+}
+
+function assertNoDoubleSpacers(lines: readonly ViewLine[]): void {
+	for (let index = 1; index < lines.length; index += 1) {
+		assert.ok(
+			!(isSpacer(lines[index - 1]) && isSpacer(lines[index])),
+			`double spacer at rows ${index - 1}-${index}:\n${lines.map((line) => line.text).join("\n")}`,
+		);
+	}
+}
+
+test("assistant: exactly one blank line before and after the footer", () => {
+	const lines = buildTranscriptLines(state([assistant("a1", "first paragraph\n\nsecond paragraph")]), colors, 80);
+	const footerIndex = lines.findIndex((line) => line.text.includes("└ shigma code"));
+
+	assert.ok(footerIndex > 1, lines.map((line) => line.text).join("\n"));
+	assert.equal(lines[footerIndex - 1]?.kind, "spacer", "one blank before footer");
+	assert.notEqual(lines[footerIndex - 2]?.kind, "spacer", "no double blank before footer");
+	assert.equal(lines[footerIndex + 1]?.kind, "spacer", "one blank after footer");
+	assert.equal(footerIndex + 1, lines.length - 1, "trailing footer spacer is the last row");
+	assertNoDoubleSpacers(lines);
+});
+
+test("assistant: blank line before first content is preserved once", () => {
+	const lines = buildTranscriptLines(state([assistant("a1", "hello")]), colors, 80);
+	const firstContent = lines.findIndex((line) => line.kind === "assistant");
+
+	assert.equal(firstContent, 1, "one lead spacer before the answer");
+	assert.equal(lines[0]?.kind, "spacer");
+	assert.equal(lines[1]?.text, "● hello");
+});
+
+test("markdown: blanks between paragraphs, code fences, tables and lists", () => {
+	const rendered = renderMarkdownLines(
+		[
+			"alpha",
+			"",
+			"beta",
+			"",
+			"```ts",
+			"const x = 1;",
+			"```",
+			"",
+			"| Name | Value |",
+			"| --- | --- |",
+			"| a | 1 |",
+			"",
+			"- one",
+			"- two",
+		].join("\n"),
+		colors,
+	);
+	const texts = rendered.map((parts) => parts.map((part) => part.text).join(""));
+
+	assert.equal(rendered[0]?.length === 0, false, "no leading spacer");
+	assert.equal(rendered[rendered.length - 1]?.length === 0, false, "no trailing spacer");
+	assert.equal(texts.filter((text) => text === "").length, 4, texts.join("\n"));
+
+	const indexOf = (needle: string) => {
+		const index = texts.findIndex((text) => text.includes(needle));
+		assert.ok(index >= 0, `${needle} missing`);
+		return index;
+	};
+	const spacerBefore = (needle: string) => {
+		const index = indexOf(needle);
+		assert.ok(index > 0, `${needle} missing`);
+		assert.equal(rendered[index - 1]?.length, 0, `${needle} needs a blank before it`);
+	};
+	const spacerAfter = (needle: string) => {
+		const index = indexOf(needle);
+		assert.ok(index < rendered.length - 1, `${needle} missing`);
+		assert.equal(rendered[index + 1]?.length, 0, `${needle} needs a blank after it`);
+	};
+
+	spacerBefore("beta");
+	spacerAfter("beta");
+	spacerBefore("const x = 1;");
+	spacerAfter("const x = 1;");
+	spacerBefore("Name");
+	const tableRows = texts.map((text, index) => ({ text, index })).filter((entry) => entry.text.includes("│"));
+	assert.equal(tableRows.length, 2, "no blanks inside table rows");
+	assert.equal(tableRows[1]!.index, tableRows[0]!.index + 1, "table rows stay packed");
+	assert.equal(rendered[tableRows[1]!.index + 1]?.length, 0, "blank after table");
+	assert.ok(!texts.includes("---"));
+
+	// list items stay packed together
+	spacerBefore("- one");
+	assert.equal(indexOf("- two"), indexOf("- one") + 1);
+});
+
+test("markdown: consecutive blocks never produce double blank lines", () => {
+	const lines = buildTranscriptLines(
+		state([
+			assistant("a1", "answer\n\nmore"),
+			{ kind: "user", id: "u1", text: "next" },
+			assistant("a2", "again"),
+		]),
+		colors,
+		80,
+	);
+	const footerIndex = lines.findIndex((line) => line.text.includes("└ shigma code"));
+	const userIndex = lines.findIndex((line) => line.text === "> next");
+	const secondFooterIndex = lines.findIndex((line, index) => index > userIndex && line.text.includes("└ shigma code"));
+
+	assert.ok(footerIndex > 0 && userIndex > footerIndex, lines.map((line) => line.text).join("\n"));
+	assert.equal(userIndex, footerIndex + 2, "one blank between footer and next block");
+	assert.ok(secondFooterIndex > userIndex, lines.map((line) => line.text).join("\n"));
+	assertNoDoubleSpacers(lines);
+});

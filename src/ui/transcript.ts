@@ -224,6 +224,12 @@ function spacer(): ViewLine {
 	return { parts: [], text: "", gutter: 0, selectable: false, softWrap: false, kind: "spacer" };
 }
 
+/** Добавить пустую строку, если предыдущая строка ещё не пустая. */
+function pushSpacer(target: ViewLine[]): void {
+	if (target[target.length - 1]?.kind === "spacer") return;
+	target.push(spacer());
+}
+
 function textParts(text: string, fg: string, bold = false): LinePart[] {
 	return text.length > 0 ? [{ text, fg, bold }] : [];
 }
@@ -357,18 +363,40 @@ export function renderMarkdownTable(rows: readonly (readonly string[])[], colors
 	return normalized.map((row, index) => renderTableRow(row, widths, colors, index === 0));
 }
 
+/** Строка — элемент маркированного или нумерованного списка. */
+function isListItem(line: string): boolean {
+	return /^(?:[-*+]|\d+[.)])\s+/.test(line.trimStart());
+}
+
 /**
  * Markdown ассистента → логические строки частей. Возвращает строки до
  * переноса: вызывающий пропускает их через addWrapped/wrapLineText, поэтому
  * soft-wrap и координаты выделения остаются корректными.
+ *
+ * Пустой массив — намеренный spacer между markdown-блоками. Внутри код-фенсов
+ * и строк таблицы пустые строки не добавляются; ведущий/хвостовой spacer не
+ * нужен, его добавляет обёртка ассистента.
  */
 export function renderMarkdownLines(text: string, colors: ThemeColors): LinePart[][] {
 	const source = text.split("\n");
 	const out: LinePart[][] = [];
+	const pushSpacer = () => {
+		if (out.length === 0 || out[out.length - 1]!.length === 0) return;
+		out.push([]);
+	};
 	let inCode = false;
+	let paragraphOpen = false;
+	let listOpen = false;
+	let previous: "none" | "paragraph" | "code" | "table" | "list" = "none";
 	for (let index = 0; index < source.length; index += 1) {
 		const line = source[index]!;
 		if (line.trimStart().startsWith("```")) {
+			if (!inCode) {
+				pushSpacer();
+				paragraphOpen = false;
+				listOpen = false;
+				previous = "code";
+			}
 			inCode = !inCode;
 			continue;
 		}
@@ -376,7 +404,13 @@ export function renderMarkdownLines(text: string, colors: ThemeColors): LinePart
 			out.push(textParts(line, colors.codeBlock));
 			continue;
 		}
+		if (!line.trim()) {
+			paragraphOpen = false;
+			listOpen = false;
+			continue;
+		}
 		if (line.includes("|") && index + 1 < source.length && isTableSeparator(source[index + 1]!)) {
+			pushSpacer();
 			const rows: string[][] = [splitTableRow(line)];
 			let cursor = index + 2;
 			while (cursor < source.length) {
@@ -391,9 +425,28 @@ export function renderMarkdownLines(text: string, colors: ThemeColors): LinePart
 			}
 			for (const row of renderMarkdownTable(rows, colors)) out.push(row);
 			index = cursor - 1;
+			paragraphOpen = false;
+			listOpen = false;
+			previous = "table";
 			continue;
 		}
+		if (isListItem(line)) {
+			if (!listOpen) {
+				pushSpacer();
+				listOpen = true;
+			}
+			out.push(inlineMarkdownParts(line, colors));
+			paragraphOpen = false;
+			previous = "list";
+			continue;
+		}
+		if (!paragraphOpen || listOpen || previous === "table" || previous === "code") {
+			pushSpacer();
+		}
 		out.push(inlineMarkdownParts(line, colors));
+		paragraphOpen = true;
+		listOpen = false;
+		previous = "paragraph";
 	}
 	return out;
 }
@@ -473,7 +526,7 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 	for (const block of state.blocks) {
 		switch (block.kind) {
 			case "user": {
-				lines.push(spacer());
+				pushSpacer(lines);
 				const logical = block.text.split("\n");
 				logical.forEach((source, index) => {
 					addWrapped(lines, userPromptParts(source, index === 0, colors), {
@@ -488,7 +541,7 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 				break;
 			}
 			case "thinking": {
-				lines.push(spacer());
+				pushSpacer(lines);
 				const elapsed =
 					block.durationMs !== undefined
 						? block.durationMs
@@ -535,7 +588,7 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 				break;
 			}
 			case "tool": {
-				lines.push(spacer());
+				pushSpacer(lines);
 				const summary = summarizeTool(block.name, block.args, block.details, block.status);
 				const dot = block.status === "error" ? colors.warn : block.status === "pending" ? colors.accent : colors.success;
 				const exclude = (block.args as Record<string, unknown> | undefined)?.excludeFromContext === true;
@@ -572,10 +625,16 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 				break;
 			}
 			case "assistant": {
-				lines.push(spacer());
+				pushSpacer(lines);
 				const rendered = renderMarkdownLines(block.text, colors);
-				rendered.forEach((parts, index) => {
-					const prefix: LinePart = { text: index === 0 ? "● " : "  ", fg: colors.fg };
+				let firstContent = true;
+				rendered.forEach((parts) => {
+					if (parts.length === 0) {
+						pushSpacer(lines);
+						return;
+					}
+					const prefix: LinePart = { text: firstContent ? "● " : "  ", fg: colors.fg };
+					firstContent = false;
 					addWrapped(lines, [prefix, ...parts], {
 						width: textWidth - 2,
 						gutter: 2,
@@ -584,7 +643,12 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 						continuationIndent: 2,
 					});
 				});
-				for (const footerLine of assistantFooter(block, colors, textWidth)) lines.push(footerLine);
+				const footer = assistantFooter(block, colors, textWidth);
+				if (footer.length > 0) {
+					pushSpacer(lines);
+					lines.push(...footer);
+					pushSpacer(lines);
+				}
 				break;
 			}
 			case "notice": {

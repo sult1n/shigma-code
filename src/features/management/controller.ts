@@ -160,12 +160,6 @@ export class ManagementController {
 					const result = await this.actions.fork();
 					this.notice(result.cancelled ? "Fork cancelled" : "Session forked");
 				});
-			case "compact":
-				return this.run(async () => {
-					this.notice("Compacting context…");
-					await this.actions.compact(argument || undefined);
-					this.notice("Context compacted");
-				});
 			case "clear":
 				return this.run(async () => {
 					const result = await this.actions.clearContext();

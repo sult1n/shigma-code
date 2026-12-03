@@ -117,7 +117,16 @@ export function applyEvent(state: UiState, event: BackendEvent): UiState {
 				block.kind === "assistant" ? { ...block, endedAt: event.at } : block,
 			);
 
-		case "tool_call":
+		case "tool_call": {
+			// Повторный tool_call с тем же id обновляет args (компакция
+			// присылает before/after уже после старта), а не дублирует блок.
+			const index = state.blocks.findLastIndex((block) => block.kind === "tool" && block.id === event.id);
+			if (index >= 0) {
+				const blocks = [...state.blocks];
+				const block = blocks[index]!;
+				if (block.kind === "tool") blocks[index] = { ...block, name: event.name, args: event.args };
+				return { ...state, blocks };
+			}
 			return {
 				...state,
 				blocks: [
@@ -133,6 +142,7 @@ export function applyEvent(state: UiState, event: BackendEvent): UiState {
 					},
 				],
 			};
+		}
 
 		case "tool_result":
 			return replace(state, event.id, (block) => ({

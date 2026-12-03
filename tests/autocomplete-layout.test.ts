@@ -24,6 +24,12 @@ test("autocomplete: sits on composer line, full top rule, descriptions, builtins
 			.slice(Math.max(0, footerRow - 10), footerRow)
 			.find((line) => /^\s*│?─{40,}/.test(line));
 		assert.ok(topRule, `no full-width popup top rule:\n${text}`);
+		const topRuleRow = screen.indexOf(topRule);
+		const topRuleText = screen[topRuleRow] ?? "";
+		assert.equal(topRuleText[0], "│", `left accent border must sit at x=0:\n${text}`);
+		assert.equal(topRuleText[1], "─", `top separator must start right after the accent:\n${text}`);
+		assert.equal(topRuleText[app.cols - 1], "─", `top separator must reach the right edge (no step):\n${text}`);
+		assert.equal(await app.bgCount(footerRow, 0x111111), app.cols, `autocomplete footer must be opaque across the full width:\n${text}`);
 
 		// Command descriptions are rendered again, builtins first.
 		const top = screen.findIndex((line) => /^\s*│?─{40,}/.test(line));

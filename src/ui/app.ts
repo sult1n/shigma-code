@@ -22,6 +22,7 @@ import { opaqueParts, styled } from "./styled.ts";
 import {
 	buildTranscriptLines,
 	columnToIndex,
+	wrapWordText,
 	type LinePart,
 	type ViewLine,
 } from "./transcript.ts";
@@ -62,6 +63,25 @@ export type AppInfo = { version: string; cwd: string };
 
 /** Block-арт маскота: 4 строки, цвет accent. */
 const MASCOT = [" ▄▀▀▄ ", " █  █ ", " █▄▄█ ", " ▀  ▀ "];
+
+/** Максимальная высота textarea композера в строках. */
+export const COMPOSER_MAX_ROWS = 8;
+
+/**
+ * Сколько визуальных строк нужно композеру для текста при заданной ширине.
+ * Учитывает явные `\n` и word-wrap по display-ширине (CJK/эмодзи = 2 клетки).
+ * Результат всегда в диапазоне 1..min(maxRows, 8).
+ */
+export function desiredComposerRows(text: string, width: number, maxRows: number = COMPOSER_MAX_ROWS): number {
+	const limit = Math.max(1, Math.floor(width));
+	const cap = Math.max(1, Math.min(COMPOSER_MAX_ROWS, Math.floor(maxRows)));
+	let lines = 0;
+	for (const logicalLine of text.split("\n")) {
+		// Пустая логическая строка всё равно занимает одну визуальную.
+		lines += Math.max(1, wrapWordText(logicalLine, limit).length);
+	}
+	return Math.max(1, Math.min(cap, lines));
+}
 
 type LineNode = { box: BoxRenderable; text: TextRenderable; line: ViewLine };
 
@@ -119,7 +139,7 @@ export class App {
 	private cwd: string;
 	private ticker?: ReturnType<typeof setInterval>;
 	private lastThinkingTick = 0;
-	private readonly onResize = (): void => this.renderComposerRule();
+	private readonly onResize = (): void => this.handleResize();
 
 	// ── выделение ────────────────────────────────────────────────────────────
 	private readonly selection = new TextSelection();
@@ -347,6 +367,7 @@ export class App {
 
 		this.renderStatus();
 		this.renderDock();
+		this.syncComposerHeight();
 		this.renderComposerRule();
 		this.renderTranscript();
 		// Живой спиннер/таймер + секундный пересчёт времени ризонинга.
@@ -424,7 +445,6 @@ export class App {
 				border: ["top"],
 				borderColor: this.themeValue.colors.accent,
 				backgroundColor: this.themeValue.colors.bg,
-				paddingX: 1,
 			});
 			this.sheetDock.add(this.promptsBox);
 		}
@@ -438,7 +458,7 @@ export class App {
 		if (!box) return;
 		const t = this.themeValue.colors;
 		for (const child of box.getChildren()) child.destroy();
-		const header = new BoxRenderable(this.renderer, { flexDirection: "row", width: "100%", height: 1, backgroundColor: t.bg });
+		const header = new BoxRenderable(this.renderer, { flexDirection: "row", width: "100%", height: 1, paddingX: 1, backgroundColor: t.bg });
 		header.add(
 			new TextRenderable(this.renderer, {
 				content: styled(
@@ -468,6 +488,7 @@ export class App {
 				flexDirection: "row",
 				width: "100%",
 				height: 1,
+				paddingX: 1,
 				backgroundColor: selected ? t.userBg : t.bg,
 			});
 			const rowBg = selected ? t.userBg : t.bg;
@@ -494,8 +515,13 @@ export class App {
 			};
 			box.add(row);
 		});
-		box.add(new TextRenderable(this.renderer, { content: styled([{ text: "─".repeat(Math.max(1, this.renderer.width - 2)), fg: t.rule }]), selectable: false }));
-		const footer = new BoxRenderable(this.renderer, { flexDirection: "row", width: "100%", height: 1, backgroundColor: t.bg });
+		box.add(
+			new TextRenderable(this.renderer, {
+				content: styled([{ text: "─".repeat(Math.max(1, this.renderer.width)), fg: t.rule }]),
+				selectable: false,
+			}),
+		);
+		const footer = new BoxRenderable(this.renderer, { flexDirection: "row", width: "100%", height: 1, paddingX: 1, backgroundColor: t.bg });
 		footer.add(
 			new TextRenderable(this.renderer, {
 				content: styled(opaqueParts([{ text: "Enter jump · R rewind · Esc close", fg: t.dim }], t.bg)),
@@ -615,6 +641,73 @@ export class App {
 		this.renderer.requestRender?.();
 	}
 
+	/** Сколько строк может занять textarea: не больше 8 и не больше 35% экрана. */
+	private composerRowCap(): number {
+		return Math.max(1, Math.min(COMPOSER_MAX_ROWS, Math.floor(this.renderer.height * 0.35)));
+	}
+
+	/** Ширина textarea: ширина композера минус paddingX (1+1) и промпт `> ` (2). */
+	private composerTextWidth(): number {
+		const fromRenderer = Math.floor(this.renderer.width) - 4;
+		if (fromRenderer > 0) return fromRenderer;
+		const actual = Math.floor(Number(this.textarea.width) || 0);
+		return Math.max(1, actual);
+	}
+
+	/**
+	 * Точное число визуальных строк из editor view, когда его viewport уже
+	 * совпадает с текущей шириной. Сразу после resize layout может быть ещё
+	 * старым — тогда считаем сами по plainText.
+	 */
+	private composerLineCount(text: string, width: number, cap: number): number {
+		const fallback = desiredComposerRows(text, width, cap);
+		try {
+			const view = this.textarea.editorView;
+			const total = view.getTotalVirtualLineCount();
+			const viewport = view.getViewport();
+			if (Number.isFinite(total) && total >= 1 && viewport.width === width) {
+				return Math.max(1, Math.min(cap, total));
+			}
+		} catch {
+			// view мог быть уже уничтожен
+		}
+		return fallback;
+	}
+
+	/**
+	 * Подгоняет высоту textarea/композера под число визуальных строк ввода.
+	 * Промпт `> ` остаётся на первой строке, снизу — только border.
+	 */
+	private syncComposerHeight(): void {
+		if (!this.textarea || !this.composer) return;
+		const width = this.composerTextWidth();
+		const cap = this.composerRowCap();
+		const desired = this.composerLineCount(this.getInput(), width, cap);
+		if (Number(this.textarea.height) !== desired) this.textarea.height = desired;
+		const composerHeight = desired + 1;
+		if (Number(this.composer.height) !== composerHeight) this.composer.height = composerHeight;
+		this.popup?.setComposerRows(this.bottomRows());
+		this.renderer.requestRender?.();
+	}
+
+	/** Полный пересчёт раскладки после изменения размеров терминала. */
+	private handleResize(): void {
+		this.syncComposerHeight();
+		this.renderComposerRule();
+		this.renderTranscript();
+		this.renderStatus();
+		this.renderDock();
+		this.renderNewOutputRow();
+		if (this.generation) this.renderGeneration(Date.now());
+		if (this.promptsBox) {
+			this.promptsBox.maxHeight = Math.max(8, Math.floor(this.renderer.height * 0.48));
+			this.renderPrompts();
+		}
+		this.popup?.setComposerRows(this.bottomRows());
+		this.popup?.update(this.autocomplete?.state ?? null);
+		this.renderer.requestRender?.();
+	}
+
 	/** Подключает выпадающий список `/` и `@` над композером. */
 	initAutocomplete(catalog: readonly SlashCommandInfo[], cwd: string): void {
 		this.cwd = cwd;
@@ -641,9 +734,11 @@ export class App {
 		this.updateAutocomplete();
 	}
 
-	/** Сколько строк занято низом: композер (3) + инфобар (2) + dock/notice/newOutput/generation. */
+	/** Сколько строк занято низом: верхняя линия + композер + инфобар (2) + dock/notice/newOutput/generation. */
 	private bottomRows(): number {
-		let rows = 3 + 2;
+		const ruleRows = Math.max(1, Number(this.composerTopRule.height) || 1);
+		const composerRows = Math.max(1, Number(this.composer.height) || 1);
+		let rows = ruleRows + composerRows + 2;
 		if (this.dockBox.visible) rows += Math.max(1, this.dockBox.getChildren().length);
 		if (this.noticeRow.height > 0) rows += 1;
 		if (this.newOutputRow.height > 0) rows += 1;
@@ -654,6 +749,7 @@ export class App {
 
 	/** Пересчитать попап после любого изменения инпута/курсора. */
 	updateAutocomplete(): void {
+		this.syncComposerHeight();
 		if (!this.autocomplete) return;
 		this.popup?.setComposerRows(this.bottomRows());
 		this.renderComposerRule();
@@ -826,6 +922,7 @@ export class App {
 		if (this.lastSubmit && this.lastSubmit.text === text && now - this.lastSubmit.at < 250) return;
 		this.lastSubmit = { text, at: now };
 		this.textarea.setText("");
+		this.syncComposerHeight();
 		this.dismissAutocomplete();
 		this.handlers.onSubmit(text);
 	}

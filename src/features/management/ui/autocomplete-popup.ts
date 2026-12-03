@@ -89,7 +89,9 @@ export class AutocompletePopup {
 			position: options.host ? undefined : "absolute",
 			zIndex: options.host ? 0 : 150,
 			flexDirection: "column",
-			width: autocompletePopupWidth(renderer.width, options.width),
+			width: options.host
+				? Math.max(1, Math.floor(renderer.width))
+				: autocompletePopupWidth(renderer.width, options.width),
 			height: 0,
 			// Не рамка: только тонкая акцентная полоса слева.
 			border: ["left"],
@@ -220,6 +222,7 @@ export class AutocompletePopup {
 	}
 
 	private get popupWidth(): number {
+		if (this.options.host) return Math.max(1, Math.floor(this.renderer.width));
 		return autocompletePopupWidth(this.renderer.width, this.options.width);
 	}
 

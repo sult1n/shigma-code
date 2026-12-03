@@ -94,7 +94,6 @@ export class ModalFrame {
 			width: this.sheetMode ? Math.max(20, renderer.width) : Math.max(MIN_WIDTH, options.width ?? 76),
 			height: this.sheetMode ? "auto" : Math.max(MIN_HEIGHT, options.height ?? 20),
 			maxHeight: this.sheetMode ? maxSheetHeight : options.maxHeight,
-			paddingX: 1,
 			border: ["top"],
 			borderColor: theme.accent,
 			backgroundColor: theme.bg,
@@ -104,6 +103,7 @@ export class ModalFrame {
 			flexDirection: "row",
 			width: "100%",
 			height: 1,
+			paddingX: 1,
 			backgroundColor: theme.bg,
 		});
 		const titleWrap = new BoxRenderable(renderer, {
@@ -171,6 +171,7 @@ export class ModalFrame {
 			fg: theme.accent,
 			wrapMode: "none",
 			truncate: true,
+			paddingX: 1,
 			selectable: false,
 		});
 		this.statusText.visible = false;
@@ -183,6 +184,7 @@ export class ModalFrame {
 			flexDirection: "row",
 			width: "100%",
 			height: 1,
+			paddingX: 1,
 			backgroundColor: theme.bg,
 		});
 		this.footerText = new TextRenderable(renderer, {
@@ -214,7 +216,14 @@ export class ModalFrame {
 		if (options.status) this.setStatus(options.status);
 		this.updateFooterRule();
 		this.layout();
-		this.onResize = () => this.layout();
+		this.onResize = () => {
+			this.layout();
+			// OpenTUI может прислать resize до обновления renderer.width.
+			// Второй проход после layout-фазы фиксирует ширину линий/превью.
+			setTimeout(() => {
+				if (!this.destroyed) this.layout();
+			}, 0).unref?.();
+		};
 		renderer.on("resize", this.onResize);
 		renderer.requestRender();
 	}
@@ -356,6 +365,7 @@ export class ModalFrame {
 			width: "100%",
 			height: 1,
 			flexDirection: "row",
+			paddingX: 1,
 			backgroundColor: background ?? this.theme.bg,
 		});
 		box.add(
@@ -377,6 +387,7 @@ export class ModalFrame {
 			height: 1,
 			flexShrink: 0,
 			flexDirection: "row",
+			paddingX: 1,
 			backgroundColor: background,
 		});
 		box.add(
@@ -466,7 +477,7 @@ export class ModalFrame {
 	}
 
 	private updateFooterRule(): void {
-		const width = Math.max(1, this.root.width - 2);
+		const width = Math.max(1, this.root.width);
 		this.footerRule.content = styled([{ text: "─".repeat(width), fg: this.theme.rule }]);
 	}
 }
