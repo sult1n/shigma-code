@@ -2,7 +2,7 @@
 export type BackendEvent =
 	| { type: "user_message"; id: string; text: string }
 	| { type: "thinking_start"; id: string; at: number }
-	| { type: "thinking_delta"; id: string; delta: string }
+	| { type: "thinking_delta"; id: string; delta: string; at: number }
 	| { type: "thinking_end"; id: string; at: number }
 	| { type: "assistant_start"; id: string; at: number }
 	| { type: "assistant_text"; id: string; delta: string }
@@ -65,6 +65,8 @@ export type ThinkingBlock = {
 	text: string;
 	startedAt: number;
 	endedAt?: number;
+	/** Явная длительность; 0 — «неизвестно», не рисовать 1ms. */
+	durationMs?: number;
 	expanded: boolean;
 };
 

@@ -95,12 +95,24 @@ export function blocksFromHistory(messages: readonly unknown[], context: History
 			if (!part) continue;
 			const type = typeof part.type === "string" ? part.type : "";
 			if (type === "thinking" && typeof part.thinking === "string" && part.thinking.trim()) {
+				const partDuration = Number(part.durationMs ?? part.duration ?? 0);
+				const ttft = Number(message.ttft ?? 0);
+				const messageDuration = Number(message.duration ?? 0);
+				const durationMs =
+					Number.isFinite(partDuration) && partDuration > 0
+						? partDuration
+						: Number.isFinite(ttft) && ttft > 0
+							? ttft
+							: Number.isFinite(messageDuration) && messageDuration > 0
+								? messageDuration
+								: 0;
 				const thinking: ThinkingBlock = {
 					kind: "thinking",
 					id: `${id}:th:${index}`,
 					text: part.thinking,
 					startedAt: at,
-					endedAt: at,
+					endedAt: at + durationMs,
+					durationMs,
 					expanded: false,
 				};
 				blocks.push(thinking);

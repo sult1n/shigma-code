@@ -159,7 +159,8 @@ export class App {
 		this.content = new BoxRenderable(renderer, {
 			flexDirection: "column",
 			width: "100%",
-			paddingX: 1,
+			// Единый левый/правый отступ всей ленты: маркеры начинаются с col 2.
+			paddingX: 2,
 			backgroundColor: theme.colors.bg,
 		});
 		this.scroll.add(this.content);
@@ -959,7 +960,7 @@ export class App {
 		const keep = this.scroll.scrollTop;
 		for (const child of this.content.getChildren()) child.destroy();
 		this.content.add(this.renderHeader());
-		const width = Math.max(20, this.renderer.width - 4);
+		const width = Math.max(20, this.renderer.width - 6);
 		this.lineViews = buildTranscriptLines(this.stateValue, this.themeValue.colors, width);
 		this.lineNodes = [];
 		for (const line of this.lineViews) {

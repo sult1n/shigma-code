@@ -857,6 +857,9 @@ async function main(): Promise<void> {
 		const syntheticId = `ask:${event.id}`;
 		if (event.phase === "start") {
 			process.stdout.write(BELL);
+			// Встроенный `ask` тул уже даёт настоящий tool_call/tool_result.
+			// Синтетическая строка только для extension `ui.askDialog`.
+			if (event.request.method === "form") return;
 			const pending = [...state.blocks]
 				.reverse()
 				.find(
@@ -876,6 +879,7 @@ async function main(): Promise<void> {
 				args: { pending: true, questions: event.request.questions, html: event.request.html },
 			});
 		} else {
+			if (event.request.method === "form") return;
 			if (!state.blocks.some((block) => block.id === syntheticId)) return;
 			const response = event.response;
 			const details =

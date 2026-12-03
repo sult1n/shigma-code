@@ -11,6 +11,16 @@ type Step = { delay: number; event: BackendEvent };
 const TABLE = ["| Tool | What it does |", "| --- | --- |", "| `read` | reads a file |", "| `bash` | runs a command |"].join("\n");
 const CODE = ["alias claudex='CLAUDE_CODE_SUBAGENT_MODEL=gpt-5.6-sol \\", "  claude --model gpt-5.6-sol'"].join("\n");
 
+const MOCK_FORM_HTML = [
+	"<form>",
+	"<fieldset><legend>Which database should the new service use?</legend>",
+	'<label><input type="radio" name="db" value="MongoDB"> MongoDB: document store</label>',
+	'<label><input type="radio" name="db" value="Postgres" checked> Postgres: relational, JSONB</label>',
+	'<label><input type="radio" name="db" value="SQLite"> SQLite: embedded, zero-ops</label>',
+	"</fieldset>",
+	"</form>",
+].join("");
+
 /** Тестовые `extension_ui_request` для PTY-сценариев `SHIGMA_MOCK_ASK`. */
 function mockAskFrame(mode: string): Record<string, unknown> | undefined {
 	const single = [
@@ -76,15 +86,6 @@ function mockAskFrame(mode: string): Record<string, unknown> | undefined {
 			],
 		},
 	];
-	const formHtml = [
-		"<form>",
-		"<fieldset><legend>Which database should the new service use?</legend>",
-		'<label><input type="radio" name="db" value="MongoDB"> MongoDB: document store</label>',
-		'<label><input type="radio" name="db" value="Postgres" checked> Postgres: relational, JSONB</label>',
-		'<label><input type="radio" name="db" value="SQLite"> SQLite: embedded, zero-ops</label>',
-		"</fieldset>",
-		"</form>",
-	].join("");
 	switch (mode) {
 		case "single":
 			return { type: "extension_ui_request", id: "mock-ask-single", method: "ask", questions: single };
@@ -93,7 +94,9 @@ function mockAskFrame(mode: string): Record<string, unknown> | undefined {
 		case "flow":
 			return { type: "extension_ui_request", id: "mock-ask-flow", method: "ask", questions: flow };
 		case "form":
-			return { type: "extension_ui_request", id: "mock-ask-form", method: "form", html: formHtml };
+			return { type: "extension_ui_request", id: "mock-ask-form", method: "form", html: MOCK_FORM_HTML };
+		case "tool":
+			return { type: "extension_ui_request", id: "mock-ask-tool", method: "form", html: MOCK_FORM_HTML };
 		case "select":
 			return {
 				type: "extension_ui_request",
@@ -120,7 +123,11 @@ function mockAskFrame(mode: string): Record<string, unknown> | undefined {
 	}
 }
 
+export const LONG_THINKING_TEXT =
+	"The user asks about greeting and presentation and implementation details that should wrap across several lines without breaking any individual word such as greeting or presentation or implementation into meaningless fragments.";
+
 function script(): Step[] {
+	const longThinking = process.env.SHIGMA_MOCK_LONG_THINKING === "1" ? LONG_THINKING_TEXT : undefined;
 	let t = 0;
 	const scale = (() => {
 		const raw = Number(process.env.SHIGMA_MOCK_DELAY_SCALE ?? 1);
@@ -189,8 +196,24 @@ function script(): Step[] {
 		{ delay: 0, event: { type: "user_message", id: "u1", text: "What is claudex and how does it work?" } },
 
 		{ delay: at(80), event: { type: "thinking_start", id: "th1", at: 1000 } },
-		{ delay: at(60), event: { type: "thinking_delta", id: "th1", delta: "The user asks about `claudex`, a wrapper around Claude Code.\n" } },
-		{ delay: at(60), event: { type: "thinking_delta", id: "th1", delta: "I should read ~/.zshrc and find the alias." } },
+		{
+			delay: at(60),
+			event: {
+				type: "thinking_delta",
+				id: "th1",
+				at: 1000,
+				delta: longThinking ?? "The user asks about `claudex`, a wrapper around Claude Code.\n",
+			},
+		},
+		{
+			delay: at(60),
+			event: {
+				type: "thinking_delta",
+				id: "th1",
+				at: 2000,
+				delta: longThinking ? "" : "I should read ~/.zshrc and find the alias.",
+			},
+		},
 		{ delay: at(80), event: { type: "thinking_end", id: "th1", at: 5800 } },
 
 		{ delay: at(60), event: { type: "tool_call", id: "t1", name: "read", args: { path: "/home/sandbox/.zshrc", offset: 110, limit: 9 } } },
@@ -326,6 +349,7 @@ export class MockBackend implements Backend {
 
 	/** Транспорт для RpcActions в mock-режиме: отвечает на команды модалок. */
 	readonly transport = (() => {
+		const backend = this;
 		const listeners = new Set<(frame: Record<string, unknown>) => void>();
 		let fresh = false;
 		const emit = (frame: Record<string, unknown>) => {
@@ -433,6 +457,18 @@ export class MockBackend implements Backend {
 				setTimeout(() => listener(readyFrame), 0);
 				if (askMode) {
 					const frame = mockAskFrame(askMode);
+					if (askMode === "tool") {
+						setTimeout(
+							() =>
+								backend.emit({
+									type: "tool_call",
+									id: "mock-ask-tool-call",
+									name: "ask",
+									args: { html: MOCK_FORM_HTML },
+								}),
+							300,
+						);
+					}
 					if (frame) setTimeout(() => listener(frame), 350);
 				}
 				return () => listeners.delete(listener);
@@ -443,6 +479,21 @@ export class MockBackend implements Backend {
 						const payload = JSON.stringify(command);
 						if (process.env.SHIGMA_MOCK_ASK_LOG) {
 							appendFileSync(process.env.SHIGMA_MOCK_ASK_LOG, `${payload}\n`);
+						}
+						if (askMode === "tool") {
+							const data = (command.data ?? {}) as Record<string, unknown>;
+							const answers = Object.entries(data).map(([name, value]) => ({
+								name,
+								question: "Which database should the new service use?",
+								answer: Array.isArray(value) ? value.join(", ") : String(value),
+							}));
+							backend.emit({
+								type: "tool_result",
+								id: "mock-ask-tool-call",
+								ok: true,
+								output: "",
+								details: command.cancelled === true ? { cancelled: true } : { answers },
+							});
 						}
 						emit({ type: "notice", level: "info", message: `ASK_RESPONSE ${payload}` });
 						return;

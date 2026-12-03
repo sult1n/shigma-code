@@ -115,6 +115,40 @@ export function wrapLineText(text: string, width: number): WrappedSegment[] {
 	return segments;
 }
 
+/**
+ * Перенос по границам слов. Длинное слово, не влезающее в строку, режется
+ * только как крайний случай (URL/идентификатор), обычный текст — по пробелам.
+ */
+export function wrapWordText(text: string, width: number): string[] {
+	const limit = Math.max(1, width);
+	const out: string[] = [];
+	let line = "";
+	const flush = () => {
+		if (line) out.push(line);
+		line = "";
+	};
+	for (const word of text.split(/\s+/).filter(Boolean)) {
+		if (displayWidth(word) > limit) {
+			flush();
+			const pieces = wrapLineText(word, limit);
+			for (const piece of pieces.slice(0, -1)) out.push(piece.text);
+			line = pieces[pieces.length - 1]?.text ?? "";
+			continue;
+		}
+		if (!line) {
+			if (displayWidth(word) <= limit) line = word;
+			continue;
+		}
+		if (displayWidth(line) + 1 + displayWidth(word) <= limit) line += ` ${word}`;
+		else {
+			out.push(line);
+			line = word;
+		}
+	}
+	flush();
+	return out;
+}
+
 function clipParts(parts: readonly LinePart[], start: number, end: number): LinePart[] {
 	const out: LinePart[] = [];
 	let cursor = 0;
@@ -143,13 +177,31 @@ function addWrapped(
 		selectable?: boolean;
 		/** Дополнительный отступ для строк-продолжений. */
 		continuationIndent?: number;
+		/** Постоянный префикс (например, `  │ `) на каждой строке. */
+		prefix?: readonly LinePart[];
 	},
 ): void {
 	const text = parts.map((part) => part.text).join("");
-	const segments = wrapLineText(text, options.width);
+	const prefixText = options.prefix?.map((part) => part.text).join("") ?? "";
+	const prefixWidth = prefixText.length;
+	const segments = wrapLineText(text, Math.max(1, options.width - prefixWidth));
 	segments.forEach((segment, index) => {
 		const isContinuation = index > 0;
 		const segmentParts = clipParts(parts, segment.start, segment.end);
+		if (options.prefix) {
+			target.push({
+				parts: [...options.prefix, ...segmentParts],
+				text: `${prefixText}${segment.text}`,
+				gutter: prefixWidth,
+				selectable: options.selectable ?? true,
+				softWrap: isContinuation,
+				blockId: options.blockId,
+				kind: options.kind,
+				bg: options.bg,
+				click: options.click,
+			});
+			return;
+		}
 		const indent = isContinuation ? (options.continuationIndent ?? 0) : 0;
 		const indentFg = parts.find((part) => part.text.length > 0)?.fg ?? "";
 		const renderedParts =
@@ -437,16 +489,22 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 			}
 			case "thinking": {
 				lines.push(spacer());
-				const elapsed = Math.max(1, (block.endedAt ?? now) - block.startedAt);
+				const elapsed =
+					block.durationMs !== undefined
+						? block.durationMs
+						: block.endedAt !== undefined
+							? Math.max(0, block.endedAt - block.startedAt)
+							: Math.max(1, now - block.startedAt);
+				const duration = elapsed > 0 ? ` · ${formatDuration(elapsed)}` : "";
 				const tokens = Math.max(0, Math.round(block.text.length / 4));
 				lines.push({
 					parts: [
 						{ text: "✻ ", fg: colors.accent },
 						{ text: "Thinking", fg: colors.thinking },
-						{ text: ` · ${formatDuration(elapsed)} · ${tokens} tokens · `, fg: colors.muted },
+						{ text: `${duration} · ${tokens} tokens · `, fg: colors.muted },
 						{ text: block.expanded ? "▾ collapse" : "▸ expand", fg: colors.dim },
 					],
-					text: `✻ Thinking · ${formatDuration(elapsed)} · ${tokens} tokens · ${block.expanded ? "▾ collapse" : "▸ expand"}`,
+					text: `✻ Thinking${duration} · ${tokens} tokens · ${block.expanded ? "▾ collapse" : "▸ expand"}`,
 					gutter: 0,
 					selectable: true,
 					softWrap: false,
@@ -455,15 +513,23 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 					click: { kind: "thinking", id: block.id },
 				});
 				if (block.expanded) {
+					const bodyWidth = Math.max(8, textWidth - 4);
 					for (const source of block.text.split("\n")) {
 						if (!source.trim()) continue;
-						addWrapped(lines, textParts(source, colors.thinking), {
-							width: textWidth - 2,
-							gutter: 2,
-							blockId: block.id,
-							kind: "thinking",
-							continuationIndent: 2,
-						});
+						for (const [index, wrapped] of wrapWordText(source, bodyWidth).entries()) {
+							lines.push({
+								parts: [
+									{ text: "  │ ", fg: colors.rule },
+									{ text: wrapped, fg: colors.thinking },
+								],
+								text: `  │ ${wrapped}`,
+								gutter: 4,
+								selectable: true,
+								softWrap: index > 0,
+								blockId: block.id,
+								kind: "thinking",
+							});
+						}
 					}
 				}
 				break;
@@ -490,9 +556,13 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 				});
 				if (block.expanded) {
 					for (const detail of toolDetailLines(block, colors)) {
-						addWrapped(lines, detail.parts, {
-							width: textWidth - 1,
+						const total = detail.parts.reduce((sum, part) => sum + part.text.length, 0);
+						const prefix = clipParts(detail.parts, 0, detail.gutter);
+						const content = clipParts(detail.parts, detail.gutter, total);
+						addWrapped(lines, content, {
+							width: textWidth,
 							gutter: detail.gutter,
+							prefix,
 							blockId: block.id,
 							kind: "tool",
 							selectable: true,
@@ -540,15 +610,16 @@ type DetailLine = { parts: LinePart[]; text: string; gutter: number };
 function toolDetailLines(block: Extract<Block, { kind: "tool" }>, colors: ThemeColors): DetailLine[] {
 	const out: DetailLine[] = [];
 	const row = (line: number | undefined, marker: string, text: string, fg: string) => {
-		const number = line === undefined ? "" : String(line).padStart(4);
+		const number = line === undefined ? "" : `${String(line).padStart(4)} `;
+		const prefix = "  │ ";
 		out.push({
 			parts: [
-				{ text: "│ ", fg: colors.dim },
-				{ text: `${number} `, fg: colors.dim },
+				{ text: prefix, fg: colors.rule },
+				{ text: number, fg: colors.dim },
 				{ text: `${marker}${text}`, fg },
 			],
-			text: `│ ${number} ${marker}${text}`,
-			gutter: 7,
+			text: `${prefix}${number}${marker}${text}`,
+			gutter: prefix.length + number.length,
 		});
 	};
 

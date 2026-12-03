@@ -224,7 +224,7 @@ test("selection: drag по прокрученной кириллице, highligh
 		assert.ok(!screen.some((line) => line.includes("110: # Wrapper")), "до drag тулз свёрнут");
 
 		const accent = 0xe07557;
-		await app.drag(2, tool!.row + 1, body!.col + 90, body!.row + 1);
+		await app.drag(tool!.col + 2, tool!.row, body!.col + 20, body!.row);
 		let highlighted = 0;
 		for (let row = 0; row < app.rows; row += 1) highlighted += await app.bgCount(row, accent);
 		assert.ok(highlighted > 0, `визуальный highlight, ячеек: ${highlighted}`);

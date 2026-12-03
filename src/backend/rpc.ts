@@ -446,9 +446,13 @@ export class OmpRpcBackend implements Backend {
 				return;
 			}
 			case "thinking_delta": {
-				const id = this.thinkingByIndex.get(index);
-				if (!id) return;
-				this.emit({ type: "thinking_delta", id, delta: String(event.delta ?? "") });
+				let id = this.thinkingByIndex.get(index);
+				if (!id) {
+					id = `${messageId}:th:${index}`;
+					this.thinkingByIndex.set(index, id);
+					this.emit({ type: "thinking_start", id, at });
+				}
+				this.emit({ type: "thinking_delta", id, delta: String(event.delta ?? ""), at });
 				return;
 			}
 			case "thinking_end": {
@@ -467,9 +471,16 @@ export class OmpRpcBackend implements Backend {
 			case "text_delta": {
 				const id = this.assistantByIndex.get(index);
 				if (!id) return;
-				// Провайдеры без reasoning-content могут слать  thinking в text_delta.
+				// Провайдеры без reasoning-content могут слать thinking в text_delta.
 				const routed = this.thinkParser.push(String(event.delta ?? ""));
-				if (routed.thinking) this.emit({ type: "thinking_delta", id: `${messageId}:th:${index}`, delta: routed.thinking });
+				if (routed.thinking) {
+					const thinkingId = `${messageId}:th:${index}`;
+					if (!this.thinkingByIndex.has(index)) {
+						this.thinkingByIndex.set(index, thinkingId);
+						this.emit({ type: "thinking_start", id: thinkingId, at });
+					}
+					this.emit({ type: "thinking_delta", id: thinkingId, delta: routed.thinking, at });
+				}
 				if (routed.text) this.emit({ type: "assistant_text", id, delta: routed.text });
 				return;
 			}

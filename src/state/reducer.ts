@@ -29,7 +29,16 @@ export function applyEvent(state: UiState, event: BackendEvent): UiState {
 		case "user_message":
 			return { ...state, blocks: [...state.blocks, { kind: "user", id: event.id, text: event.text }] };
 
-		case "thinking_start":
+		case "thinking_start": {
+			const index = state.blocks.findLastIndex(
+				(block) => block.id === event.id && block.kind === "thinking" && block.endedAt === undefined,
+			);
+			if (index >= 0) {
+				const blocks = [...state.blocks];
+				const block = blocks[index]!;
+				if (block.kind === "thinking") blocks[index] = { ...block, startedAt: Math.min(block.startedAt, event.at) };
+				return { ...state, blocks };
+			}
 			return {
 				...state,
 				blocks: [
@@ -37,16 +46,57 @@ export function applyEvent(state: UiState, event: BackendEvent): UiState {
 					{ kind: "thinking", id: event.id, text: "", startedAt: event.at, expanded: state.defaultThinkingExpanded },
 				],
 			};
+		}
 
-		case "thinking_delta":
-			return replace(state, event.id, (block) =>
-				block.kind === "thinking" ? { ...block, text: block.text + event.delta } : block,
+		case "thinking_delta": {
+			const index = state.blocks.findLastIndex(
+				(block) => block.id === event.id && block.kind === "thinking" && block.endedAt === undefined,
 			);
+			if (index < 0) {
+				// Провайдер может прислать delta без start: начинаем блок здесь.
+				return {
+					...state,
+					blocks: [
+						...state.blocks,
+						{
+							kind: "thinking",
+							id: event.id,
+							text: event.delta,
+							startedAt: event.at,
+							expanded: state.defaultThinkingExpanded,
+						},
+					],
+				};
+			}
+			const blocks = [...state.blocks];
+			const block = blocks[index]!;
+			if (block.kind === "thinking") {
+				blocks[index] = {
+					...block,
+					text: block.text + event.delta,
+					startedAt: Math.min(block.startedAt, event.at),
+				};
+			}
+			return { ...state, blocks };
+		}
 
-		case "thinking_end":
-			return replace(state, event.id, (block) =>
-				block.kind === "thinking" ? { ...block, endedAt: event.at } : block,
+		case "thinking_end": {
+			// `replace` берёт первый блок; при повторном id (mock/ретрай)
+			// обновляем последний ещё не завершённый.
+			const index = state.blocks.findLastIndex(
+				(block) => block.id === event.id && block.kind === "thinking" && block.endedAt === undefined,
 			);
+			if (index < 0) return state;
+			const blocks = [...state.blocks];
+			const block = blocks[index]!;
+			if (block.kind !== "thinking") return state;
+			blocks[index] = {
+				...block,
+				endedAt: event.at,
+				durationMs: Math.max(0, event.at - block.startedAt),
+			};
+			return { ...state, blocks };
+		}
 
 		case "assistant_start":
 			return {
