@@ -233,10 +233,16 @@ export class ModalFrame {
 		if (this.sheetMode) {
 			if (this.fixedBodyHeight !== undefined) return this.fixedBodyHeight;
 			if (this.split) return 9;
-			const chrome = 4 + (this.statusText.visible ? 1 : 0);
-			return Math.max(3, this.maxSheetHeight() - chrome);
+			return this.maxBodyHeight;
 		}
 		return Math.max(1, this.root.height - 6);
+	}
+
+	/** Максимальная высота body в шторке (без header/footer/status). */
+	get maxBodyHeight(): number {
+		if (!this.sheetMode) return Math.max(1, this.root.height - 6);
+		const chrome = 4 + (this.statusText.visible ? 1 : 0);
+		return Math.max(3, this.maxSheetHeight() - chrome);
 	}
 
 	setTitle(title: string, subtitle?: string): void {
@@ -282,9 +288,7 @@ export class ModalFrame {
 			this.body.height = "auto";
 			this.previewBox.height = "auto";
 		} else {
-			const chrome = 4 + (this.statusText.visible ? 1 : 0);
-			const max = Math.max(3, this.maxSheetHeight() - chrome);
-			const value = Math.max(3, Math.min(Math.round(height), max));
+			const value = Math.max(3, Math.min(Math.round(height), this.maxBodyHeight));
 			this.fixedBodyHeight = value;
 			this.bodyOuter.height = value;
 			this.body.height = value;

@@ -91,8 +91,10 @@ export class AutocompletePopup {
 			backgroundColor: surfaceColor(theme),
 			visible: false,
 		});
-		if (options.host) options.host.add(this.root);
-		else renderer.root.add(this.root);
+		if (options.host) {
+			options.host.add(this.root);
+			options.host.height = 0;
+		} else renderer.root.add(this.root);
 		this.resizeHandler = () => this.layout();
 		renderer.on("resize", this.resizeHandler);
 	}
@@ -115,6 +117,7 @@ export class AutocompletePopup {
 		this.state = null;
 		this.root.visible = false;
 		this.root.height = 0;
+		if (this.options.host) this.options.host.height = 0;
 		this.renderer.requestRender();
 	}
 
@@ -127,6 +130,7 @@ export class AutocompletePopup {
 		if (!this.state || this.state.items.length === 0) {
 			this.root.visible = false;
 			this.root.height = 0;
+			if (this.options.host) this.options.host.height = 0;
 			this.renderer.requestRender();
 			return;
 		}
@@ -210,6 +214,11 @@ export class AutocompletePopup {
 
 	private layout(explicitHeight?: number): void {
 		if (this.destroyed) return;
+		if (!this.state || this.state.items.length === 0) {
+			this.root.height = 0;
+			if (this.options.host) this.options.host.height = 0;
+			return;
+		}
 		const height = Math.max(3, explicitHeight ?? this.root.height);
 		this.root.width = this.popupWidth;
 		// Разделитель всегда во всю внутреннюю ширину, в том числе после resize.
@@ -218,6 +227,7 @@ export class AutocompletePopup {
 			this.root.left = undefined;
 			this.root.top = undefined;
 			this.root.height = height;
+			this.options.host.height = height;
 		} else {
 			const composerRows = this.composerRowsValue ?? this.options.composerRows ?? 3;
 			this.root.left = 2;

@@ -96,6 +96,8 @@ export class ModalPicker extends ModalFrame {
 	protected pageSize = 10;
 	private dirty = true;
 	private closed = false;
+	private readonly previewHeightCache = new Map<string, number>();
+	private previewCacheWidth = 0;
 
 	constructor(renderer: ConstructorParameters<typeof ModalFrame>[0], theme: ThemeTokens, options: ModalPickerOptions) {
 		const frameOptions: ModalFrameOptions = {
@@ -146,6 +148,7 @@ export class ModalPicker extends ModalFrame {
 		const previousId = options.keepSelection === false ? undefined : this.selectedItem?.id;
 		this.itemsValue = [...items];
 		this.dirty = true;
+		this.previewHeightCache.clear();
 		this.ensureFiltered();
 		if (previousId) {
 			const index = this.filteredValue.findIndex((item) => item.id === previousId);
@@ -321,8 +324,12 @@ export class ModalPicker extends ModalFrame {
 
 	protected render(): void {
 		if (this.closed) return;
-		this.pageSize = Math.max(3, this.computePageSize());
 		this.ensureFiltered();
+		const filterRows = this.pickerOptions.showFilter === false ? 0 : 1;
+		const previewMax = this.maxPreviewLines();
+		const contentRows = Math.max(this.filteredValue.length + filterRows, previewMax);
+		const bodyHeight = Math.max(3, Math.min(this.maxBodyHeight, contentRows));
+		this.pageSize = Math.max(1, Math.min(this.pickerOptions.maxVisible ?? 12, bodyHeight - filterRows));
 		this.clampScroll();
 		if (this.selectedValue >= this.filteredValue.length && this.filteredValue.length > 0) {
 			this.selectedValue = this.filteredValue.length - 1;
@@ -356,6 +363,7 @@ export class ModalPicker extends ModalFrame {
 			rows.push({ parts: [{ text: this.pickerOptions.emptyText ?? "Nothing found", fg: this.theme.muted }], flat: true });
 			this.setRows(rows);
 			this.setPreviewRows([]);
+			this.setBodyHeight(Math.max(3, Math.min(this.maxBodyHeight, rows.length)));
 			return;
 		}
 
@@ -384,17 +392,16 @@ export class ModalPicker extends ModalFrame {
 			});
 		}
 		this.setRows(rows);
-		this.renderPreview();
+		this.setPreviewRows(this.previewRows(this.selectedItem));
+		// previewMax — максимум по всем элементам, а не только по выбранному:
+		// иначе шторка прыгает при ↑/↓.
+		this.setBodyHeight(Math.max(3, Math.min(this.maxBodyHeight, Math.max(rows.length, previewMax))));
 		this.applySplit();
 	}
 
-	private renderPreview(): void {
-		const item = this.selectedItem;
+	private previewRows(item: PickerItem | undefined): RowView[] {
 		const data = item ? this.pickerOptions.preview?.(item) : undefined;
-		if (!data) {
-			this.setPreviewRows([]);
-			return;
-		}
+		if (!data) return [];
 		const rows: RowView[] = [];
 		if (data.title) rows.push({ parts: [{ text: data.title, fg: this.theme.accent, bold: true }], flat: true });
 		for (const line of data.lines) {
@@ -412,7 +419,27 @@ export class ModalPicker extends ModalFrame {
 				}
 			}
 		}
-		this.setPreviewRows(rows);
+		return rows;
+	}
+
+	/** Самое высокое превью среди всех элементов — высота не прыгает при ↑/↓. */
+	private maxPreviewLines(): number {
+		if (this.previewCacheWidth !== this.root.width) {
+			this.previewHeightCache.clear();
+			this.previewCacheWidth = this.root.width;
+		}
+		const cap = this.maxBodyHeight;
+		let max = 0;
+		for (const item of this.filteredValue) {
+			let height = this.previewHeightCache.get(item.id);
+			if (height === undefined) {
+				height = this.previewRows(item).length;
+				this.previewHeightCache.set(item.id, height);
+			}
+			if (height > max) max = height;
+			if (max >= cap) break;
+		}
+		return max;
 	}
 
 	private previewWidth(): number {

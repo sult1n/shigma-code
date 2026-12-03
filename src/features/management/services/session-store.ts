@@ -28,7 +28,10 @@ export type SessionSummary = {
 	model?: string;
 	thinkingLevel?: string;
 	messageCount: number;
+	/** Короткий заголовок/превью для строки списка. */
 	preview: string;
+	/** Полный(ее) первый промпт для split-preview, без дополнительного чтения файла. */
+	prompt?: string;
 	parentSession?: string;
 	hasTitleSlot: boolean;
 };
@@ -259,6 +262,7 @@ export function readSessionSummary(path: string, maxFileBytes = 4 * 1024 * 1024)
 		thinkingLevel,
 		messageCount,
 		preview: previewOf(firstPrompt || firstAssistant || title || ""),
+		prompt: previewOf(firstPrompt || firstAssistant || title || "", 2000),
 		parentSession: typeof header.parentSession === "string" ? header.parentSession : undefined,
 		hasTitleSlot,
 	};

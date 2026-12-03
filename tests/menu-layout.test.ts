@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { startPty } from "./harness/pty.ts";
+
+const CWD = fileURLToPath(new URL("..", import.meta.url));
+
+function sessionFixture(): string {
+	const root = mkdtempSync(join(tmpdir(), "shigma-menu-"));
+	return root;
+}
+
+function writeSession(root: string, id: string, at: string, prompt: string): void {
+	const dir = join(root, "sessions", "--app--");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(
+		join(dir, `${id}.jsonl`),
+		`${[
+			JSON.stringify({ type: "session", id, cwd: CWD, timestamp: at }),
+			JSON.stringify({ type: "message", timestamp: at, message: { role: "user", content: [{ type: "text", text: prompt }] } }),
+		].join("\n")}\n`,
+	);
+}
+
+function clean(line: string): string {
+	return line.replace(/[▀▄█]/g, "").trim();
+}
+
+function isRule(line: string): boolean {
+	return /^─+$/.test(clean(line));
+}
+
+function assertComposerGap(screen: readonly string[], hint: string): void {
+	const hintRow = screen.findIndex((line) => line.includes(hint));
+	assert.ok(hintRow >= 0, `${hint} is not visible:\n${screen.join("\n")}`);
+	assert.ok(isRule(screen[hintRow + 1] ?? ""), `composer rule must be exactly one row below ${hint}:\n${screen.join("\n")}`);
+}
+
+function sheetTop(screen: readonly string[], header: string): number {
+	const headerRow = screen.findIndex((line) => line.includes(header));
+	assert.ok(headerRow > 0, `${header} is not visible:\n${screen.join("\n")}`);
+	assert.ok(isRule(screen[headerRow - 1] ?? ""), `sheet top accent line is not above ${header}:\n${screen.join("\n")}`);
+	return headerRow - 1;
+}
+
+function bodyRows(screen: readonly string[], hint: string): number {
+	const hintRow = screen.findIndex((line) => line.includes(hint));
+	assert.ok(hintRow > 0, screen.join("\n"));
+	const ruleRow = hintRow - 1;
+	assert.ok(isRule(screen[ruleRow] ?? ""), screen.join("\n"));
+	const filterRow = screen.findIndex((line) => line.includes("> filter..."));
+	assert.ok(filterRow > 0, screen.join("\n"));
+	return ruleRow - filterRow;
+}
+
+test("/models: compact body, stable sheet top, no gap before composer", { timeout: 90_000 }, async () => {
+	const app = startPty({ cols: 120, rows: 36, cwd: CWD, delayScale: 0.1 });
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("/model");
+		await app.key("enter");
+		const screen = await app.waitForText("Source", 20_000);
+		assert.ok(screen.some((line) => line.includes("Models")), screen.join("\n"));
+		assert.ok(bodyRows(screen, "↑/↓ select") <= 5, `body is too tall:\n${screen.join("\n")}`);
+		assertComposerGap(screen, "↑/↓ select");
+		const top = sheetTop(screen, "Models ");
+		await app.key("down");
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		const after = await app.lines();
+		assert.equal(sheetTop(after, "Models "), top, `sheet top moved after ↓:\n${after.join("\n")}`);
+	} finally {
+		await app.close();
+	}
+});
+
+test("/sessions 1 item: compact body and no gap before composer", { timeout: 90_000 }, async () => {
+	const root = sessionFixture();
+	writeSession(root, "only", "2026-12-02T12:00:00.000Z", "Only session prompt");
+	const app = startPty({ cols: 120, rows: 36, cwd: CWD, delayScale: 0.1, extraEnv: { PI_CODING_AGENT_DIR: root } });
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("/resume");
+		await app.key("enter");
+		const screen = await app.waitForText("Directory", 20_000);
+		assert.ok(screen.some((line) => line.includes("Sessions")), screen.join("\n"));
+		assert.ok(bodyRows(screen, "↑/↓ select") <= 5, `body is too tall for 1 item:\n${screen.join("\n")}`);
+		assertComposerGap(screen, "↑/↓ select");
+	} finally {
+		await app.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("/sessions 2 items: body height is the max preview and does not jump on ↓", { timeout: 90_000 }, async () => {
+	const root = sessionFixture();
+	writeSession(root, "a", "2026-12-02T12:00:00.000Z", "short prompt");
+	writeSession(
+		root,
+		"b",
+		"2026-12-01T12:00:00.000Z",
+		"A much longer prompt that should wrap across many preview lines and force the tallest preview to define the sheet body height without moving when the cursor moves between the two rows.",
+	);
+	const app = startPty({ cols: 120, rows: 36, cwd: CWD, delayScale: 0.1, extraEnv: { PI_CODING_AGENT_DIR: root } });
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("/resume");
+		await app.key("enter");
+		const screen = await app.waitForText("Directory", 20_000);
+		const top = sheetTop(screen, "Sessions ");
+		await app.key("down");
+		await new Promise((resolve) => setTimeout(resolve, 250));
+		const after = await app.lines();
+		assert.equal(sheetTop(after, "Sessions "), top, `sheet top moved after ↓:\n${after.join("\n")}`);
+		assertComposerGap(after, "↑/↓ select");
+	} finally {
+		await app.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("/ autocomplete: hint sits exactly above the composer rule", { timeout: 90_000 }, async () => {
+	const app = startPty({ cols: 120, rows: 36, cwd: CWD, delayScale: 0.1 });
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("/");
+		const screen = await app.waitForText("Tab complete · Enter run · Esc hide", 10_000);
+		assertComposerGap(screen, "Tab complete · Enter run · Esc hide");
+	} finally {
+		await app.close();
+	}
+});

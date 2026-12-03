@@ -223,8 +223,12 @@ export class ModelPickerModal extends ModalPicker {
 		this.setFooterRight(this.addPath());
 		this.setRows(rows);
 		this.setSplit(true);
-		const preview = this.yamlPreview().split("\n").map<RowView>((line) => ({ parts: [{ text: line, fg: this.theme.muted }], flat: true }));
-		this.setPreviewRows([{ parts: [{ text: "models.yml", fg: this.theme.accent, bold: true }], flat: true }, ...preview]);
+		const preview = [
+			{ parts: [{ text: "models.yml", fg: this.theme.accent, bold: true }], flat: true } as RowView,
+			...this.yamlPreview().split("\n").map<RowView>((line) => ({ parts: [{ text: line, fg: this.theme.muted }], flat: true })),
+		];
+		this.setPreviewRows(preview);
+		this.setBodyHeight(Math.max(3, Math.min(this.maxBodyHeight, Math.max(rows.length, preview.length))));
 	}
 
 	private handleAddKey(key: KeyEvent): boolean {

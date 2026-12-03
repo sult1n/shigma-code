@@ -275,6 +275,7 @@ export class App {
 		this.autocompleteDock = new BoxRenderable(renderer, {
 			flexDirection: "column",
 			width: "100%",
+			height: 0,
 			flexShrink: 0,
 			backgroundColor: theme.colors.bg,
 		});
@@ -742,9 +743,11 @@ export class App {
 		const hasQueue = queueChips.length > 0;
 		if (!summary.hasContent && !hasQueue) {
 			this.dockBox.visible = false;
+			this.dockBox.height = 0;
 			return;
 		}
 		this.dockBox.visible = true;
+		this.dockBox.height = "auto";
 
 		if (!state.dockExpanded) {
 			this.dockBox.add(this.dockHeadRow(summary.segments.join(" · "), "▸ details", t));

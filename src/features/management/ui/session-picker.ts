@@ -10,7 +10,6 @@ import {
 	formatSessionRow,
 	indexSessions,
 	openSessionSafely,
-	readSessionPromptText,
 	type OpenSessionOutcome,
 	type SessionSummary,
 } from "../services/session-store.ts";
@@ -40,7 +39,7 @@ function previewSession(item: PickerItem): PreviewData | undefined {
 	const session = item.payload as SessionSummary | undefined;
 	if (!session || typeof session.path !== "string" || typeof session.cwd !== "string") return undefined;
 	const date = session.timestamp ? session.timestamp.replace("T", " ").replace(/\..*$/, "Z") : new Date(session.modified).toISOString();
-	const prompt = readSessionPromptText(session.path) ?? session.preview;
+	const prompt = session.prompt ?? session.preview;
 	const lines: PreviewData["lines"] = [
 		{ key: "Model", value: session.model ?? "—" },
 		{ key: "Directory", value: session.cwd },
