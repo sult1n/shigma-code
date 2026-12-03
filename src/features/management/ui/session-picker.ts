@@ -69,7 +69,6 @@ export class SessionPickerModal extends ModalPicker {
 			items: [],
 			height: 26,
 			footer: "↑/↓ select · Enter open · n new · f fork · a all projects · r refresh · d/Del delete · Esc",
-			footerRight: "/resume",
 			emptyText: "No sessions found",
 			split: true,
 			preview: previewSession,

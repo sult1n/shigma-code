@@ -94,6 +94,8 @@ export class App {
 	private autocomplete?: AutocompleteController;
 	private popup?: AutocompletePopup;
 	private composer!: BoxRenderable;
+	private composerTopRule!: BoxRenderable;
+	private composerTopRuleText!: TextRenderable;
 	private promptsBox?: BoxRenderable;
 	private promptItems: { id: string; text: string }[] = [];
 	private promptIndex = 0;
@@ -117,6 +119,7 @@ export class App {
 	private cwd: string;
 	private ticker?: ReturnType<typeof setInterval>;
 	private lastThinkingTick = 0;
+	private readonly onResize = (): void => this.renderComposerRule();
 
 	// ── выделение ────────────────────────────────────────────────────────────
 	private readonly selection = new TextSelection();
@@ -170,14 +173,30 @@ export class App {
 		// Колесо мыши: вверх — пауза автоскролла, вниз до конца — снова следуем.
 		this.scroll.onMouseScroll = (event: MouseEvent) => this.onWheel(event);
 
+		this.composerTopRule = new BoxRenderable(renderer, {
+			id: "app.composerTopRule",
+			flexDirection: "row",
+			width: "100%",
+			height: 1,
+			flexShrink: 0,
+			backgroundColor: theme.colors.bg,
+		});
+		this.composerTopRuleText = new TextRenderable(renderer, {
+			content: "",
+			fg: theme.colors.rule,
+			wrapMode: "none",
+			truncate: true,
+			selectable: false,
+		});
+		this.composerTopRule.add(this.composerTopRuleText);
 		this.composer = new BoxRenderable(renderer, {
 			id: "app.composer",
 			flexDirection: "row",
 			width: "100%",
-			height: 3,
+			height: 2,
 			flexShrink: 0,
 			paddingX: 1,
-			border: ["top", "bottom"],
+			border: ["bottom"],
 			borderColor: theme.colors.rule,
 			backgroundColor: theme.colors.bg,
 		});
@@ -302,9 +321,11 @@ export class App {
 		this.root.add(this.noticeRow);
 		this.root.add(this.sheetDock);
 		this.root.add(this.autocompleteDock);
+		this.root.add(this.composerTopRule);
 		this.root.add(this.composer);
 		this.root.add(status);
 		renderer.root.add(this.root);
+		renderer.on("resize", this.onResize);
 
 		this.textarea.focusable = true;
 		const focusComposer = () => {
@@ -326,6 +347,7 @@ export class App {
 
 		this.renderStatus();
 		this.renderDock();
+		this.renderComposerRule();
 		this.renderTranscript();
 		// Живой спиннер/таймер + секундный пересчёт времени ризонинга.
 		this.ticker = setInterval(() => {
@@ -550,7 +572,7 @@ export class App {
 		} else {
 			this.autocompleteDock.visible = true;
 			try {
-				this.root.insertBefore(this.autocompleteDock, this.composer);
+				this.root.insertBefore(this.autocompleteDock, this.composerTopRule);
 			} catch {
 				try {
 					this.root.add(this.autocompleteDock);
@@ -560,6 +582,23 @@ export class App {
 			}
 			this.autocompleteDock.height = 0;
 		}
+		this.renderComposerRule();
+		this.renderer.requestRender?.();
+	}
+
+	/**
+	 * Верхняя граница композера. При открытой шторке/автокомплите красим фон
+	 * ячейки в surface и рисуем `▔`: строка ложится в верхние пиксели клетки,
+	 * поэтому между серым фоном меню и линией нет чёрной щели.
+	 */
+	private renderComposerRule(): void {
+		if (!this.composerTopRule || !this.composerTopRuleText) return;
+		const open = this.sheetOpen || this.autocompleteOpen;
+		const width = Math.max(1, this.renderer.width);
+		this.composerTopRule.backgroundColor = open ? this.themeValue.colors.surface : this.themeValue.colors.bg;
+		this.composerTopRuleText.content = styled([
+			{ text: (open ? "▔" : "─").repeat(width), fg: this.themeValue.colors.rule },
+		]);
 		this.renderer.requestRender?.();
 	}
 
@@ -604,6 +643,7 @@ export class App {
 	updateAutocomplete(): void {
 		if (!this.autocomplete) return;
 		this.popup?.setComposerRows(this.bottomRows());
+		this.renderComposerRule();
 		const text = this.getInput();
 		const cursor = Math.max(0, Math.min(text.length, this.textarea.cursorOffset ?? text.length));
 		const state = this.autocomplete.update(text, cursor);
@@ -626,6 +666,7 @@ export class App {
 	dismissAutocomplete(): void {
 		this.autocomplete?.close();
 		this.popup?.update(null);
+		this.renderComposerRule();
 		this.renderer.requestRender?.();
 	}
 
@@ -648,6 +689,7 @@ export class App {
 		this.content.backgroundColor = theme.colors.bg;
 		this.sheetDock.backgroundColor = theme.colors.surface;
 		this.autocompleteDock.backgroundColor = theme.colors.bg;
+		this.renderComposerRule();
 		this.renderTranscript();
 		this.renderStatus();
 	}
@@ -793,6 +835,7 @@ export class App {
 	}
 
 	destroy(): void {
+		this.renderer.off("resize", this.onResize);
 		if (this.ticker) clearInterval(this.ticker);
 		setSheetHost(undefined);
 	}

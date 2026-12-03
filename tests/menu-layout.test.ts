@@ -30,14 +30,26 @@ function clean(line: string): string {
 }
 
 function isRule(line: string): boolean {
-	return /^─+$/.test(clean(line));
+	return /^[─▔]+$/.test(clean(line));
 }
 
-function assertComposerGap(screen: readonly string[], hint: string): void {
+function assertComposerGap(screen: readonly string[], hint: string): number {
 	const footerRow = screen.findIndex((line) => line.includes(hint));
 	assert.ok(footerRow >= 0, `${hint} is not visible:\n${screen.join("\n")}`);
 	const ruleRow = screen.findIndex((line, index) => index >= footerRow && isRule(line));
 	assert.equal(ruleRow, footerRow + 1, `composer rule must be exactly one row below ${hint}:\n${screen.join("\n")}`);
+	const glyph = clean(screen[ruleRow]!);
+	assert.match(glyph, /^▔+$/, `composer rule must use U+2594 while a sheet is open:\n${screen.join("\n")}`);
+	return ruleRow;
+}
+
+async function assertComposerSurface(
+	app: ReturnType<typeof startPty>,
+	screen: readonly string[],
+	hint: string,
+): Promise<void> {
+	const ruleRow = assertComposerGap(screen, hint);
+	assert.equal(await app.bgAt(ruleRow, 4), 0x171718, `composer rule cell must use surface bg:\n${screen.join("\n")}`);
 }
 
 function sheetTop(screen: readonly string[], header: string): number {
@@ -66,7 +78,7 @@ test("/sessions 0 items: empty picker has no gap before composer", { timeout: 90
 		await app.key("enter");
 		const screen = await app.waitForText("No sessions found", 20_000);
 		assert.ok(screen.some((line) => line.includes("Sessions")), screen.join("\n"));
-		assertComposerGap(screen, "↑/↓ select");
+		await assertComposerSurface(app, screen, "↑/↓ select");
 	} finally {
 		await app.close();
 		rmSync(root, { recursive: true, force: true });
@@ -82,7 +94,7 @@ test("/models: compact body, stable sheet top, no gap before composer", { timeou
 		const screen = await app.waitForText("Source", 20_000);
 		assert.ok(screen.some((line) => line.includes("Models")), screen.join("\n"));
 		assert.ok(bodyRows(screen, "↑/↓ select") <= 5, `body is too tall:\n${screen.join("\n")}`);
-		assertComposerGap(screen, "↑/↓ select");
+		await assertComposerSurface(app, screen, "↑/↓ select");
 		const top = sheetTop(screen, "Models ");
 		await app.key("down");
 		await new Promise((resolve) => setTimeout(resolve, 200));
@@ -104,7 +116,7 @@ test("/sessions 1 item: compact body and no gap before composer", { timeout: 90_
 		const screen = await app.waitForText("Directory", 20_000);
 		assert.ok(screen.some((line) => line.includes("Sessions")), screen.join("\n"));
 		assert.ok(bodyRows(screen, "↑/↓ select") <= 5, `body is too tall for 1 item:\n${screen.join("\n")}`);
-		assertComposerGap(screen, "↑/↓ select");
+		await assertComposerSurface(app, screen, "↑/↓ select");
 	} finally {
 		await app.close();
 		rmSync(root, { recursive: true, force: true });
@@ -131,7 +143,7 @@ test("/sessions 2 items: body height is the max preview and does not jump on ↓
 		await new Promise((resolve) => setTimeout(resolve, 250));
 		const after = await app.lines();
 		assert.equal(sheetTop(after, "Sessions "), top, `sheet top moved after ↓:\n${after.join("\n")}`);
-		assertComposerGap(after, "↑/↓ select");
+		await assertComposerSurface(app, after, "↑/↓ select");
 	} finally {
 		await app.close();
 		rmSync(root, { recursive: true, force: true });
@@ -144,7 +156,7 @@ test("/ autocomplete: hint sits exactly above the composer rule", { timeout: 90_
 		await app.waitForText("MCP:", 20_000);
 		await app.type("/");
 		const screen = await app.waitForText("Tab complete · Enter run · Esc hide", 10_000);
-		assertComposerGap(screen, "Tab complete · Enter run · Esc hide");
+		await assertComposerSurface(app, screen, "Tab complete · Enter run · Esc hide");
 	} finally {
 		await app.close();
 	}

@@ -56,11 +56,9 @@ export class ModelPickerModal extends ModalPicker {
 	constructor(renderer: CliRenderer, theme: ThemeTokens, options: ModelPickerModalOptions) {
 		super(renderer, theme, {
 			title: "Models",
-			subtitle: "Alt+P",
 			items: [],
 			height: 24,
 			footer: "↑/↓ select · Enter use · ←/→ thinking · @role roles · a add · Esc",
-			footerRight: "Alt+P",
 			emptyText: "Model catalog is empty",
 			split: true,
 			preview: previewModel,
@@ -235,7 +233,6 @@ export class ModelPickerModal extends ModalPicker {
 		if (key.name === "escape") {
 			this.mode = "list";
 			this.setFooter("↑/↓ select · Enter use · ←/→ thinking · @role roles · a add · Esc");
-			this.setFooterRight("Alt+P");
 			this.render();
 			return true;
 		}
