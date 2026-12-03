@@ -85,6 +85,8 @@ export class App {
 	private readonly sheetDock: BoxRenderable;
 	/** Flex-хост автокомплита: строго перед композером, без парящего зазора. */
 	private readonly autocompleteDock: BoxRenderable;
+	/** true, пока в SheetDock есть открытая шторка. */
+	private sheetOpen = false;
 	private follow = true;
 	private lastSubmit?: { text: string; at: number };
 	private rpcState?: { status: string; exitCode?: number; restarts?: number };
@@ -316,6 +318,7 @@ export class App {
 		this.renderTranscript();
 		// Живой спиннер/таймер + секундный пересчёт времени ризонинга.
 		this.ticker = setInterval(() => {
+			this.syncSheetOpen();
 			const now = Date.now();
 			if (this.generation) this.renderGeneration(now);
 			if (now - this.lastThinkingTick >= 1000 && this.hasRunningThinking() && !this.selection.active) {
@@ -362,6 +365,7 @@ export class App {
 		if (this.promptsBox) {
 			this.promptsBox.destroy();
 			this.promptsBox = undefined;
+			this.syncSheetOpen();
 			this.renderer.requestRender?.();
 			return true;
 		}
@@ -391,6 +395,7 @@ export class App {
 			});
 			this.sheetDock.add(this.promptsBox);
 		}
+		this.syncSheetOpen();
 		this.renderPrompts();
 		this.renderer.requestRender?.();
 	}
@@ -500,6 +505,7 @@ export class App {
 	 */
 	attachOverlay(node: BoxRenderable): void {
 		if (isSheetHosted(node)) {
+			this.syncSheetOpen();
 			this.renderer.requestRender?.();
 			return;
 		}
@@ -510,6 +516,39 @@ export class App {
 		}
 		node.zIndex = 500;
 		this.root.add(node);
+		this.renderer.requestRender?.();
+	}
+
+	/**
+	 * Пока открыта шторка, autocompleteDock вынимается из flex-потока целиком.
+	 * height: 0 недостаточно: скрытый, но присутствующий узел всё равно может
+	 * занять строку и дать чёрную полосу #111111 над композером.
+	 */
+	syncSheetOpen(): void {
+		const open = this.sheetDock.getChildren().length > 0;
+		if (open === this.sheetOpen) return;
+		this.sheetOpen = open;
+		this.autocompleteDock.height = 0;
+		if (open) {
+			this.dismissAutocomplete();
+			try {
+				this.root.remove(this.autocompleteDock);
+			} catch {
+				// уже вынут
+			}
+		} else {
+			this.autocompleteDock.visible = true;
+			try {
+				this.root.insertBefore(this.autocompleteDock, this.composer);
+			} catch {
+				try {
+					this.root.add(this.autocompleteDock);
+				} catch {
+					// renderer уже закрыт
+				}
+			}
+			this.autocompleteDock.height = 0;
+		}
 		this.renderer.requestRender?.();
 	}
 

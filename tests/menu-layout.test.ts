@@ -164,3 +164,60 @@ test("Alt+P dismisses autocomplete so the sheet footer touches the composer", { 
 		await app.close();
 	}
 });
+
+test("/sessions 0 items 80x24: no blank row between sheet footer and composer", { timeout: 90_000 }, async () => {
+	const root = sessionFixture();
+	const app = startPty({ cols: 80, rows: 24, cwd: CWD, delayScale: 0.1, extraEnv: { PI_CODING_AGENT_DIR: root } });
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("/resume");
+		await app.key("enter");
+		const screen = await app.waitForText("No sessions found", 20_000);
+		assert.equal(bodyRows(screen, "↑/↓ select"), 2, `empty picker must be filter + empty row:\n${screen.join("\n")}`);
+		assertComposerGap(screen, "↑/↓ select");
+	} finally {
+		await app.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("/models 80x24: no blank row between sheet footer and composer", { timeout: 90_000 }, async () => {
+	const app = startPty({ cols: 80, rows: 24, cwd: CWD, delayScale: 0.1 });
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("/model");
+		await app.key("enter");
+		const screen = await app.waitForText("Models", 20_000);
+		assert.equal(bodyRows(screen, "↑/↓ select"), 3, `2 items must use exactly filter + 2 rows:\n${screen.join("\n")}`);
+		assertComposerGap(screen, "↑/↓ select");
+	} finally {
+		await app.close();
+	}
+});
+
+test("/mcp 0 servers 80x24: no blank row between sheet footer and composer", { timeout: 90_000 }, async () => {
+	const app = startPty({ cols: 80, rows: 24, cwd: CWD, delayScale: 0.1 });
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("/mcp");
+		await app.key("enter");
+		const screen = await app.waitForText("No MCP servers configured", 20_000);
+		assert.equal(bodyRows(screen, "↑/↓ select"), 2, `empty MCP picker must be filter + empty row:\n${screen.join("\n")}`);
+		assertComposerGap(screen, "↑/↓ select");
+	} finally {
+		await app.close();
+	}
+});
+
+test("/thinking 80x24: no blank row between sheet footer and composer", { timeout: 90_000 }, async () => {
+	const app = startPty({ cols: 80, rows: 24, cwd: CWD, delayScale: 0.1 });
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("/thinking");
+		await app.key("enter");
+		const screen = await app.waitForText("Thinking", 20_000);
+		assertComposerGap(screen, "↑/↓ — select");
+	} finally {
+		await app.close();
+	}
+});

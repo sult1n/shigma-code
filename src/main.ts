@@ -126,7 +126,7 @@ async function main(): Promise<void> {
 		return;
 	}
 	if (args.version) {
-		console.log("shigma code 19.4.6");
+		console.log("shigma code 19.4.7");
 		return;
 	}
 	if (args.errors.length > 0) {
@@ -177,7 +177,7 @@ async function main(): Promise<void> {
 	const app = new App(
 		renderer,
 		theme,
-		{ version: "19.4.6", cwd: args.cwd },
+		{ version: "19.4.7", cwd: args.cwd },
 		{
 			onSubmit: (text) => void submit(text),
 			onAbort: () => {
@@ -286,7 +286,12 @@ async function main(): Promise<void> {
 		},
 		onNotice: (message) => app.setNotice(message),
 		onEditorText: (text) => app.setInput(text),
-		onSheetOpen: () => app.dismissAutocomplete(),
+		onSheetOpen: () => {
+			app.dismissAutocomplete();
+			// Шторка создаётся после resetModal: снимаем autocompleteDock с
+			// layout сразу после её добавления, не дожидаясь тика.
+			setTimeout(() => app.syncSheetOpen(), 0);
+		},
 		onAskEvent: (event) => handleAskEvent(event),
 		onSessionChanged: (summary) => void loadSession(summary),
 		isGenerating: () => streaming || shellRunning,
