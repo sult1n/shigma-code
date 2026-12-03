@@ -126,7 +126,7 @@ async function main(): Promise<void> {
 		return;
 	}
 	if (args.version) {
-		console.log("shigma code 19.4.3");
+		console.log("shigma code 19.4.4");
 		return;
 	}
 	if (args.errors.length > 0) {
@@ -170,7 +170,7 @@ async function main(): Promise<void> {
 	const app = new App(
 		renderer,
 		theme,
-		{ version: "19.4.3", cwd: args.cwd },
+		{ version: "19.4.4", cwd: args.cwd },
 		{
 			onSubmit: (text) => void submit(text),
 			onAbort: () => {
