@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Block, UiState } from "../src/state/types.ts";
 import { BUILTIN_THEMES } from "../src/themes/builtin.ts";
-import { buildTranscriptLines, renderMarkdownLines, type ViewLine } from "../src/ui/transcript.ts";
+import { buildTranscriptLines, displayWidth, renderMarkdownLines, type ViewLine } from "../src/ui/transcript.ts";
 
 const colors = BUILTIN_THEMES["claude-dark"]!.colors;
 
@@ -148,4 +148,34 @@ test("markdown: consecutive blocks never produce double blank lines", () => {
 	assert.equal(userIndex, footerIndex + 2, "one blank between footer and next block");
 	assert.ok(secondFooterIndex > userIndex, lines.map((line) => line.text).join("\n"));
 	assertNoDoubleSpacers(lines);
+});
+
+test("assistant: narrow footer keeps tok/s and context without clipping", () => {
+	const block: Block = {
+		kind: "assistant",
+		id: "a-narrow",
+		text: "hello",
+		startedAt: 0,
+		metrics: {
+			mode: "default",
+			model: "deepseek/deepseek-v4.1-flash-1017-free",
+			durationMs: 8800,
+			outputTokens: 184,
+			contextUsed: 1200,
+			contextLimit: 128000,
+		},
+	};
+	const width = 74;
+	const lines = buildTranscriptLines(state([block]), colors, width);
+	const footerStart = lines.findIndex((line) => line.kind === "assistant" && line.text.includes("shigma code"));
+	assert.ok(footerStart >= 0, lines.map((line) => line.text).join("\n"));
+	const footer = [lines[footerStart]!, lines[footerStart + 1]!];
+	const text = footer.map((line) => line.text).join("\n");
+
+	assert.equal(footer[1]?.kind, "assistant", text);
+	assert.ok(text.includes("tok/s"), `rate must stay intact:\n${text}`);
+	assert.ok(text.includes("128k"), `context must stay visible:\n${text}`);
+	for (const line of footer) {
+		assert.ok(displayWidth(line.text) <= width, `footer line is clipped (${displayWidth(line.text)} > ${width}):\n${line.text}`);
+	}
 });

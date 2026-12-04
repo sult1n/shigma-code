@@ -458,12 +458,29 @@ function userPromptParts(source: string, first: boolean, colors: ThemeColors): L
 	];
 }
 
+function truncateDisplay(text: string, width: number): string {
+	if (width <= 0) return "";
+	if (displayWidth(text) <= width) return text;
+	if (width === 1) return "…";
+	let out = "";
+	let used = 0;
+	const target = width - 1;
+	for (const char of text) {
+		const size = charWidth(char.codePointAt(0)!);
+		if (used + size > target) break;
+		out += char;
+		used += size;
+	}
+	return `${out}…`;
+}
+
 function assistantFooter(block: Extract<Block, { kind: "assistant" }>, colors: ThemeColors, width: number): ViewLine[] {
 	const metrics = block.metrics;
 	if (!metrics) return [];
 	const rate = tokensPerSecond(metrics.outputTokens, metrics.durationMs);
-	const rateText = rate !== undefined ? ` · ${formatRate(rate)}` : "";
-	const left = `shigma code · ${metrics.model} · ${formatDuration(metrics.durationMs)}${rateText}`;
+	const rateText = rate !== undefined ? formatRate(rate) : "";
+	const leftBase = `shigma code · ${metrics.model} · ${formatDuration(metrics.durationMs)}`;
+	const left = rateText ? `${leftBase} · ${rateText}` : leftBase;
 	const right = formatContext(metrics.contextUsed, metrics.contextLimit);
 	const prefix = "  └ ";
 	const effective = Math.max(20, width - 2);
@@ -487,13 +504,27 @@ function assistantFooter(block: Extract<Block, { kind: "assistant" }>, colors: T
 			},
 		];
 	}
+
+	// Не помещается в одну строку: гарантируем, что первая строка не обрежется
+	// посреди `tok/s`. Если базовая часть влезает — переносим rate на вторую.
+	const room = Math.max(1, effective - displayWidth(prefix));
+	const firstLine = displayWidth(left) <= room ? left : displayWidth(leftBase) <= room ? leftBase : truncateDisplay(leftBase, room);
+	const secondParts: LinePart[] = [{ text: "    ", fg: colors.dim }];
+	const secondText: string[] = [];
+	if (firstLine !== left && rateText) {
+		secondParts.push({ text: rateText, fg: colors.muted }, { text: " · ", fg: colors.dim });
+		secondText.push(rateText);
+	}
+	secondParts.push({ text: right, fg: colors.dim });
+	secondText.push(right);
+
 	return [
 		{
 			parts: [
 				{ text: prefix, fg: colors.dim },
-				{ text: left, fg: colors.muted },
+				{ text: firstLine, fg: colors.muted },
 			],
-			text: `${prefix}${left}`,
+			text: `${prefix}${firstLine}`,
 			gutter: 2,
 			selectable: true,
 			softWrap: false,
@@ -501,11 +532,8 @@ function assistantFooter(block: Extract<Block, { kind: "assistant" }>, colors: T
 			kind: "assistant",
 		},
 		{
-			parts: [
-				{ text: "    ", fg: colors.dim },
-				{ text: right, fg: colors.dim },
-			],
-			text: `    ${right}`,
+			parts: secondParts,
+			text: `    ${secondText.join(" · ")}`,
 			gutter: 4,
 			selectable: true,
 			softWrap: false,
