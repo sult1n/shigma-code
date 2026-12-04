@@ -75,6 +75,16 @@ export {
 	type SaveConfigResult,
 } from "./cli-config.ts";
 
+export {
+	DiagnosticLogger,
+	defaultCrashPath,
+	defaultFallbackLogPath,
+	defaultLogPath,
+	stateDir,
+	type DiagnosticIO,
+	type DiagnosticLevel,
+	type DiagnosticLoggerOptions,
+} from "./diagnostics.ts";
 export { LogsModal, formatEntry, type LogsModalOptions } from "./ui/logs-modal.ts";
 export { SearchBar } from "./ui/search-bar.ts";
 export { highlightSegments, styled, type Part } from "./ui/styled.ts";

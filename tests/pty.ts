@@ -3,6 +3,9 @@
  * умеет слать клавиши и SGR-мышь и отдавать итоговый экран.
  */
 import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { stripAnsi } from "./ansi.ts";
 import { killProcessTree } from "./processes.ts";
 
@@ -46,10 +49,18 @@ export function startPty(options: {
 	env?: NodeJS.ProcessEnv;
 }): PtySession {
 	const command = options.command ?? "node";
+	const configRoot = mkdtempSync(join(tmpdir(), "shigma-legacy-pty-"));
 	const appLine = `stty rows ${options.rows} cols ${options.cols} 2>/dev/null; ${command} --experimental-ffi --experimental-strip-types ${options.args.join(" ")}`;
 	const child: ChildProcess = spawn("script", ["-qf", "/dev/null", "-c", appLine], {
 		cwd: options.cwd,
-		env: { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor", ...options.env },
+		env: {
+			...process.env,
+			TERM: "xterm-256color",
+			COLORTERM: "truecolor",
+			XDG_CONFIG_HOME: configRoot,
+			XDG_STATE_HOME: join(configRoot, "state"),
+			...options.env,
+		},
 		stdio: ["pipe", "pipe", "pipe"],
 		detached: true,
 	});
@@ -110,6 +121,7 @@ export function startPty(options: {
 				child.stdin?.end();
 				if (child.pid) killProcessTree(child.pid);
 				else child.kill("SIGKILL");
+				rmSync(configRoot, { recursive: true, force: true });
 				resolve();
 			});
 		},

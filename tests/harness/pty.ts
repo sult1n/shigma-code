@@ -108,6 +108,8 @@ export type PtySession = {
 	/** Все расшифрованные payload'ы OSC 52 в порядке появления. */
 	osc52(): string[];
 	raw(): string;
+	/** Отправить сигнал именно node-процессу приложения (через /proc). */
+	signal(signal: NodeJS.Signals): void;
 	/** Цвет фона ячейки (0xRRGGBB) или undefined. */
 	bgAt(row: number, col: number): Promise<number | undefined>;
 	/** Сколько ячеек строки имеют заданный фон. */
@@ -191,6 +193,7 @@ export function startPty(options: BootOptions): PtySession {
 			TERM: "xterm-256color",
 			COLORTERM: "truecolor",
 			XDG_CONFIG_HOME: configRoot,
+			XDG_STATE_HOME: join(configRoot, "state"),
 			SHIGMA_MOCK_DELAY_SCALE: String(options.delayScale ?? 0.1),
 			...options.extraEnv,
 		},
@@ -344,6 +347,14 @@ export function startPty(options: BootOptions): PtySession {
 		},
 		raw() {
 			return output;
+		},
+		signal(signal) {
+			const target = findAppProcess(child.pid);
+			if (target) {
+				process.kill(target.pid, signal);
+				return;
+			}
+			child.kill(signal);
 		},
 		async bgAt(row, col) {
 			await refresh();

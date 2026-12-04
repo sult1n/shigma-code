@@ -98,3 +98,13 @@ npm run test:live     # живой omp + модель: bash-вызов, клик
   первый `Ctrl+C` отменяет и пишет `Press Ctrl+C again to exit`, второй в течение 1.5 с выходит.
 - Колесо мыши (`SGR 64/65`) листает ленту и включает паузу автоскролла (`↓ New output`).
 - `/prompts`: список своих промптов, `Enter` — к сообщению, `R` — `navigate_tree`-откат с возвратом текста в инпут.
+
+## Диагностика и падения
+
+- Лог: `$XDG_STATE_HOME/shigma-code/shigma.log` (fallback `/tmp/shigma-code.log`), ротация ~1.5 MB в `.1`.
+- Crash-dump: `/tmp/shigma-crash.log` (переопределяется `SHIGMA_CRASH_LOG`), содержит stack, cause,
+  `rss`/`heapUsed`, последние RPC-события и stderr.
+- `/logs` показывает кольцевой лог RPC и хвост файлового лога.
+- На `SIGINT`/`SIGTERM`/`SIGHUP`/`SIGQUIT`/`uncaughtException`/`unhandledRejection` синхронно сбрасываются
+  mouse tracking, Kitty keyboard, bracketed paste, alternate screen и raw mode.
+- Раз в 10 секунд во время долгого хода пишется телеметрия (`rss`, `heapUsed`, `external`, блоки, таймеры).

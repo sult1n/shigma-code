@@ -7,14 +7,14 @@
  * --mock     детерминированная тестовая сессия без модели
  * по умолчанию: omp --mode rpc-ui (JSONL, protocol v2)
  */
-import { createCliRenderer } from "@opentui/core";
+import { CliRenderEvents, createCliRenderer, type CliRenderer } from "@opentui/core";
 import { writeFileSync } from "node:fs";
 import { App, PERMISSION_MODES, type PermissionMode } from "./ui/app.ts";
 import { MockBackend } from "./backend/mock.ts";
 import { OmpRpcBackend } from "./backend/rpc.ts";
 import { TransportProxy } from "./backend/transport-proxy.ts";
 import type { Backend } from "./backend/types.ts";
-import { applyEvent, initialState, toggleAll, toggleDock, toggleThinking, toggleThinkingVisibility, toggleTool } from "./state/reducer.ts";
+import { applyEvent, finishOpenBlocks, initialState, toggleAll, toggleDock, toggleThinking, toggleThinkingVisibility, toggleTool } from "./state/reducer.ts";
 import { PromptHistory } from "./state/history.ts";
 import { parseInput } from "./format/dock.ts";
 import { COMMAND_HELP, builtinCatalog } from "./format/commands.ts";
@@ -47,12 +47,16 @@ import {
 	LogsModal,
 	RingLog,
 	RpcWatchdog,
+	DiagnosticLogger,
 	copyText,
 	parseCliArgs,
 	performCtrlC,
 	restartOnSameSession,
 } from "./features/resilience/index.ts";
+import { cleanupTerminal, configureTerminalCleanup } from "./terminal/cleanup.ts";
 import type { BackendEvent, UiState } from "./state/types.ts";
+
+const VERSION = "19.5.0";
 
 type Args = {
 	mock: boolean;
@@ -127,7 +131,7 @@ async function main(): Promise<void> {
 		return;
 	}
 	if (args.version) {
-		console.log("shigma code 19.5.0");
+		console.log(`shigma code ${VERSION}`);
 		return;
 	}
 	if (args.errors.length > 0) {
@@ -142,6 +146,64 @@ async function main(): Promise<void> {
 		process.exitCode = 1;
 		return;
 	}
+
+	const logger = new DiagnosticLogger({ version: VERSION });
+	const cleanupTimers = new Set<ReturnType<typeof setInterval>>();
+	let appRef: App | undefined;
+	let rendererRef: CliRenderer | undefined;
+	let backendRef: Backend | undefined;
+	let transportRef: TransportProxy | undefined;
+	let watchdogRef: RpcWatchdog | undefined;
+	let ringLogRef: RingLog | undefined;
+	let crashSnapshot: () => Record<string, unknown> = () => ({});
+
+	logger.log("start", "shigma-code starting", {
+		version: VERSION,
+		pid: process.pid,
+		node: process.version,
+		bun: (process.versions as Record<string, string | undefined>).bun ?? null,
+		terminal: { columns: process.stdout.columns, rows: process.stdout.rows },
+		cwd: args.cwd,
+		mock: args.mock,
+		model: args.model,
+		resume: args.resume,
+		continue: args.continueSession,
+	});
+
+	configureTerminalCleanup({
+		stdin: process.stdin,
+		stop: () => {
+			for (const timer of cleanupTimers) clearInterval(timer);
+			cleanupTimers.clear();
+			try {
+				watchdogRef?.dispose();
+			} catch {
+				// watchdog уже остановлен
+			}
+			try {
+				backendRef?.dispose();
+			} catch {
+				// дочерний процесс уже завершён
+			}
+			try {
+				transportRef?.dispose();
+			} catch {
+				// прокси уже отключён
+			}
+		},
+		destroy: () => {
+			try {
+				appRef?.destroy();
+			} finally {
+				rendererRef?.destroy();
+			}
+		},
+	});
+	// `exit` обязан использовать только синхронный cleanup, без async.
+	process.on("exit", () => {
+		cleanupTerminal();
+	});
+
 	const registry = loadThemes();
 	const configStore = new ConfigStore({ path: args.configPath });
 	let themeName = args.theme ?? configStore.config.theme ?? DEFAULT_THEME;
@@ -156,9 +218,12 @@ async function main(): Promise<void> {
 					// Диалоги расширений обрабатывает ManagementController через
 					// raw-кадры; backend не должен отвечать за него автоматически.
 					onUiRequest: () => undefined,
+					log: (line) => logger.log("rpc", line),
 				});
 	let backend: Backend = makeBackend();
 	const transportProxy = new TransportProxy(backend.transport as never);
+	backendRef = backend;
+	transportRef = transportProxy;
 
 	let state: UiState = initialState();
 	// Реальная git-ветка рабочей директории: если не репозиторий — сегмента не будет.
@@ -171,20 +236,31 @@ async function main(): Promise<void> {
 		autoFocus: false,
 		backgroundColor: theme.colors.bg,
 		exitOnCtrlC: false,
+		// Сигналы обрабатывает shigma-code: cleanupTerminal должен успеть
+		// записать reset-последовательности до того, как OpenTUI закроет PTY.
+		exitSignals: [],
 		targetFps: 30,
+	});
+	rendererRef = renderer;
+	renderer.on("resize", () => {
+		logger.log("ui", "resize", { columns: renderer.width, rows: renderer.height });
+	});
+	renderer.on(CliRenderEvents.RENDER_ERROR, (event: { error?: unknown }) => {
+		const error = event?.error;
+		logger.log("error", "renderer error", {
+			error: error instanceof Error ? error.message : String(error),
+			stack: error instanceof Error ? error.stack : undefined,
+		});
 	});
 
 	const themeColorsProxy = () => theme.colors;
 	const app = new App(
 		renderer,
 		theme,
-		{ version: "19.5.0", cwd: args.cwd },
+		{ version: VERSION, cwd: args.cwd },
 		{
 			onSubmit: (text) => void submit(text),
-			onAbort: () => {
-				if (backend.name !== "mock" || state.blocks.length === 0) backend.abort();
-				else backend.abort();
-			},
+			onAbort: () => cancelWork(),
 			onQuit: () => shutdown(0),
 			onToggleThinking: (id) => {
 				state = toggleThinking(state, id);
@@ -246,6 +322,7 @@ async function main(): Promise<void> {
 			},
 		},
 	);
+	appRef = app;
 
 	let catalog = builtinCatalog();
 	app.initAutocomplete(catalog, args.cwd);
@@ -460,6 +537,12 @@ async function main(): Promise<void> {
 
 	function cancelWork(): void {
 		endGeneration();
+		// Abort не гарантирует thinking_end от omp: закрываем открытые блоки
+		// сами, иначе тикер Thinking продолжает идти после остановки.
+		state = finishOpenBlocks(state, Date.now());
+		search.setBlocks(state.blocks);
+		app.setState(state);
+		logger.log("turn", "abort requested", { compacting, shellRunning, streaming });
 		if (compacting) {
 			compacting = false;
 			streaming = false;
@@ -515,6 +598,7 @@ async function main(): Promise<void> {
 		if (parsed.kind === "bash") {
 			if (!parsed.command) return;
 			shellRunning = true;
+			logger.log("turn", "turn_start", { kind: "bash", chars: parsed.command.length });
 			beginGeneration("Running bash");
 			if (backend.shell) backend.shell(parsed.command, { excludeFromContext: parsed.excludeFromContext });
 			history.add(raw);
@@ -524,6 +608,7 @@ async function main(): Promise<void> {
 		history.add(parsed.text);
 		lastTurnStartedAt = Date.now();
 		streaming = true;
+		logger.log("turn", "turn_start", { kind: "prompt", chars: parsed.text.length });
 		beginGeneration("Thinking");
 		backend.sendPrompt(parsed.text);
 	}
@@ -821,18 +906,55 @@ async function main(): Promise<void> {
 	}
 
 	let shuttingDown = false;
+	let fatalInProgress = false;
+
+	/** Crash-путь: сначала dump, потом терминал, потом одна строка в stderr. */
+	function fatal(kind: string, error: unknown): void {
+		if (fatalInProgress) return;
+		fatalInProgress = true;
+		const message = error instanceof Error ? error.message : String(error);
+		let crashPath = logger.crashPath;
+		try {
+			logger.log("fatal", `${kind}: ${message}`, {
+				stack: error instanceof Error ? error.stack : undefined,
+			});
+			crashPath = logger.writeCrash(error, {
+				kind,
+				...crashSnapshot(),
+				watchdog: watchdogRef?.stateValue,
+				stderr: ringLogRef?.entries().filter((entry) => entry.level === "stderr").slice(-30) ?? [],
+				rpc: logger.recent(30),
+			});
+		} catch {
+			// диагностика не должна помешать печати сообщения и выходу
+		}
+		cleanupTerminal();
+		try {
+			process.stderr.write(`shigma-code crashed: ${message}. Log: ${crashPath}\n`);
+		} catch {
+			// stderr мог быть уже закрыт
+		}
+		process.exit(1);
+	}
+
 	function shutdown(code: number): void {
 		if (shuttingDown) return;
 		shuttingDown = true;
 		try {
-			app.destroy();
-			transportProxy.dispose();
-			backend.dispose();
-			renderer.destroy();
-		} finally {
-			process.exit(code);
+			logger.log("exit", "shutdown", { code });
+		} catch {
+			// логгер best-effort
 		}
+		cleanupTerminal();
+		process.exit(code);
 	}
+
+	process.on("SIGINT", () => shutdown(0));
+	process.on("SIGTERM", () => shutdown(0));
+	process.on("SIGHUP", () => shutdown(0));
+	process.on("SIGQUIT", () => shutdown(0));
+	process.on("uncaughtException", (error) => fatal("uncaughtException", error));
+	process.on("unhandledRejection", (reason) => fatal("unhandledRejection", reason));
 
 	if (process.env.SHIGMA_LAYOUT_DUMP) {
 		const path = process.env.SHIGMA_LAYOUT_DUMP;
@@ -844,6 +966,7 @@ async function main(): Promise<void> {
 			}
 		}, 250);
 		timer.unref?.();
+		cleanupTimers.add(timer);
 	}
 
 	renderer.keyInput.on("keypress", (key) => {
@@ -1061,9 +1184,71 @@ async function main(): Promise<void> {
 		app.setState(state);
 	}
 
+	function payloadBytes(value: unknown): number {
+		try {
+			const text = JSON.stringify(value);
+			return text === undefined ? 0 : Buffer.byteLength(text, "utf8");
+		} catch {
+			return 0;
+		}
+	}
+
+	function logBackendEvent(event: BackendEvent): void {
+		try {
+			switch (event.type) {
+				case "thinking_start":
+					logger.log("turn", "thinking_start", { id: event.id });
+					break;
+				case "thinking_end":
+					logger.log("turn", "thinking_end", { id: event.id });
+					break;
+				case "assistant_start":
+					logger.log("turn", "assistant_start", { id: event.id });
+					break;
+				case "assistant_end":
+					logger.log("turn", "assistant_end", { id: event.id });
+					break;
+				case "tool_call":
+					logger.log("turn", "tool_execution_start", { id: event.id, name: event.name, argsBytes: payloadBytes(event.args) });
+					break;
+				case "tool_result":
+					logger.log("turn", "tool_execution_end", {
+						id: event.id,
+						ok: event.ok,
+						outputBytes: Buffer.byteLength(event.output, "utf8"),
+					});
+					break;
+				case "turn_metrics":
+					logger.log("turn", "turn_end", {
+						model: event.model,
+						durationMs: event.durationMs,
+						outputTokens: event.outputTokens,
+					});
+					break;
+				case "shell_result":
+					logger.log("turn", "shell_end", { id: event.id, ok: event.ok, exitCode: event.exitCode });
+					break;
+				case "compaction_start":
+					logger.log("turn", "compaction_start", { id: event.id, mode: event.mode });
+					break;
+				case "compaction_end":
+					logger.log("turn", "compaction_end", { id: event.id, aborted: event.aborted, error: event.error });
+					break;
+				case "notice":
+					logger.log(event.level === "error" ? "error" : "info", "backend notice", { text: event.text });
+					break;
+				default:
+					break;
+			}
+		} catch {
+			// логирование событий не должно влиять на UI
+		}
+	}
+
 	const bindBackend = (instance: Backend): void => {
 		const finishedCompactions = new Set<string>();
 		instance.onEvent((event) => {
+			logBackendEvent(event);
 			if (event.type === "thinking_delta") addGenerationTokens(event.delta);
 			if (event.type === "assistant_text") addGenerationTokens(event.delta);
 			if (event.type === "command_result") {
@@ -1180,6 +1365,7 @@ async function main(): Promise<void> {
 				}
 				case "turn_metrics":
 					streaming = false;
+					state = finishOpenBlocks(state, Date.now());
 					endGeneration();
 					break;
 				default:
@@ -1205,7 +1391,8 @@ async function main(): Promise<void> {
 		app.dismissAutocomplete();
 		logs?.close();
 		logs = new LogsModal(renderer, themeColorsProxy(), {
-			entries: watchdogLog.entries(),
+			entries: [...watchdogLog.entries(), ...logger.tailEntries(60)],
+			status: `log: ${logger.path}`,
 			rpcStatus: {
 				command: backend.name === "mock" ? "mock backend" : "omp --mode rpc-ui",
 				protocol: "v2",
@@ -1226,8 +1413,10 @@ async function main(): Promise<void> {
 		restartOnSameSession({
 			current: backend as unknown as Parameters<typeof restartOnSameSession>[0]["current"],
 			start: () => {
+				if (shuttingDown) throw new Error("shigma-code is shutting down");
 				const next = makeBackend();
 				backend = next;
+				backendRef = next;
 				transportProxy.attach(next.transport as never);
 				if (next instanceof OmpRpcBackend) next.watchdog = watchdog;
 				bindBackend(next);
@@ -1241,6 +1430,8 @@ async function main(): Promise<void> {
 		restarter,
 		onState: (value) => app.setRpcState(value as never),
 	});
+	watchdogRef = watchdog;
+	ringLogRef = watchdogLog;
 	if (backend instanceof OmpRpcBackend) backend.watchdog = watchdog;
 	reconnectMcp = async () => {
 		const started = Date.now();
@@ -1255,16 +1446,37 @@ async function main(): Promise<void> {
 	};
 	if (configStore.loadWarning) watchdogLog.push("warn", configStore.loadWarning);
 
-	process.once("SIGTERM", () => shutdown(0));
-	process.once("SIGINT", () => shutdown(0));
-	process.once("uncaughtException", (error) => {
-		watchdogLog.push("error", `uncaught: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
-		shutdown(1);
+	crashSnapshot = () => ({
+		generationActive,
+		streaming,
+		shellRunning,
+		compacting,
+		blocks: state.blocks.length,
+		context: state.session.contextUsed,
+		contextWindow: state.session.contextWindow,
+		rpc: (backend as OmpRpcBackend).debugStats?.() ?? null,
+		resources: process.getActiveResourcesInfo?.() ?? [],
 	});
-	process.once("unhandledRejection", (reason) => {
-		watchdogLog.push("error", `unhandled rejection: ${reason instanceof Error ? reason.stack ?? reason.message : String(reason)}`);
-		shutdown(1);
-	});
+	// Телеметрия раз в 10 секунд только во время долгого хода: если процесс
+	// убьёт OOM/SIGKILL, последняя запись покажет рост памяти и активные таймеры.
+	const telemetryTimer = setInterval(() => {
+		if (!(generationActive || streaming || shellRunning || compacting)) return;
+		try {
+			const memory = process.memoryUsage();
+			logger.log("telemetry", "long generation", {
+				...crashSnapshot(),
+				rss: memory.rss,
+				heapUsed: memory.heapUsed,
+				heapTotal: memory.heapTotal,
+				external: memory.external,
+				stderr: ringLogRef?.size ?? 0,
+			});
+		} catch {
+			// телеметрия не должна ронять TUI
+		}
+	}, 10_000);
+	telemetryTimer.unref?.();
+	cleanupTimers.add(telemetryTimer);
 
 	state = { ...state, session: { ...state.session, branch, cwd: args.cwd } };
 	backend.start();
@@ -1276,6 +1488,17 @@ async function main(): Promise<void> {
 		streaming = true;
 		backend.sendPrompt(args.print);
 	}
+	// Test-hook для PTY-теста crash-пути: ошибка уже после входа в alternate screen.
+	if (process.env.SHIGMA_TEST_UNHANDLED === "1") {
+		setTimeout(() => {
+			throw new Error("shigma-code test unhandled exception");
+		}, 350);
+	}
 }
 
-await main();
+try {
+	await main();
+} catch (error) {
+	cleanupTerminal();
+	throw error;
+}

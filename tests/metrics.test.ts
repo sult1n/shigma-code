@@ -33,7 +33,7 @@ test("контекст в процентах", () => {
 	assert.equal(contextPercent(23_000, 128_000), 18);
 	assert.equal(contextPercent(500_000, 128_000), 100);
 	assert.equal(contextPercent(1, 0), undefined);
-	assert.equal(formatContext(64_000, 128_000), "50% context used");
+	assert.equal(formatContext(64_000, 128_000), "64k / 128k context");
 });
 
 test("кэш, стоимость и бар контекста", () => {

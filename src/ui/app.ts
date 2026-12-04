@@ -22,6 +22,7 @@ import { opaqueParts, styled } from "./styled.ts";
 import {
 	buildTranscriptLines,
 	columnToIndex,
+	formatThinkingHeader,
 	wrapWordText,
 	type LinePart,
 	type ViewLine,
@@ -377,7 +378,9 @@ export class App {
 			if (this.generation) this.renderGeneration(now);
 			if (now - this.lastThinkingTick >= 1000 && this.hasRunningThinking() && !this.selection.active) {
 				this.lastThinkingTick = now;
-				this.renderTranscript();
+				// Обновляем только текстовые узлы заголовков Thinking, не
+				// пересобирая весь transcript (иначе 4-минутный ход = утечка).
+				this.refreshThinkingLines(now);
 			}
 		}, 100);
 		void this.ticker;
@@ -1176,6 +1179,33 @@ export class App {
 
 	private hasRunningThinking(): boolean {
 		return this.stateValue.blocks.some((block) => block.kind === "thinking" && block.endedAt === undefined);
+	}
+
+	/**
+	 * Точечно обновляет заголовки незавершённых Thinking. Не трогает дерево
+	 * OpenTUI: только `TextRenderable.content` уже существующих строк.
+	 */
+	private refreshThinkingLines(now: number): void {
+		const running = new Set(
+			this.stateValue.blocks
+				.filter((block) => block.kind === "thinking" && block.endedAt === undefined)
+				.map((block) => block.id),
+		);
+		if (running.size === 0) return;
+		let changed = false;
+		for (const node of this.lineNodes) {
+			// Заголовок — единственная thinking-строка с click-таргетом.
+			if (node.line.click?.kind !== "thinking" || !node.line.blockId) continue;
+			if (!running.has(node.line.blockId)) continue;
+			const block = this.stateValue.blocks.find((entry) => entry.id === node.line.blockId);
+			if (!block || block.kind !== "thinking") continue;
+			const header = formatThinkingHeader(block, this.themeValue.colors, now);
+			node.line.parts = header.parts;
+			node.line.text = header.text;
+			node.text.content = styled(header.parts);
+			changed = true;
+		}
+		if (changed) this.renderer.requestRender?.();
 	}
 
 	private renderTranscript(): void {

@@ -5,7 +5,7 @@
  * строки предварительно переносятся по ширине, поэтому координата
  * (row, charOffset) всегда совпадает с тем, что видит пользователь.
  */
-import type { Block, UiState } from "../state/types.ts";
+import type { Block, ThinkingBlock, UiState } from "../state/types.ts";
 import type { ThemeColors } from "../themes/index.ts";
 import { formatContext, formatDuration, formatRate, tokensPerSecond } from "../state/metrics.ts";
 import { parseOmpDiff, summarizeTool, contentRows } from "../format/tools.ts";
@@ -587,6 +587,36 @@ function assistantFooter(block: Extract<Block, { kind: "assistant" }>, colors: T
 }
 
 /**
+ * Заголовок блока reasoning. Вынесен отдельно, чтобы тикер мог обновлять
+ * только одну текстовую строку, не пересобирая всё дерево OpenTUI.
+ */
+export function formatThinkingHeader(block: ThinkingBlock, colors: ThemeColors, now = Date.now()): ViewLine {
+	const elapsed =
+		block.durationMs !== undefined
+			? block.durationMs
+			: block.endedAt !== undefined
+				? Math.max(0, block.endedAt - block.startedAt)
+				: Math.max(1, now - block.startedAt);
+	const duration = elapsed > 0 ? ` · ${formatDuration(elapsed)}` : "";
+	const tokens = Math.max(0, Math.round(block.text.length / 4));
+	return {
+		parts: [
+			{ text: "✻ ", fg: colors.accent },
+			{ text: "Thinking", fg: colors.thinking },
+			{ text: `${duration} · ${tokens} tokens · `, fg: colors.muted },
+			{ text: block.expanded ? "▾ collapse" : "▸ expand", fg: colors.dim },
+		],
+		text: `✻ Thinking${duration} · ${tokens} tokens · ${block.expanded ? "▾ collapse" : "▸ expand"}`,
+		gutter: 0,
+		selectable: true,
+		softWrap: false,
+		blockId: block.id,
+		kind: "thinking",
+		click: { kind: "thinking", id: block.id },
+	};
+}
+
+/**
  * Собрать визуальные строки ленты. `width` — ширина текстовой области
  * (терминал минус отступы/скроллбар).
  */
@@ -623,29 +653,7 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 			}
 			case "thinking": {
 				pushSpacer(lines);
-				const elapsed =
-					block.durationMs !== undefined
-						? block.durationMs
-						: block.endedAt !== undefined
-							? Math.max(0, block.endedAt - block.startedAt)
-							: Math.max(1, now - block.startedAt);
-				const duration = elapsed > 0 ? ` · ${formatDuration(elapsed)}` : "";
-				const tokens = Math.max(0, Math.round(block.text.length / 4));
-				lines.push({
-					parts: [
-						{ text: "✻ ", fg: colors.accent },
-						{ text: "Thinking", fg: colors.thinking },
-						{ text: `${duration} · ${tokens} tokens · `, fg: colors.muted },
-						{ text: block.expanded ? "▾ collapse" : "▸ expand", fg: colors.dim },
-					],
-					text: `✻ Thinking${duration} · ${tokens} tokens · ${block.expanded ? "▾ collapse" : "▸ expand"}`,
-					gutter: 0,
-					selectable: true,
-					softWrap: false,
-					blockId: block.id,
-					kind: "thinking",
-					click: { kind: "thinking", id: block.id },
-				});
+				lines.push(formatThinkingHeader(block, colors, now));
 				if (block.expanded) {
 					const bodyWidth = Math.max(8, textWidth - 4);
 					for (const source of block.text.split("\n")) {

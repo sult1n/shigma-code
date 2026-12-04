@@ -23,6 +23,17 @@ function replace(state: UiState, id: string, update: (block: Block) => Block): U
 	return { ...state, blocks };
 }
 
+/** Принудительно закрыть незавершённые thinking-блоки (abort/обрыв RPC). */
+export function finishOpenBlocks(state: UiState, at: number = Date.now()): UiState {
+	let changed = false;
+	const blocks = state.blocks.map((block) => {
+		if (block.kind !== "thinking" || block.endedAt !== undefined) return block;
+		changed = true;
+		return { ...block, endedAt: at, durationMs: Math.max(0, at - block.startedAt) };
+	});
+	return changed ? { ...state, blocks } : state;
+}
+
 /** Применяет одно событие. Возвращает тот же объект, если ничего не изменилось. */
 export function applyEvent(state: UiState, event: BackendEvent): UiState {
 	switch (event.type) {

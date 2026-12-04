@@ -68,7 +68,7 @@ export type SearchableBlock = {
 	level?: string;
 };
 
-export type LogLevel = "stderr" | "error" | "warn" | "info";
+export type LogLevel = "stderr" | "error" | "warn" | "info" | "log";
 
 export type LogEntry = {
 	/** Unix ms. */

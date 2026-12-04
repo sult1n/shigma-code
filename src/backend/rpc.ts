@@ -22,6 +22,8 @@ export type RpcOptions = {
 };
 
 const PROTOCOL_VERSION = 2;
+/** Защита от бесконечного partial-кадра без \n: дальше буфер сбрасываем. */
+const MAX_RPC_BUFFER_BYTES = 16 * 1024 * 1024;
 
 /** Число из number/строки; undefined, если значения нет или оно не число. */
 function firstNumber(...values: unknown[]): number | undefined {
@@ -138,6 +140,7 @@ export class OmpRpcBackend implements Backend {
 			stdio: ["pipe", "pipe", "pipe"],
 		});
 		this.child = child;
+		this.options.log?.(`omp spawn: pid=${child.pid ?? "?"} command=${command} args=${args.join(" ")}`);
 		child.stdout.setEncoding("utf8");
 		child.stdout.on("data", (chunk: string) => this.onData(chunk));
 		child.stderr.setEncoding("utf8");
@@ -154,10 +157,12 @@ export class OmpRpcBackend implements Backend {
 		child.stderr.on("error", (error) => this.watchdog?.log.push("warn", `omp stderr: ${error.message}`));
 		child.on("exit", (code, signal) => {
 			if (this.disposed) return;
+			this.options.log?.(`omp exit: code=${code ?? "null"} signal=${signal ?? "none"}`);
 			this.watchdog?.handleExit(code, signal ?? undefined, false);
 			this.emit({ type: "notice", level: code === 0 ? "info" : "error", text: `omp exited (code ${code})` });
 		});
 		this.watchdog?.markSpawned();
+		this.options.log?.(`send negotiate_protocol v${PROTOCOL_VERSION}`);
 		this.send({ type: "negotiate_protocol", protocolVersion: PROTOCOL_VERSION });
 	}
 
@@ -273,8 +278,20 @@ export class OmpRpcBackend implements Backend {
 		}
 	}
 
+	debugStats(): Record<string, unknown> {
+		return {
+			backend: "omp-rpc",
+			pid: this.child?.pid,
+			bufferBytes: Buffer.byteLength(this.buffer, "utf8"),
+			pendingPrompts: this.promptPending.size,
+			disposed: this.disposed,
+		};
+	}
+
 	dispose(): void {
+		if (this.disposed) return;
 		this.disposed = true;
+		this.options.log?.("omp dispose");
 		for (const pending of this.promptPending.values()) {
 			if (pending.timer) clearTimeout(pending.timer);
 			pending.reject(new Error("backend disposed"));
@@ -313,6 +330,11 @@ export class OmpRpcBackend implements Backend {
 	/** JSONL без потерь: буфер режем по \n, хвост оставляем. */
 	private onData(chunk: string): void {
 		this.buffer += chunk;
+		if (Buffer.byteLength(this.buffer, "utf8") > MAX_RPC_BUFFER_BYTES) {
+			this.options.log?.(`rpc buffer overflow: dropped ${Buffer.byteLength(this.buffer, "utf8")} bytes`);
+			this.buffer = "";
+			return;
+		}
 		let index = this.buffer.indexOf("\n");
 		while (index >= 0) {
 			const line = this.buffer.slice(0, index).trim();
@@ -695,6 +717,13 @@ export class OmpRpcBackend implements Backend {
 	}
 
 	private finishTurn(frame: Frame): void {
+		// omp может прислать turn_end без thinking_end/agent_end (abort, ошибка):
+		// закрываем все открытые стримы, чтобы UI не жил вечно в Thinking.
+		const at = Date.now();
+		for (const id of this.thinkingByIndex.values()) this.emit({ type: "thinking_end", id, at });
+		this.thinkingByIndex.clear();
+		for (const id of this.assistantByIndex.values()) this.emit({ type: "assistant_end", id, at });
+		this.assistantByIndex.clear();
 		if (frame.type !== "agent_end") return;
 		const durationMs = this.turnStartedAt === undefined ? 0 : Date.now() - this.turnStartedAt;
 		const messages = Array.isArray(frame.messages) ? frame.messages : [];

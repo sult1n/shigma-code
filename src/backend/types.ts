@@ -23,5 +23,7 @@ export interface Backend {
 	rewind?(entryId: string): Promise<string | undefined>;
 	/** Ответ на extension_ui_request. */
 	respondUi?(requestId: string, value: unknown): void;
+	/** Диагностика для телеметрии/crash-dump. */
+	debugStats?(): Record<string, unknown>;
 	dispose(): void;
 }
