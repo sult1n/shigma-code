@@ -469,6 +469,11 @@ export class MockBackend implements Backend {
 					}
 					return;
 				}
+				case "clear_context":
+					reply({ droppedCount: mockContextUsed > 0 ? 1 : 0 });
+					mockContextUsed = 0;
+					backend.emit({ type: "state_update", state: { contextUsed: 0, contextWindow: 128_000 } });
+					return;
 				case "new_session":
 					fresh = true;
 					reply({ sessionId: "mock-new-session", sessionFile: "/tmp/mock-new-session.jsonl" });

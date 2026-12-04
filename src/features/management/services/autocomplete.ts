@@ -40,19 +40,13 @@ function normalizeCommand(command: SlashCommandInfo): SlashCommandInfo {
 
 /** TUI-команды omp, которые в этом клиенте не исполняются. */
 const DEAD_TUI_COMMANDS = new Set([
-	"add-dir",
-	"advisor",
+	// TUI-only/интерактивные команды, которых нет в RPC-каталоге omp 19.4.
 	"app",
 	"auth",
-	"browser",
-	"changelog",
-	"computer",
 	"config",
-	"dirs",
 	"editor",
 	"login",
 	"logout",
-	"plugins",
 	"themes",
 	"update",
 	"upgrade",

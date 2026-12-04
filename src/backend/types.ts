@@ -7,6 +7,8 @@ export interface Backend {
 	onEvent(listener: (event: BackendEvent) => void): () => void;
 	/** Запрос пользователя. */
 	sendPrompt(text: string): void;
+	/** Отправить slash-команду как prompt и дождаться локального ответа omp. */
+	runPrompt?(text: string): Promise<Record<string, unknown>>;
 	/** Прерывание текущей генерации. */
 	abort(): void;
 	/** Прямой шелл `!` / `!!`. */

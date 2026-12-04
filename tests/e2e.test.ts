@@ -268,3 +268,40 @@ for (const [cols, rows] of [
 		}
 	});
 }
+
+test("/name renames the session via RPC", { timeout: 60_000 }, async () => {
+	const app = await boot();
+	try {
+		await app.type("/name My session");
+		await app.key("enter");
+		const screen = await app.waitForText("Session renamed: My session");
+		assert.ok(screen.some((line) => line.includes("Session renamed: My session")), screen.join("\n"));
+	} finally {
+		await app.close();
+	}
+});
+
+test("/switch opens the model picker", { timeout: 60_000 }, async () => {
+	const app = await boot();
+	try {
+		await app.type("/switch");
+		await app.key("enter");
+		const screen = await app.waitForText("Models");
+		assert.ok(screen.some((line) => line.includes("demo/demo-model")), screen.join("\n"));
+	} finally {
+		await app.close();
+	}
+});
+
+test("/clear clears both the feed and RPC context", { timeout: 60_000 }, async () => {
+	const app = await boot();
+	try {
+		await app.waitForText("What is claudex");
+		await app.type("/clear");
+		await app.key("enter");
+		const screen = await app.waitForText("Context cleared");
+		assert.ok(!screen.some((line) => line.includes("What is claudex")), screen.join("\n"));
+	} finally {
+		await app.close();
+	}
+});

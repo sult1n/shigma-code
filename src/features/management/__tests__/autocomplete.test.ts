@@ -38,7 +38,7 @@ test("fuzzy: subsequence, границы слов и регистр", () => {
 
 test("каталог: все слэш-команды и алиасы, которые обещает README", () => {
 	const expected = [
-		"model", "models", "thinking", "sessions", "resume", "new", "fork", "tree",
+		"model", "models", "switch", "thinking", "sessions", "resume", "name", "new", "fork", "tree",
 		"prompts", "rewind", "mcp", "theme", "settings", "compact", "handoff", "export",
 		"clear", "copy", "find", "logs", "help", "quit", "exit",
 	];
@@ -121,8 +121,7 @@ test("autocomplete: / связывает встроенные и серверн�
 
 test("autocomplete: мёртвые TUI-команды omp не попадают в индекс", () => {
 	const dead = [
-		"add-dir", "advisor", "computer", "changelog", "browser", "dirs", "themes",
-		"editor", "app", "plugins", "auth", "login", "logout", "config", "update", "upgrade",
+		"themes", "editor", "app", "auth", "login", "logout", "config", "update", "upgrade",
 	];
 	const index = buildCommandIndex(dead.map((name) => ({ name, source: "builtin" })));
 	const names = new Set(index.commands.map((command) => command.name));
@@ -134,9 +133,9 @@ test("autocomplete: мёртвые TUI-команды omp не попадают 
 test("autocomplete: shigma-code builtins идут первыми в заданном порядке", () => {
 	const index = buildCommandIndex(builtinCatalog());
 	assert.deepEqual(
-		index.commands.map((command) => command.name).slice(0, 19),
+		index.commands.map((command) => command.name).slice(0, 20),
 		[
-			"models", "model", "sessions", "resume", "thinking", "effort", "mcp", "prompts", "rewind",
+			"models", "model", "switch", "sessions", "resume", "thinking", "effort", "mcp", "prompts", "rewind",
 			"tree", "theme", "settings", "logs", "clear", "copy", "find", "new", "quit", "exit",
 		],
 	);

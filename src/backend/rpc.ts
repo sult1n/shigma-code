@@ -118,6 +118,7 @@ export class OmpRpcBackend implements Backend {
 	/** Файл текущей сессии из get_state — для рестарта на той же сессии. */
 	sessionFile?: string;
 	private readonly thinkParser = new ThinkTagParser();
+	private readonly promptPending = new Map<string, { resolve: (data: Frame) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }>();
 	private disposed = false;
 
 	constructor(options: RpcOptions = {}) {
@@ -168,6 +169,21 @@ export class OmpRpcBackend implements Backend {
 	sendPrompt(text: string): void {
 		this.turnStartedAt = Date.now();
 		this.send({ type: "prompt", message: text, id: this.nextId("prompt") });
+	}
+
+	/** Slash-команда: omp сам решает, локальная она или запускает агента. */
+	runPrompt(text: string): Promise<Record<string, unknown>> {
+		const id = this.nextId("prompt");
+		this.turnStartedAt = Date.now();
+		return new Promise((resolve, reject) => {
+			const timer = setTimeout(() => {
+				if (!this.promptPending.delete(id)) return;
+				reject(new Error("prompt timeout"));
+			}, 30_000);
+			timer.unref?.();
+			this.promptPending.set(id, { resolve: (data) => resolve({ ...(data as Record<string, unknown>), id }), reject, timer });
+			this.send({ type: "prompt", message: text, id });
+		});
 	}
 
 	abort(): void {
@@ -259,6 +275,11 @@ export class OmpRpcBackend implements Backend {
 
 	dispose(): void {
 		this.disposed = true;
+		for (const pending of this.promptPending.values()) {
+			if (pending.timer) clearTimeout(pending.timer);
+			pending.reject(new Error("backend disposed"));
+		}
+		this.promptPending.clear();
 		this.listeners.clear();
 		const child = this.child;
 		if (!child) return;
@@ -429,6 +450,25 @@ export class OmpRpcBackend implements Backend {
 				return;
 			case "extension_ui_request":
 				this.handleUiRequest(frame);
+				return;
+			case "command_output": {
+				const text = String(frame.text ?? "");
+				for (const line of text.split(/\r?\n/)) {
+					if (line.trim()) this.emit({ type: "notice", level: "info", text: line });
+				}
+				return;
+			}
+			case "prompt_result":
+				this.emit({
+					type: "command_result",
+					id: typeof frame.id === "string" ? frame.id : undefined,
+					agentInvoked: frame.agentInvoked === true,
+					status: typeof frame.status === "string" ? frame.status : undefined,
+				});
+				return;
+			case "config_update":
+			case "session_info_update":
+				this.send({ type: "get_state", id: this.nextId("state") });
 				return;
 			case "notice":
 				this.emit({
@@ -731,6 +771,13 @@ export class OmpRpcBackend implements Backend {
 				this.emit({ type: "shell_result", id: String(frame.id ?? ""), ok: false, output: `${command}: ${message}` });
 			}
 			const id = String(frame.id ?? "");
+			const pendingPrompt = this.promptPending.get(id);
+			if (pendingPrompt) {
+				this.promptPending.delete(id);
+				if (pendingPrompt.timer) clearTimeout(pendingPrompt.timer);
+				pendingPrompt.reject(new Error(message));
+				return;
+			}
 			const rewind = this.rewindPending.get(id);
 			if (rewind) {
 				this.rewindPending.delete(id);
@@ -749,6 +796,13 @@ export class OmpRpcBackend implements Backend {
 			return;
 		}
 		const data = (frame.data ?? {}) as Frame;
+		const pendingPrompt = this.promptPending.get(String(frame.id ?? ""));
+		if (pendingPrompt) {
+			this.promptPending.delete(String(frame.id ?? ""));
+			if (pendingPrompt.timer) clearTimeout(pendingPrompt.timer);
+			pendingPrompt.resolve(data);
+			return;
+		}
 		if (command === "bash") {
 			const result = (data ?? {}) as Frame;
 			const id = String(frame.id ?? "");

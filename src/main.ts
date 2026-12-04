@@ -52,7 +52,7 @@ import {
 	performCtrlC,
 	restartOnSameSession,
 } from "./features/resilience/index.ts";
-import type { UiState } from "./state/types.ts";
+import type { BackendEvent, UiState } from "./state/types.ts";
 
 type Args = {
 	mock: boolean;
@@ -396,6 +396,9 @@ async function main(): Promise<void> {
 	let lastTurnStartedAt: number | undefined;
 	let shellRunning = false;
 	let streaming = false;
+	let forwardingCommand = false;
+	let forwardedCommandId: string | undefined;
+	let earlyCommandResult: Extract<BackendEvent, { type: "command_result" }> | undefined;
 	let compacting = false;
 	let lastEsc = 0;
 
@@ -437,6 +440,17 @@ async function main(): Promise<void> {
 		generationActive = false;
 		shellOnly = false;
 		app.setGeneration(undefined);
+	}
+
+	/** Завершить forwarded slash-команду (локальную или aborted). */
+	function finishForwarded(result: { agentInvoked?: boolean; status?: string }): void {
+		forwardingCommand = false;
+		forwardedCommandId = undefined;
+		earlyCommandResult = undefined;
+		if (result.agentInvoked === false || result.status === "aborted") {
+			streaming = false;
+			endGeneration();
+		}
 	}
 
 	/** Выход только по /quit, /exit или Ctrl+C: гасим backend и терминал. */
@@ -599,11 +613,41 @@ async function main(): Promise<void> {
 			case "help":
 				app.setNotice(COMMAND_HELP);
 				return;
-			case "clear":
-				state = initialState();
-				search.setBlocks(state.blocks);
-				app.setState(state);
+			case "clear": {
+				// Чистим ленту и контекст, но сохраняем модель/сессию/инфобар.
+				try {
+					const previous = state.session;
+					const result = await actions.clearContext();
+					state = { ...initialState(), session: { ...previous } };
+					search.setBlocks(state.blocks);
+					app.setState(state);
+					try {
+						const snapshot = await actions.getState();
+						state = { ...state, session: { ...state.session, ...sessionStateFromSnapshot(snapshot, args.cwd) } };
+						app.setState(state);
+					} catch {
+						// состояние недоступно — оставляем прежнюю модель
+					}
+					app.setNotice(`Context cleared (${result.droppedCount ?? 0} messages)`);
+				} catch (error) {
+					app.setNotice(`Clear failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
 				return;
+			}
+			case "name": {
+				const next = argument.trim();
+				if (!next) {
+					app.setNotice("Usage: /name <session title>");
+					return;
+				}
+				try {
+					await actions.setSessionName(next);
+					app.setNotice(`Session renamed: ${next}`);
+				} catch (error) {
+					app.setNotice(`Rename failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				return;
+			}
 			case "theme": {
 				const next = argument.trim();
 				if (!next) {
@@ -666,6 +710,7 @@ async function main(): Promise<void> {
 			case "tree":
 			case "mcp":
 			case "settings":
+			case "switch":
 			case "fork":
 			case "handoff":
 			case "export":
@@ -712,9 +757,67 @@ async function main(): Promise<void> {
 				}
 				return;
 			}
-			default:
-				app.setNotice(`Unknown command /${name}`);
+			default: {
+				const known = catalog.some(
+					(entry) => entry.name === name || (entry.aliases ?? []).includes(name),
+				);
+				if (!known) {
+					app.setNotice(`Unknown command /${name}`);
+					return;
+				}
+				const raw = `/${name}${argument.trim() ? ` ${argument.trim()}` : ""}`;
+				// Команды omp (skills, MCP-prompts, presets, slow/ultrafast и т.п.)
+				// отдаём его RPC: локальный ответ придёт кадром command_output.
+				streaming = true;
+				beginGeneration(`/${name}`);
+				forwardingCommand = true;
+				forwardedCommandId = undefined;
+				earlyCommandResult = undefined;
+				try {
+					const result = backend.runPrompt ? await backend.runPrompt(raw) : (backend.sendPrompt(raw), {});
+					if (result.agentInvoked === false) {
+						const output = localCommandOutput(result);
+						if (output) {
+							state = applyEvent(state, { type: "notice", level: "info", text: output });
+							search.setBlocks(state.blocks);
+							app.setState(state);
+						}
+						finishForwarded({ agentInvoked: false });
+					} else {
+						forwardedCommandId = typeof result.id === "string" ? result.id : undefined;
+						const early = earlyCommandResult as
+							| Extract<BackendEvent, { type: "command_result" }>
+							| undefined;
+						if (early && (!forwardedCommandId || early.id === forwardedCommandId)) {
+							finishForwarded(early);
+						}
+					}
+				} catch (error) {
+					forwardingCommand = false;
+					earlyCommandResult = undefined;
+					forwardedCommandId = undefined;
+					streaming = false;
+					endGeneration();
+					app.setNotice(`/${name}: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				return;
+			}
 		}
+	}
+
+	/** Текст локального ответа omp на slash-команду. */
+	function localCommandOutput(data: Record<string, unknown>): string | undefined {
+		for (const key of ["message", "text", "output", "result"]) {
+			const value = data[key];
+			if (typeof value === "string" && value.trim()) return value;
+			if (value && typeof value === "object") {
+				const record = value as Record<string, unknown>;
+				for (const nested of ["message", "text", "output"]) {
+					if (typeof record[nested] === "string" && record[nested].trim()) return record[nested] as string;
+				}
+			}
+		}
+		return undefined;
 	}
 
 	let shuttingDown = false;
@@ -963,6 +1066,16 @@ async function main(): Promise<void> {
 		instance.onEvent((event) => {
 			if (event.type === "thinking_delta") addGenerationTokens(event.delta);
 			if (event.type === "assistant_text") addGenerationTokens(event.delta);
+			if (event.type === "command_result") {
+				if (!forwardingCommand) return;
+				if (!forwardedCommandId) {
+					earlyCommandResult = event;
+					return;
+				}
+				if (event.id && event.id !== forwardedCommandId) return;
+				finishForwarded(event);
+				return;
+			}
 			state = applyEvent(state, event);
 
 			if (event.type === "commands_update") {

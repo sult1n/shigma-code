@@ -59,6 +59,7 @@ export type BackendEvent =
 	| { type: "job_update"; job: JobInfo }
 	| { type: "shell_result"; id: string; ok: boolean; output: string; durationMs?: number; exitCode?: number }
 	| { type: "queue"; steering: string[]; followUp: string[] }
+	| { type: "command_result"; id?: string; agentInvoked?: boolean; status?: string }
 	| { type: "notice"; level: "info" | "warn" | "error"; text: string };
 
 /** Реальное состояние сессии из `get_state` / usage сообщений. */
