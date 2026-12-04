@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+	contentRows,
+	diffStat,
+	expandToolCommands,
+	parseOmpDiff,
+	shortenHome,
+	summarizeTool,
+} from "../src/format/tools.ts";
+
+test("Read: путь с домашним каталогом и диапазоном строк", () => {
+	assert.equal(
+		summarizeTool("read", { path: "/home/sandbox/.zshrc", offset: 110, limit: 9 }).label,
+		"Read ~/.zshrc (lines 110–118)",
+	);
+	assert.equal(summarizeTool("read", { path: "/etc/hosts" }).label, "Read /etc/hosts");
+});
+
+test("Edit: статистика из details и из unified diff", () => {
+	assert.equal(
+		summarizeTool("edit", { path: "/home/sandbox/.zshrc" }, { diffStats: { added: 1, removed: 1 } }).label,
+		"Edited ~/.zshrc (+1 -1)",
+	);
+	const fromPatch = diffStat({ patch: "--- a\n+++ b\n-old\n+new\n+more" });
+	assert.deepEqual(fromPatch, { added: 2, removed: 1 });
+});
+
+test("Bash: команда в одну строку", () => {
+	assert.equal(summarizeTool("bash", { command: "zsh\n  -n ~/.zshrc" }).label, "Ran zsh -n ~/.zshrc");
+});
+
+test("Grep/Glob", () => {
+	assert.equal(
+		summarizeTool("grep", { pattern: "claudex", path: "/home/sandbox/.zshrc" }).label,
+		"Searched 'claudex' in ~/.zshrc",
+	);
+	assert.equal(summarizeTool("grep", { pattern: "claudex" }).label, "Searched 'claudex'");
+	assert.equal(summarizeTool("glob", { pattern: "**/*.ts" }).label, "Listed **/*.ts");
+});
+
+test("неизвестный инструмент не теряет смысл", () => {
+	assert.equal(summarizeTool("mcp__docs__search", { query: "x" }).label, "mcp__docs__search x");
+});
+
+test("toolCommands разворачиваются в человеческие вызовы", () => {
+	const expanded = expandToolCommands({ toolCommands: [{ name: "read", args: { path: "/a" } }] });
+	assert.deepEqual(expanded, [{ name: "read", args: { path: "/a" } }]);
+	assert.deepEqual(expandToolCommands(undefined), []);
+});
+
+test("shortenHome", () => {
+	assert.equal(shortenHome("/home/u/x", "/home/u"), "~/x");
+	assert.equal(shortenHome("/opt/x", "/home/u"), "/opt/x");
+});
+
+test("diff omp: разбор details.diff и счётчики", () => {
+	const diff = " 1|alpha\n-2|beta\n+2|BETA\n 3|gamma";
+	const rows = parseOmpDiff(diff);
+	assert.deepEqual(rows.map((r) => [r.kind, r.line, r.text]), [
+		["context", 1, "alpha"],
+		["remove", 2, "beta"],
+		["add", 2, "BETA"],
+		["context", 3, "gamma"],
+	]);
+	assert.deepEqual(diffStat({ diff }), { added: 1, removed: 1 });
+});
+
+test("Edit по реальной схеме omp (old_string/new_string) показывает (+1 -1)", () => {
+	const summary = summarizeTool(
+		"edit",
+		{ path: "/tmp/a.txt", old_string: "beta", new_string: "BETA" },
+		{ diff: " 1|alpha\n-2|beta\n+2|BETA\n 3|gamma", op: "update", path: "/tmp/a.txt" },
+	);
+	assert.equal(summary.label, "Edited /tmp/a.txt (+1 -1)");
+});
+
+test("Write без diff показывает содержимое как добавленное", () => {
+	const summary = summarizeTool(
+		"write",
+		{ path: "/tmp/a.txt", content: "alpha\nbeta\ngamma\n" },
+		{ resolvedPath: "/tmp/a.txt" },
+	);
+	assert.equal(summary.label, "Wrote /tmp/a.txt (+3 -0)");
+	assert.equal(contentRows("alpha\nbeta\n").length, 2);
+	assert.deepEqual(contentRows("alpha\nbeta\n")[1], { kind: "context", line: 2, text: "beta" });
+});
