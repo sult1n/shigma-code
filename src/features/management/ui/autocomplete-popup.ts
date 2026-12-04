@@ -93,9 +93,6 @@ export class AutocompletePopup {
 				? Math.max(1, Math.floor(renderer.width))
 				: autocompletePopupWidth(renderer.width, options.width),
 			height: 0,
-			// Не рамка: только тонкая акцентная полоса слева.
-			border: ["left"],
-			borderColor: theme.accent,
 			backgroundColor: theme.bg,
 			visible: false,
 		});
@@ -155,7 +152,7 @@ export class AutocompletePopup {
 		const titleWidth = autocompleteTitleWidth(this.state.trigger.kind, items.map((item) => item.title));
 
 		const separator = new TextRenderable(this.renderer, {
-			content: rule(this.innerWidth),
+			content: rule(this.popupWidth),
 			fg: this.theme.rule,
 			bg: background,
 			height: 1,
@@ -165,6 +162,17 @@ export class AutocompletePopup {
 		});
 		this.separator = separator;
 		this.root.add(separator);
+
+		// Левая accent-полоса начинается под верхней линией и заканчивается
+		// на footer, не создавая ступеньку/overshoot в углу.
+		const body = new BoxRenderable(this.renderer, {
+			flexDirection: "column",
+			width: "100%",
+			border: ["left"],
+			borderColor: this.theme.accent,
+			backgroundColor: background,
+		});
+		this.root.add(body);
 
 		items.forEach((item, index) => {
 			const absoluteIndex = visible.start + index;
@@ -190,7 +198,7 @@ export class AutocompletePopup {
 				const direction = event.scroll?.direction === "up" ? -1 : event.scroll?.direction === "down" ? 1 : 0;
 				if (direction !== 0) this.options.onWheel?.(direction * 3);
 			};
-			this.root.add(row);
+			body.add(row);
 		});
 
 		const footer = new BoxRenderable(this.renderer, {
@@ -215,7 +223,7 @@ export class AutocompletePopup {
 				wrapMode: "none",
 			}),
 		);
-		this.root.add(footer);
+		body.add(footer);
 
 		this.root.visible = true;
 		this.layout(items.length + 2);
@@ -241,7 +249,7 @@ export class AutocompletePopup {
 		const height = Math.max(3, explicitHeight ?? this.root.height);
 		this.root.width = this.popupWidth;
 		// Разделитель всегда во всю внутреннюю ширину, в том числе после resize.
-		if (this.separator) this.separator.content = rule(this.innerWidth);
+		if (this.separator) this.separator.content = rule(this.popupWidth);
 		if (this.options.host) {
 			this.root.left = undefined;
 			this.root.top = undefined;

@@ -141,6 +141,7 @@ export class ModalFrame {
 			flexDirection: "column",
 			width: "100%",
 			minHeight: 0,
+			minWidth: 0,
 			backgroundColor: theme.bg,
 		});
 		this.body = new BoxRenderable(renderer, {
@@ -148,6 +149,7 @@ export class ModalFrame {
 			flexGrow: 1,
 			flexShrink: 1,
 			minHeight: 0,
+			minWidth: 0,
 			width: "100%",
 			overflow: "hidden",
 			backgroundColor: theme.bg,
@@ -157,6 +159,7 @@ export class ModalFrame {
 			width: "44%",
 			flexShrink: 0,
 			paddingLeft: 1,
+			paddingRight: 1,
 			border: ["left"],
 			borderColor: theme.rule,
 			overflow: "hidden",
@@ -233,9 +236,13 @@ export class ModalFrame {
 	}
 
 	get innerWidth(): number {
-		const total = Math.max(1, this.root.width - 2);
-		if (this.split) return Math.max(10, Math.floor(total * 0.56));
-		return total;
+		if (this.split) {
+			// 44% уходит под preview (округление flex), остальное — body;
+			// вычитаем 2 колонки paddingX у строк списка.
+			const total = Math.max(1, this.root.width);
+			return Math.max(10, total - Math.round(total * 0.44) - 2);
+		}
+		return Math.max(1, this.root.width - 2);
 	}
 
 	get innerHeight(): number {
@@ -340,6 +347,7 @@ export class ModalFrame {
 		this.split = next;
 		this.bodyOuter.flexDirection = next ? "row" : "column";
 		this.body.width = next ? "auto" : "100%";
+		this.body.flexBasis = next ? 0 : "auto";
 		this.previewBox.visible = next;
 		this.previewBox.width = "44%";
 		if (this.sheetMode) {

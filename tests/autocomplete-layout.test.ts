@@ -19,16 +19,15 @@ test("autocomplete: sits on composer line, full top rule, descriptions, builtins
 		assert.match(composerRule, /^─{40,}/, `composer line must be directly below popup:\n${text}`);
 		assert.ok(screen[footerRow + 2]?.includes("> /"), text);
 
-		// Top border of the popup is a full-width rule, not one glyph.
-		const topRule = screen
-			.slice(Math.max(0, footerRow - 10), footerRow)
-			.find((line) => /^\s*│?─{40,}/.test(line));
-		assert.ok(topRule, `no full-width popup top rule:\n${text}`);
-		const topRuleRow = screen.indexOf(topRule);
+		// Top border of the popup is a full-width rule; the left accent starts below it.
+		const itemRow = screen.findIndex((line) => line.includes("/models"));
+		assert.ok(itemRow > 0, `no autocomplete items:\n${text}`);
+		const topRuleRow = itemRow - 1;
 		const topRuleText = screen[topRuleRow] ?? "";
-		assert.equal(topRuleText[0], "│", `left accent border must sit at x=0:\n${text}`);
-		assert.equal(topRuleText[1], "─", `top separator must start right after the accent:\n${text}`);
+		assert.match(topRuleText.trim(), /^─{40,}$/, `no full-width popup top rule:\n${text}`);
+		assert.equal(topRuleText[0], "─", `top separator must start at x=0:\n${text}`);
 		assert.equal(topRuleText[app.cols - 1], "─", `top separator must reach the right edge (no step):\n${text}`);
+		assert.equal(screen[itemRow]![0], "│", `left accent must sit at x=0 below the rule:\n${text}`);
 		assert.equal(await app.bgCount(footerRow, 0x111111), app.cols, `autocomplete footer must be opaque across the full width:\n${text}`);
 
 		// Command descriptions are rendered again, builtins first.

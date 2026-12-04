@@ -5,11 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startPty, type PtySession } from "./harness/pty.ts";
+import { encodeSessionCwd } from "../src/features/management/services/session-store.ts";
 
 const CWD = fileURLToPath(new URL("..", import.meta.url));
 
 function writeSession(root: string, id: string, promptAt: string, title: string): string {
-	const bucket = join(root, "sessions", "--app--");
+	const bucket = join(root, "sessions", encodeSessionCwd(CWD));
 	mkdirSync(bucket, { recursive: true });
 	const path = join(bucket, `${id}.jsonl`);
 	writeFileSync(

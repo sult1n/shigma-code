@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startPty } from "./harness/pty.ts";
+import { encodeSessionCwd } from "../src/features/management/services/session-store.ts";
 
 const CWD = fileURLToPath(new URL("..", import.meta.url));
 const BG = 0x111111;
@@ -15,7 +16,7 @@ function sessionFixture(): string {
 }
 
 function writeSession(root: string, id: string, at: string, prompt: string): void {
-	const dir = join(root, "sessions", "--app--");
+	const dir = join(root, "sessions", encodeSessionCwd(CWD));
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(
 		join(dir, `${id}.jsonl`),
@@ -85,6 +86,8 @@ test("menu polish: session filter uses neutral bg while the selected row keeps u
 		assert.equal(await app.bgAt(filterRow, 4), BG, `filter row must use the neutral background:\n${text}`);
 		assert.equal(await app.bgAt(selectedRow, 4), USER_BG, `selected row must keep userBg:\n${text}`);
 		assert.notEqual(await app.bgAt(filterRow, 4), await app.bgAt(selectedRow, 4), text);
+		// Дата не должна ломаться middle-ellipsis из-за неверной ширины body.
+		assert.ok(text.includes("2026-12-02 12:00"), `session date must stay intact:\\n${text}`);
 
 		// The split divider is continuous over the whole body, not just its text rows.
 		const top = sheetTop(screen, "Sessions ");
@@ -114,14 +117,16 @@ test("menu polish: autocomplete spans the terminal and joins the composer rule",
 		const footerRow = screen.findIndex((line) => line.includes("Tab complete · Enter run · Esc hide"));
 		assert.ok(footerRow > 0, text);
 
-		const topRuleRow = screen.findIndex((line) => /^│─{20,}/.test(line));
-		assert.ok(topRuleRow > 0, `autocomplete top rule is missing:\n${text}`);
-		const topRule = screen[topRuleRow]!;
-		assert.equal(topRule[0], "│", `left accent must sit at x=0:\n${text}`);
-		assert.equal(topRule[1], "─", `top separator must start after the accent:\n${text}`);
-		assert.equal(topRule[app.cols - 1], "─", `top separator must reach the last column:\n${text}`);
+		const itemRow = screen.findIndex((line) => line.includes("/models"));
+		assert.ok(itemRow > 0, `autocomplete items are missing:\n${text}`);
+		const topRuleRow = itemRow - 1;
+		assertFullWidthRule(screen[topRuleRow]!, app.cols, "autocomplete top rule");
 
-		assert.equal(await app.bgCount(footerRow, BG), app.cols, `autocomplete footer must be opaque full width:\n${text}`);
+		// Верхняя линия теперь во всю ширину, левая accent-полоса начинается
+		// строкой ниже и не перекрывает угол.
+		assert.equal(screen[itemRow]![0], "│", `left accent must sit at x=0:\n${text}`);
+		assert.equal(screen[footerRow]![0], "│", `left accent must reach the footer:\n${text}`);
+		assert.equal(await app.bgCount(footerRow, BG), app.cols, `autocomplete footer must be opaque:\n${text}`);
 		assert.equal(await app.bgCount(topRuleRow + 1, USER_BG), app.cols - 1, `selected autocomplete row must be opaque full width:\n${text}`);
 
 		const composerRow = footerRow + 1;

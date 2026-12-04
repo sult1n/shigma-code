@@ -5,12 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startPty, sleep, type PtySession } from "./harness/pty.ts";
+import { encodeSessionCwd } from "../src/features/management/services/session-store.ts";
 
 const CWD = fileURLToPath(new URL("..", import.meta.url));
 
 function agentFixture(): string {
 	const root = mkdtempSync(join(tmpdir(), "shigma-agent-"));
-	const bucket = join(root, "sessions", "--app--");
+	const bucket = join(root, "sessions", encodeSessionCwd(CWD));
 	mkdirSync(bucket, { recursive: true });
 	const prompt =
 		"Refactor the authentication flow and add tests for token refresh across every provider and document the migration steps for existing users.";
