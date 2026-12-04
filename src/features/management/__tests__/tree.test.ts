@@ -127,3 +127,20 @@ test("tree: внутренние custom-узлы схлопываются без
 	assert.deepEqual(rows.map((row) => row.entry.id), ["u1", "a1"]);
 	assert.equal(rows[1]?.depth, 1);
 });
+
+test("tree: bashExecution показывает команду, service_tier_change скрыт", () => {
+	const u = entry("u1", null, "user", "hi", "2026-12-01T10:00:00.000Z");
+	const tier: SessionEntry = { type: "service_tier_change", id: "s1", parentId: "u1", timestamp: "2026-12-01T10:00:10.000Z" };
+	const bash: SessionEntry = {
+		type: "message",
+		id: "b1",
+		parentId: "s1",
+		timestamp: "2026-12-01T10:00:20.000Z",
+		message: { role: "bashExecution", command: "echo hi", content: [] },
+	};
+	const tree: SessionTreeNode[] = [{ entry: u, children: [{ entry: tier, children: [{ entry: bash, children: [] }] }] }];
+	const rows = flattenTree(tree, "b1");
+	assert.deepEqual(rows.map((row) => row.entry.id), ["u1", "b1"]);
+	assert.equal(rows[1]?.kind, "tool");
+	assert.equal(rows[1]?.preview, "! echo hi");
+});

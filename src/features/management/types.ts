@@ -153,6 +153,9 @@ export type SessionEntry = {
 		provider?: string;
 		thinkingLevel?: string;
 		stopReason?: string;
+		command?: string;
+		output?: string;
+		exitCode?: number;
 	};
 	model?: string;
 	provider?: string;

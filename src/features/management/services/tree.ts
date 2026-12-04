@@ -81,7 +81,8 @@ function pruneInternalCustom(nodes: readonly SessionTreeNode[]): SessionTreeNode
 	const out: SessionTreeNode[] = [];
 	for (const node of nodes) {
 		const children = pruneInternalCustom(node.children);
-		if (entryKind(node.entry) === "custom" && !node.label) out.push(...children);
+		const internal = (entryKind(node.entry) === "custom" && !node.label) || node.entry.type === "service_tier_change";
+		if (internal) out.push(...children);
 		else out.push({ ...node, children });
 	}
 	return out;
@@ -133,7 +134,7 @@ export function entryKind(entry: SessionEntry): EntryKind {
 		const role = entry.message?.role ?? "";
 		if (role === "user") return "user";
 		if (role === "assistant") return "assistant";
-		if (role === "toolResult" || role === "tool") return "tool";
+		if (role === "toolResult" || role === "tool" || role === "bashExecution") return "tool";
 		if (role === "system") return "system";
 		return "entry";
 	}
@@ -173,7 +174,9 @@ export function entryPreview(entry: SessionEntry, max = 80): string {
 	switch (entry.type) {
 		case "message": {
 			const role = entry.message?.role ?? "message";
-			if (role === "toolResult" || role === "tool") {
+			if (role === "bashExecution") {
+				text = `! ${String((entry.message as Record<string, unknown>)?.command ?? "bash")}`;
+			} else if (role === "toolResult" || role === "tool") {
 				text = `${String((entry.message as Record<string, unknown>)?.toolName ?? "tool")}`;
 			} else {
 				text = contentText(entry.message?.content);
