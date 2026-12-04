@@ -149,6 +149,56 @@ export function wrapWordText(text: string, width: number): string[] {
 	return out;
 }
 
+/**
+ * Перенос по словам с сохранением UTF-16 диапазонов исходной строки.
+ * В отличие от `wrapWordText` подходит для styled parts и выделения.
+ */
+export function wrapWordSegments(text: string, width: number): WrappedSegment[] {
+	const limit = Math.max(1, width);
+	if (text.length === 0) return [{ text: "", start: 0, end: 0 }];
+	const words = [...text.matchAll(/\S+/g)];
+	if (words.length === 0) return [{ text: "", start: 0, end: 0 }];
+	const segments: WrappedSegment[] = [];
+	let currentStart = -1;
+	let currentEnd = -1;
+	const pushCurrent = () => {
+		if (currentStart >= 0 && currentEnd > currentStart) {
+			segments.push({ text: text.slice(currentStart, currentEnd), start: currentStart, end: currentEnd });
+		}
+		currentStart = -1;
+		currentEnd = -1;
+	};
+	for (const match of words) {
+		const start = match.index!;
+		const end = start + match[0].length;
+		const wordWidth = displayWidth(match[0]);
+		if (wordWidth > limit) {
+			pushCurrent();
+			const pieces = wrapLineText(match[0], limit);
+			for (const piece of pieces.slice(0, -1)) {
+				segments.push({ text: piece.text, start: start + piece.start, end: start + piece.end });
+			}
+			const last = pieces[pieces.length - 1]!;
+			currentStart = start + last.start;
+			currentEnd = start + last.end;
+			continue;
+		}
+		if (currentStart < 0) {
+			currentStart = start;
+			currentEnd = end;
+			continue;
+		}
+		if (displayWidth(text.slice(currentStart, end)) <= limit) currentEnd = end;
+		else {
+			pushCurrent();
+			currentStart = start;
+			currentEnd = end;
+		}
+	}
+	pushCurrent();
+	return segments.length > 0 ? segments : [{ text: "", start: 0, end: 0 }];
+}
+
 function clipParts(parts: readonly LinePart[], start: number, end: number): LinePart[] {
 	const out: LinePart[] = [];
 	let cursor = 0;
@@ -451,13 +501,6 @@ export function renderMarkdownLines(text: string, colors: ThemeColors): LinePart
 	return out;
 }
 
-function userPromptParts(source: string, first: boolean, colors: ThemeColors): LinePart[] {
-	return [
-		{ text: first ? "> " : "  ", fg: first ? colors.accent : colors.muted },
-		...textParts(source, colors.fg),
-	];
-}
-
 function truncateDisplay(text: string, width: number): string {
 	if (width <= 0) return "";
 	if (displayWidth(text) <= width) return text;
@@ -555,16 +598,26 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 		switch (block.kind) {
 			case "user": {
 				pushSpacer(lines);
+				const bodyWidth = Math.max(1, textWidth - 4);
 				const logical = block.text.split("\n");
 				logical.forEach((source, index) => {
-					addWrapped(lines, userPromptParts(source, index === 0, colors), {
-						width: textWidth - 2,
-						gutter: 2,
-						blockId: block.id,
-						kind: "user",
-						bg: colors.userBg,
-						continuationIndent: 2,
-					});
+					for (const [segmentIndex, segment] of wrapWordSegments(source, bodyWidth).entries()) {
+						const firstLine = index === 0 && segmentIndex === 0;
+						const prefix = firstLine ? "> " : "  ";
+						lines.push({
+							parts: [
+								{ text: prefix, fg: firstLine ? colors.accent : colors.muted },
+								{ text: segment.text, fg: colors.fg },
+							],
+							text: `${prefix}${segment.text}`,
+							gutter: 2,
+							selectable: true,
+							softWrap: segmentIndex > 0,
+							blockId: block.id,
+							kind: "user",
+							bg: colors.userBg,
+						});
+					}
 				});
 				break;
 			}

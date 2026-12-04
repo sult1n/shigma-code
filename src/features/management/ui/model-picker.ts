@@ -20,7 +20,7 @@ import { formatTokens } from "../../../state/metrics.ts";
 
 export type ModelPickerActions = Pick<
 	RpcActions,
-	"getModelPicker" | "setModel" | "setThinkingLevel" | "getState" | "getAvailableThinkingLevels"
+	"getModelPicker" | "setModel" | "setThinkingLevel" | "getState" | "getAvailableThinkingLevels" | "getAvailableModels"
 >;
 
 export type ModelPickerModalOptions = {
@@ -42,6 +42,7 @@ export class ModelPickerModal extends ModalPicker {
 	private readonly modalOptions: ModelPickerModalOptions;
 	private result: ModelPickerResult = { rows: [], recent: 0, total: 0 };
 	private pendingThinking = new Map<string, ConfiguredThinkingLevel>();
+	private available = new Map<string, { endpoint?: string; contextWindow?: number }>();
 	private loadToken = 0;
 	private busy = false;
 	private mode: "list" | "add" = "list";
@@ -75,12 +76,23 @@ export class ModelPickerModal extends ModalPicker {
 
 	private async bootstrap(): Promise<void> {
 		try {
-			const state = await this.actions.getState();
-			const model = state.model;
-			if (model && typeof model === "object") {
-			}
+			await this.actions.getState();
 		} catch {
 			// состояние недоступно — просто без индикатора
+		}
+		try {
+			const models = await this.actions.getAvailableModels();
+			for (const entry of models.models ?? []) {
+				const provider = typeof entry.provider === "string" ? entry.provider : "";
+				const id = typeof entry.id === "string" ? entry.id : "";
+				if (!provider || !id) continue;
+				this.available.set(`${provider}/${id}`, {
+					...(typeof entry.baseUrl === "string" && entry.baseUrl ? { endpoint: entry.baseUrl } : {}),
+					...(typeof entry.contextWindow === "number" && entry.contextWindow > 0 ? { contextWindow: entry.contextWindow } : {}),
+				});
+			}
+		} catch {
+			// каталог недоступен — оставляем то, что дал picker
 		}
 		await this.load(this.query);
 	}
@@ -104,9 +116,13 @@ export class ModelPickerModal extends ModalPicker {
 		return result.rows.map((row, index) => {
 			const key = modelKey(row);
 			const thinking = this.pendingThinking.get(key) ?? row.thinkingLevel;
+			const meta = this.available.get(key);
+			const payload = meta
+				? { ...row, endpoint: row.endpoint ?? meta.endpoint, contextWindow: row.contextWindow ?? meta.contextWindow }
+				: row;
 			return {
 				id: row.role ? `role:${row.role}` : key,
-				title: row.role ? `@${row.role}` : `${row.provider}/${row.id}`,
+				title: row.role ? `@${row.role}` : modelLabel(row),
 				description: row.name && row.name !== row.id ? row.name : undefined,
 				badge: row.roles?.map((role) => `@${role.label}`).join(" ") || undefined,
 				section: index < result.recent ? "Recent" : undefined,
@@ -115,7 +131,7 @@ export class ModelPickerModal extends ModalPicker {
 				thinking: row.thinking,
 				thinkingLevel: thinking,
 				overContext: row.overContext,
-				payload: row,
+				payload,
 			};
 		});
 	}
@@ -349,14 +365,18 @@ export class ModelPickerModal extends ModalPicker {
 	}
 }
 
+function modelLabel(row: ModelPickerRow): string {
+	return row.id.includes("/") ? row.id : `${row.provider}/${row.id}`;
+}
+
 function previewModel(item: PickerItem): PreviewData | undefined {
 	const row = item.payload as ModelPickerRow | undefined;
 	if (!row) return undefined;
 	const thinking = row.thinking ?? item.thinking ?? [];
 	return {
-		title: row.role ? `@${row.role}` : `${row.provider}/${row.id}`,
+		title: row.role ? `@${row.role}` : modelLabel(row),
 		lines: [
-			{ key: "Source", value: row.source ?? "built-in catalog" },
+			{ key: "Source", value: row.source ?? "—" },
 			{ key: "Endpoint", value: row.endpoint ?? row.provider },
 			{ key: "Context", value: row.contextWindow && row.contextWindow > 0 ? formatTokens(row.contextWindow) : "—" },
 			{ key: "Thinking", value: thinking.length > 0 ? thinking.join(", ") : "—" },

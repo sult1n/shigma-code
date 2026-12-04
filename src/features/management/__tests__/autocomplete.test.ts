@@ -99,6 +99,17 @@ test("autocomplete: / открывает список сразу, /models ест
 	assert.ok(builtinCatalog().some((command) => command.name === "models"), "/models в каталоге");
 });
 
+test("autocomplete: точное имя не проигрывает более длинному fuzzy-совпадению", () => {
+	const index = buildCommandIndex([
+		...builtinCatalog(),
+		{ name: "modelpreset", source: "builtin", description: "Manage model presets" },
+	]);
+	assert.equal(searchCommands(index, "model")[0]?.name, "model");
+	assert.equal(commandItems(index, "model")[0]?.title, "/model");
+	assert.equal(searchCommands(index, "models")[0]?.name, "models");
+	assert.ok(searchCommands(index, "modelp")[0]?.name.includes("modelpreset"));
+});
+
 test("autocomplete: / связывает встроенные и серверные команды", () => {
 	const index = buildCommandIndex([{ name: "deploy", source: "skill", description: "Задеплоить" }]);
 	assert.equal(searchCommands(index, "dep")[0]?.name, "deploy");

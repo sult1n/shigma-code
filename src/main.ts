@@ -707,7 +707,8 @@ async function main(): Promise<void> {
 				} catch (error) {
 					compacting = false;
 					endGeneration();
-					app.setNotice(`Compact failed: ${error instanceof Error ? error.message : String(error)}`);
+					const message = error instanceof Error ? error.message : String(error);
+					app.setNotice(/nothing to compact/i.test(message) ? "Nothing to compact" : `Compact failed: ${message}`);
 				}
 				return;
 			}
@@ -791,8 +792,17 @@ async function main(): Promise<void> {
 			}
 			if (pressed === "return" || pressed === "enter") {
 				// Enter — принять выбранную команду и сразу выполнить её.
+				// Но если введён точный /команда, не подменяем его более длинным
+				// fuzzy-совпадением (например /model -> /modelpreset).
 				key.preventDefault();
-				if (app.acceptAutocomplete()) app.submit();
+				const typed = app.getInput().trim();
+				const exact = catalog.some(
+					(entry) => `/${entry.name}` === typed || (entry.aliases ?? []).some((alias) => `/${alias}` === typed),
+				);
+				if (exact) {
+					app.dismissAutocomplete();
+					app.submit();
+				} else if (app.acceptAutocomplete()) app.submit();
 				return;
 			}
 			if (pressed === "escape") {

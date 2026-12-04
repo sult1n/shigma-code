@@ -73,10 +73,25 @@ export function activePathIds(tree: readonly SessionTreeNode[], leafId: string |
 	return active;
 }
 
+/**
+ * Внутренние custom-узлы (session_activation, service_tier_change и т.п.)
+ * не несут смысла для навигации: поднимаем их детей к родителю.
+ */
+function pruneInternalCustom(nodes: readonly SessionTreeNode[]): SessionTreeNode[] {
+	const out: SessionTreeNode[] = [];
+	for (const node of nodes) {
+		const children = pruneInternalCustom(node.children);
+		if (entryKind(node.entry) === "custom" && !node.label) out.push(...children);
+		else out.push({ ...node, children });
+	}
+	return out;
+}
+
 /** Развернуть дерево в строки в порядке обхода (активная ветка сверху). */
 export function flattenTree(tree: readonly SessionTreeNode[], leafId: string | null): TreeRow[] {
 	const active = activePathIds(tree, leafId);
 	const rows: TreeRow[] = [];
+	const visible = pruneInternalCustom(tree);
 	const walk = (nodes: readonly SessionTreeNode[], depth: number, guides: boolean[]) => {
 		// Ветку с активным leaf ставим первой, остальные — по timestamp.
 		const sorted = [...nodes].sort((a, b) => {
@@ -103,7 +118,7 @@ export function flattenTree(tree: readonly SessionTreeNode[], leafId: string | n
 			walk(node.children, depth + 1, [...guides, isLast]);
 		});
 	};
-	walk(tree, 0, []);
+	walk(visible, 0, []);
 	return rows;
 }
 
@@ -177,6 +192,10 @@ export function entryPreview(entry: SessionEntry, max = 80): string {
 			break;
 		case "session_info":
 			text = String(entry.name ?? "");
+			break;
+		case "custom":
+		case "custom_message":
+			text = String(entry.customType ?? entry.name ?? "custom");
 			break;
 		default:
 			text = String(entry.type);

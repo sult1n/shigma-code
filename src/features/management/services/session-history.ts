@@ -171,9 +171,11 @@ export function sessionStateFromSnapshot(data: unknown, fallbackCwd?: string): S
 	const usage = rec(snapshot.contextUsage);
 	const provider = typeof model?.provider === "string" ? model.provider : undefined;
 	const modelId = typeof model?.id === "string" ? model.id : undefined;
-	const parts = [provider, modelId].filter(Boolean);
 	const result: SessionState = {};
-	if (parts.length > 0) result.model = parts.join("/");
+	// omp id часто уже содержит провайдера (deepseek/...), тогда provider/...
+	// даёт двойной префикс. Добавляем provider только к короткому id.
+	if (modelId) result.model = modelId.includes("/") ? modelId : [provider, modelId].filter(Boolean).join("/");
+	else if (provider) result.model = provider;
 	if (typeof snapshot.thinkingLevel === "string") result.thinkingLevel = snapshot.thinkingLevel;
 	if (typeof usage?.tokens === "number") result.contextUsed = usage.tokens;
 	if (typeof usage?.contextWindow === "number") result.contextWindow = usage.contextWindow;

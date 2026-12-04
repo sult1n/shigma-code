@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Block, UiState } from "../../state/types.ts";
 import { BUILTIN_THEMES } from "../../themes/builtin.ts";
-import { buildTranscriptLines, renderMarkdownLines } from "../transcript.ts";
+import { buildTranscriptLines, displayWidth, renderMarkdownLines } from "../transcript.ts";
 
 const colors = BUILTIN_THEMES["claude-dark"]!.colors;
 
@@ -237,4 +237,21 @@ test("ask: note попадает в компактную строку и в ра
 		lines.some((line) => line.text === '● Asked "Which auth?" → Bearer · note: rotate weekly'),
 		lines.map((line) => line.text).join("\n"),
 	);
+});
+
+test("user: перенос по словам, а не посреди слова", () => {
+	const prompt =
+		"In the current directory, edit hello.txt so the line beta becomes BETA. Then run cat hello.txt with the bash tool. Then reply exactly DONE.";
+	const words = new Set(prompt.split(/\s+/));
+	const lines = buildTranscriptLines(state([{ kind: "user", id: "u1", text: prompt }]), colors, 74).filter(
+		(line) => line.kind === "user",
+	);
+	assert.ok(lines.length > 1, lines.map((line) => line.text).join("\n"));
+	for (const line of lines) {
+		const body = line.text.replace(/^(?:> | {2})/, "");
+		for (const word of body.split(/\s+/).filter(Boolean)) {
+			assert.ok(words.has(word), `слово разорвано: ${JSON.stringify(word)} в ${JSON.stringify(line.text)}`);
+		}
+		assert.ok(displayWidth(line.text) <= 74, line.text);
+	}
 });

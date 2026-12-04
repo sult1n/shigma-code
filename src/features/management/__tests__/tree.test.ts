@@ -117,3 +117,13 @@ test("tree: TreeController разбирает отказы navigate_tree", async
 	const cancelled = await make(async () => ({ cancelled: true, aborted: true })).jump("e");
 	assert.deepEqual(cancelled, { status: "cancelled", aborted: true });
 });
+
+test("tree: внутренние custom-узлы схлопываются без потери детей", () => {
+	const u = entry("u1", null, "user", "hi", "2026-12-01T10:00:00.000Z");
+	const c: SessionEntry = { type: "custom", id: "c1", parentId: "u1", timestamp: "2026-12-01T10:00:30.000Z", customType: "session_activation" };
+	const a = entry("a1", "c1", "assistant", "ok", "2026-12-01T10:01:00.000Z");
+	const tree: SessionTreeNode[] = [{ entry: u, children: [{ entry: c, children: [{ entry: a, children: [] }] }] }];
+	const rows = flattenTree(tree, "a1");
+	assert.deepEqual(rows.map((row) => row.entry.id), ["u1", "a1"]);
+	assert.equal(rows[1]?.depth, 1);
+});

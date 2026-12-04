@@ -456,7 +456,7 @@ export class ModalPicker extends ModalFrame {
 	}
 
 	private previewWidth(): number {
-		return Math.max(12, Math.floor((this.root.width - 2) * 0.44) - 2);
+		return Math.max(12, Math.floor((this.root.width - 2) * 0.44) - 3);
 	}
 
 	private wrapPreview(text: string, width: number): string[] {

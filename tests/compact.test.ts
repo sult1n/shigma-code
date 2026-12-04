@@ -47,6 +47,31 @@ test("manual compaction: start/end делят стабильный id, токе�
 	assert.ok(sent.some((frame) => frame.type === "get_state"), "после end нужен get_state");
 });
 
+test("compaction: skipped не превращается в error и не даёт notice", () => {
+	const { dispatch, events } = fakeBackend();
+
+	dispatch({
+		type: "response",
+		id: "c1",
+		command: "compact",
+		success: false,
+		error: "Nothing to compact (session too small)",
+	});
+	assert.equal(events.filter((event) => event.type === "notice").length, 0, "skip не должен быть error-notice");
+
+	dispatch({ type: "manual_compaction_start" });
+	dispatch({
+		type: "manual_compaction_end",
+		skipped: true,
+		errorMessage: "compact: error",
+		result: {},
+	});
+	const end = events.find((event): event is CompactionEnd => event.type === "compaction_end");
+	assert.ok(end);
+	assert.equal(end.skipped, true);
+	assert.equal(end.error, undefined);
+});
+
 test("compaction: summary-объект и tokensAfter поддерживаются", () => {
 	const { dispatch, events } = fakeBackend();
 

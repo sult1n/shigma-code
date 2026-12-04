@@ -573,14 +573,15 @@ export class OmpRpcBackend implements Backend {
 		const id = this.compactionId ?? this.nextId("compact");
 		this.compactionId = undefined;
 		const parsed = parseCompactionResult(frame.result);
+		const skipped = frame.skipped === true || /nothing to compact/i.test(String(frame.errorMessage ?? ""));
 		this.emit({
 			type: "compaction_end",
 			id,
 			mode,
 			...parsed,
 			...(frame.aborted === true ? { aborted: true } : {}),
-			...(frame.skipped === true ? { skipped: true } : {}),
-			...(typeof frame.errorMessage === "string" && frame.errorMessage ? { error: frame.errorMessage } : {}),
+			...(skipped ? { skipped: true } : {}),
+			...(!skipped && typeof frame.errorMessage === "string" && frame.errorMessage ? { error: frame.errorMessage } : {}),
 			at: Date.now(),
 		});
 		this.send({ type: "get_state", id: this.nextId("state") });
@@ -723,8 +724,9 @@ export class OmpRpcBackend implements Backend {
 	private handleResponse(frame: Frame): void {
 		const command = String(frame.command ?? "");
 		if (frame.success === false) {
-			const error = (frame.error ?? {}) as Frame;
-			const message = String(error.message ?? "error");
+			// omp 19.4 присылает error строкой, старые версии — объектом.
+			const error = frame.error;
+			const message = typeof error === "string" ? error : String((error as Frame | undefined)?.message ?? "error");
 			if (command === "bash") {
 				this.emit({ type: "shell_result", id: String(frame.id ?? ""), ok: false, output: `${command}: ${message}` });
 			}
@@ -739,7 +741,11 @@ export class OmpRpcBackend implements Backend {
 				this.queuePending.delete(id);
 				queue({ steering: [], followUp: [] });
 			}
-			this.emit({ type: "notice", level: "error", text: `${command}: ${message}` });
+			// «Nothing to compact» — это не ошибка, а пропуск: UI уже получает
+			// compaction_end со skipped и не должен показывать красный failed.
+			if (!(command === "compact" && /nothing to compact/i.test(message))) {
+				this.emit({ type: "notice", level: "error", text: `${command}: ${message}` });
+			}
 			return;
 		}
 		const data = (frame.data ?? {}) as Frame;
@@ -793,11 +799,6 @@ export class OmpRpcBackend implements Backend {
 			// Уровень мог быть зажат моделью — перечитываем реальное состояние.
 			this.send({ type: "get_state", id: this.nextId("state") });
 			return;
-		}
-		if (command === "get_model_picker") {
-			const data = (frame.data ?? {}) as Frame;
-			const rows = Array.isArray(data.rows) ? data.rows : [];
-			this.emit({ type: "notice", level: "info", text: `Models: ${rows.length}` });
 		}
 	}
 }

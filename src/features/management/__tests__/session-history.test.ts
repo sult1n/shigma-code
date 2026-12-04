@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { blocksFromHistory } from "../services/session-history.ts";
+import { blocksFromHistory, sessionStateFromSnapshot } from "../services/session-history.ts";
 
 test("history: Thinking duration uses ttft instead of startedAt=endedAt", () => {
 	const blocks = blocksFromHistory([
@@ -33,4 +33,11 @@ test("history: Thinking without timing hides the duration", () => {
 	const thinking = blocks.find((block) => block.kind === "thinking");
 	assert.ok(thinking && thinking.kind === "thinking");
 	assert.equal(thinking.durationMs, 0);
+});
+
+test("state: model id с провайдером не получает двойной префикс", () => {
+	const live = sessionStateFromSnapshot({ model: { provider: "asdasdasd", id: "deepseek/deepseek-v4.1-flash-1017-free" } });
+	assert.equal(live.model, "deepseek/deepseek-v4.1-flash-1017-free");
+	const short = sessionStateFromSnapshot({ model: { provider: "demo", id: "demo-model" } });
+	assert.equal(short.model, "demo/demo-model");
 });

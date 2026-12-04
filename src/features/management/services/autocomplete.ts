@@ -180,7 +180,17 @@ export function buildCommandIndex(catalog: readonly SlashCommandInfo[] = []): Co
 export function searchCommands(index: CommandIndex, query: string, limit = 30): SlashCommandInfo[] {
 	const clean = query.replace(/^\//, "");
 	if (!clean.trim()) return index.commands.slice(0, limit);
-	return fuzzyRank(index.commands, clean, (command) => index.searchText(command), limit).map((result) => result.item);
+	const exact = clean.toLowerCase();
+	const ranked = fuzzyRank(index.commands, clean, (command) => index.searchText(command), limit);
+	// Точное имя/алиас всегда выше более длинного fuzzy-совпадения: иначе
+	// динамическая /modelpreset обгоняет каноническую /model по описанию.
+	ranked.sort((a, b) => {
+		const aExact = a.item.name.toLowerCase() === exact || (a.item.aliases ?? []).some((alias) => alias.toLowerCase() === exact);
+		const bExact = b.item.name.toLowerCase() === exact || (b.item.aliases ?? []).some((alias) => alias.toLowerCase() === exact);
+		if (aExact !== bExact) return aExact ? -1 : 1;
+		return b.score - a.score;
+	});
+	return ranked.map((result) => result.item);
 }
 
 /** Пункты popup для `/`. */
