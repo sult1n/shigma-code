@@ -606,6 +606,13 @@ async function main(): Promise<void> {
 		}
 		if (!parsed.text) return;
 		history.add(parsed.text);
+		if (streaming || state.followUp.length > 0 || state.steering.length > 0) {
+			// Не начинаем новый ход: omp доставит follow-up сразу после текущего.
+			logger.log("turn", "turn_queued", { chars: parsed.text.length });
+			backend.queuePrompt(parsed.text);
+			app.setNotice("Queued — will send after this turn");
+			return;
+		}
 		lastTurnStartedAt = Date.now();
 		streaming = true;
 		logger.log("turn", "turn_start", { kind: "prompt", chars: parsed.text.length });
@@ -953,6 +960,21 @@ async function main(): Promise<void> {
 	process.on("SIGTERM", () => shutdown(0));
 	process.on("SIGHUP", () => shutdown(0));
 	process.on("SIGQUIT", () => shutdown(0));
+	// V8 при OOM зовёт abort(); ловим SIGABRT хотя бы для сброса терминала.
+	process.on("SIGABRT", () => {
+		try {
+			logger.log("fatal", "SIGABRT (likely V8 OOM/abort)");
+		} catch {
+			// логгер может быть уже недоступен
+		}
+		cleanupTerminal();
+		try {
+			process.stderr.write("shigma-code aborted: SIGABRT (likely out of memory)\n");
+		} catch {
+			// stderr мог быть уже закрыт
+		}
+		process.exit(134);
+	});
 	process.on("uncaughtException", (error) => fatal("uncaughtException", error));
 	process.on("unhandledRejection", (reason) => fatal("unhandledRejection", reason));
 
@@ -1471,6 +1493,13 @@ async function main(): Promise<void> {
 				external: memory.external,
 				stderr: ringLogRef?.size ?? 0,
 			});
+			// Страховка от V8 OOM: не даём процессу умереть через abort()
+			// и оставить терминал сломанным. Успеваем записать crash-dump.
+			const heapLimitMb = Number(process.env.SHIGMA_HEAP_LIMIT_MB ?? "1500");
+			if (Number.isFinite(heapLimitMb) && heapLimitMb > 0 && memory.heapUsed >= heapLimitMb * 1024 * 1024) {
+				fatal("heapGuard", new Error(`heapUsed ${Math.round(memory.heapUsed / 1024 / 1024)} MB exceeded SHIGMA_HEAP_LIMIT_MB=${heapLimitMb}`));
+				return;
+			}
 		} catch {
 			// телеметрия не должна ронять TUI
 		}

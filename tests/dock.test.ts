@@ -44,6 +44,12 @@ test("dock: сводка todos/agents/jobs, пустые секции опуск
 	assert.doesNotMatch(dockLine(done, Date.now()).segments.join(" · "), /agent/);
 });
 
+test("dock: очередь промптов видна в свёрнутой сводке", () => {
+	const withQueue = applyEvent(base(), { type: "queue", steering: [], followUp: ["next task"] });
+	const line = dockLine(withQueue, Date.now()).segments.join(" · ");
+	assert.match(line, /↳ 1 queued: next task/);
+});
+
 test("parseInput: ! и !! и слэш-команды", () => {
 	assert.deepEqual(parseInput("!echo hi"), { kind: "bash", command: "echo hi", excludeFromContext: false });
 	assert.deepEqual(parseInput("!!echo hi"), { kind: "bash", command: "echo hi", excludeFromContext: true });

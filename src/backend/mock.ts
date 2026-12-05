@@ -298,6 +298,10 @@ export class MockBackend implements Backend {
 	private shellCounter = 0;
 	private aborted = false;
 	private compactingId?: string;
+	/** Промпты, ожидающие конца текущего хода (omp `follow_up`). */
+	private queued: string[] = [];
+	private streaming = false;
+	private turnCounter = 0;
 
 	start(): void {
 		this.started = true;
@@ -315,10 +319,11 @@ export class MockBackend implements Backend {
 	sendPrompt(text: string): void {
 		if (!this.started) this.start();
 		this.aborted = false;
+		this.streaming = true;
 		this.clearTimers();
 		const steps = script();
 		if (text.trim()) {
-			steps[0] = { delay: 0, event: { type: "user_message", id: "u1", text: text.trim() } };
+			steps[0] = { delay: 0, event: { type: "user_message", id: `u${++this.turnCounter}`, text: text.trim() } };
 		}
 		let elapsed = 0;
 		for (const step of steps) {
@@ -330,10 +335,39 @@ export class MockBackend implements Backend {
 				}, elapsed),
 			);
 		}
+		// Конец хода: сразу отдаём модели первый промпт из очереди.
+		this.timers.push(
+			setTimeout(() => {
+				if (this.aborted) return;
+				this.streaming = false;
+				this.deliverQueued();
+			}, elapsed + 1),
+		);
+	}
+
+	/** `follow_up`: копим до конца текущего хода, затем стартуем следующий. */
+	queuePrompt(text: string): void {
+		if (!text.trim()) return;
+		if (!this.started) this.start();
+		this.queued.push(text.trim());
+		this.emitQueue();
+		if (!this.streaming) this.deliverQueued();
+	}
+
+	private emitQueue(): void {
+		this.emit({ type: "queue", steering: [], followUp: [...this.queued] });
+	}
+
+	private deliverQueued(): void {
+		const next = this.queued.shift();
+		if (next === undefined) return;
+		this.emitQueue();
+		this.sendPrompt(next);
 	}
 
 	abort(): void {
 		this.aborted = true;
+		this.streaming = false;
 		this.clearTimers();
 		const id = this.compactingId;
 		this.compactingId = undefined;
@@ -550,7 +584,10 @@ export class MockBackend implements Backend {
 	})();
 
 	async restoreQueue(): Promise<{ steering: string[]; followUp: string[] } | undefined> {
-		return { steering: [], followUp: [] };
+		const followUp = [...this.queued];
+		this.queued = [];
+		this.emitQueue();
+		return { steering: [], followUp };
 	}
 
 	async rewind(entryId: string): Promise<string | undefined> {

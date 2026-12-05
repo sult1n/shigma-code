@@ -42,6 +42,23 @@ test("omp config_update: перезапрашивает get_state", () => {
 	assert.ok(sent.some((frame) => frame.type === "get_state"));
 });
 
+test("queuePrompt: follow_up-кадр без ожидания", () => {
+	const { backend, sent } = fakeBackend();
+	backend.queuePrompt("next task");
+	const frame = sent.find((entry) => entry.type === "follow_up");
+	assert.ok(frame);
+	assert.equal(frame.message, "next task");
+});
+
+test("queue_update: liveSteered-записи не показываются", () => {
+	const { events, dispatch } = fakeBackend();
+	dispatch({ type: "queue_update", steering: ["a", "b"], followUp: ["c"], liveSteered: 1 });
+	const queue = events.find((event) => event.type === "queue") as Extract<BackendEvent, { type: "queue" }>;
+	assert.ok(queue);
+	assert.deepEqual(queue.steering, ["b"]);
+	assert.deepEqual(queue.followUp, ["c"]);
+});
+
 test("runPrompt: резолвится ответом prompt с id и agentInvoked", async () => {
 	const { backend, sent, dispatch } = fakeBackend();
 	const promise = backend.runPrompt("/slow");

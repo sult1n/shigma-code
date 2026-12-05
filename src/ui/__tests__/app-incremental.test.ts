@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createTestRenderer } from "@opentui/core/testing";
+import { App } from "../app.ts";
+import { applyEvent, initialState } from "../../state/reducer.ts";
+import { DEFAULT_THEME, loadThemes } from "../../themes/index.ts";
+import type { UiState } from "../../state/types.ts";
+
+const HANDLERS = {
+	onSubmit() {},
+	onAbort() {},
+	onQuit() {},
+	onToggleThinking() {},
+	onToggleTool() {},
+	onToggleThinkingVisibility() {},
+	onToggleAll() {},
+	onCycleMode() {},
+	onModeClick() {},
+	onRewind() {},
+	onJump() {},
+	onToggleDock() {},
+	onKillJob() {},
+	onNewOutput() {},
+	onSelectionFinished() {},
+};
+
+async function makeApp(): Promise<{ app: App; dispose: () => Promise<void> }> {
+	const { renderer, dispose } = await createTestRenderer({ width: 120, height: 40 });
+	const theme = loadThemes().get(DEFAULT_THEME);
+	const app = new App(
+		renderer,
+		theme,
+		{ version: "test", cwd: "/tmp" },
+		HANDLERS as never,
+	);
+	return { app, dispose };
+}
+
+function baseState(): UiState {
+	let state = initialState();
+	state = applyEvent(state, { type: "user_message", id: "u1", text: "hello" });
+	state = applyEvent(state, { type: "assistant_start", id: "a1", at: 1 });
+	state = applyEvent(state, { type: "assistant_text", id: "a1", delta: "first answer" });
+	state = applyEvent(state, { type: "assistant_start", id: "a2", at: 2 });
+	state = applyEvent(state, { type: "assistant_text", id: "a2", delta: "second answer" });
+	return state;
+}
+
+test("App.setState: дельта не пересоздаёт строки неизменённых блоков", async () => {
+	const { app, dispose } = await makeApp();
+	try {
+		let state = baseState();
+		app.setState(state);
+		const stableBox = (app as never as { lineNodes: { box: unknown }[] }).lineNodes[0]!.box;
+		const stableLines = (app as never as { lineNodes: unknown[] }).lineNodes.length;
+
+		// Меняется только последний блок: старые строки должны остаться теми же
+		// OpenTUI-узлами, иначе на длинном стриме heap улетает в OOM.
+		state = applyEvent(state, { type: "assistant_text", id: "a2", delta: " + more" });
+		app.setState(state);
+
+		const nodes = (app as never as { lineNodes: { box: unknown }[] }).lineNodes;
+		assert.equal(nodes[0]!.box, stableBox);
+		assert.ok(nodes.length >= stableLines);
+		const views = (app as never as { lineViews: { text: string }[] }).lineViews;
+		assert.ok(views.some((line) => line.text.includes("second answer + more")));
+	} finally {
+		app.destroy();
+		await dispose();
+	}
+});
+
+test("App.setState: смена session обновляет шапку, но не пересобирает ленту", async () => {
+	const { app, dispose } = await makeApp();
+	try {
+		const state = baseState();
+		app.setState(state);
+		const stableBox = (app as never as { lineNodes: { box: unknown }[] }).lineNodes[0]!.box;
+		app.setState({ ...state, session: { model: "demo/model", thinkingLevel: "high", cwd: "/tmp" } });
+		const nodes = (app as never as { lineNodes: { box: unknown }[] }).lineNodes;
+		assert.equal(nodes[0]!.box, stableBox);
+	} finally {
+		app.destroy();
+		await dispose();
+	}
+});

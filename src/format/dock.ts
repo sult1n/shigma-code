@@ -60,6 +60,10 @@ export function dockLine(state: UiState, now = Date.now()): DockSummary {
 		const extra = jobs.length > 1 ? ` +${jobs.length - 1}` : "";
 		segments.push(`⚙ ${jobs.length} bg job${jobs.length === 1 ? "" : "s"}: ${shortCommand(job.command)} (${seconds(now - job.startedAt)})${extra}`);
 	}
+	const queue = [...state.steering, ...state.followUp];
+	if (queue.length > 0) {
+		segments.push(`↳ ${queue.length} queued: ${shortCommand(queue[0]!)}`);
+	}
 	return { segments, hasContent: segments.length > 0 };
 }
 

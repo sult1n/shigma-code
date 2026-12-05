@@ -86,6 +86,15 @@ export function desiredComposerRows(text: string, width: number, maxRows: number
 
 type LineNode = { box: BoxRenderable; text: TextRenderable; line: ViewLine };
 
+/** Индекс первого изменившегося блока; -1 — блоки не менялись. */
+function firstChangedBlock(previous: readonly Block[], next: readonly Block[]): number {
+	const min = Math.min(previous.length, next.length);
+	for (let index = 0; index < min; index += 1) {
+		if (previous[index] !== next[index]) return index;
+	}
+	return previous.length === next.length ? -1 : min;
+}
+
 function maxDelta(a: { x: number; y: number }, b: { x: number; y: number }): number {
 	return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 }
@@ -146,6 +155,7 @@ export class App {
 	private readonly selection = new TextSelection();
 	private lineNodes: LineNode[] = [];
 	private lineViews: ViewLine[] = [];
+	private headerNode?: BoxRenderable;
 	private selectedBg: string;
 	private selectedFg: string;
 	private dragging = false;
@@ -815,9 +825,30 @@ export class App {
 		const previous = this.stateValue;
 		this.stateValue = state;
 		const hadNewBlocks = previous.blocks.length !== state.blocks.length;
-		this.renderTranscript();
+		const firstChanged = firstChangedBlock(previous.blocks, state.blocks);
+		// Полная пересборка нужна только при смене темы/размера или удалении
+		// блоков. На стриминговых дельтах перерисовываем только хвост: иначе
+		// каждый токен пересоздаёт всё дерево OpenTUI и течёт heap.
+		let full = false;
+		if (firstChanged === 0 || state.blocks.length < previous.blocks.length) {
+			this.renderTranscript();
+			full = true;
+		} else if (firstChanged > 0) {
+			this.renderTranscriptTail(firstChanged, previous.blocks.length);
+		}
+		if (!full && previous.session !== state.session) this.refreshHeader();
+		if (
+			full ||
+			previous.todos !== state.todos ||
+			previous.subagents !== state.subagents ||
+			previous.jobs !== state.jobs ||
+			previous.dockExpanded !== state.dockExpanded ||
+			previous.steering !== state.steering ||
+			previous.followUp !== state.followUp
+		) {
+			this.renderDock();
+		}
 		this.renderStatus();
-		this.renderDock();
 		this.trackScroll(hadNewBlocks);
 	}
 
@@ -1208,35 +1239,117 @@ export class App {
 		if (changed) this.renderer.requestRender?.();
 	}
 
+	private createLineNode(line: ViewLine): LineNode {
+		const box = new BoxRenderable(this.renderer, {
+			flexDirection: "row",
+			width: "100%",
+			height: 1,
+			flexShrink: 0,
+			backgroundColor: line.bg ?? this.themeValue.colors.bg,
+		});
+		box.selectable = false;
+		const textNode = new TextRenderable(this.renderer, {
+			content: styled(line.parts),
+			fg: this.themeValue.colors.fg,
+			wrapMode: "none",
+			truncate: false,
+			selectable: false,
+		});
+		box.add(textNode);
+		box.onMouseDown = (event: MouseEvent) => this.beginSelection(event);
+		box.onMouseDrag = (event: MouseEvent) => this.updateSelection(event);
+		box.onMouseUp = (event: MouseEvent) => this.endSelection(event);
+		return { box, text: textNode, line };
+	}
+
 	private renderTranscript(): void {
 		const keep = this.scroll.scrollTop;
 		for (const child of this.content.getChildren()) child.destroy();
-		this.content.add(this.renderHeader());
+		this.headerNode = this.renderHeader();
+		this.content.add(this.headerNode);
 		const width = Math.max(20, this.renderer.width - 6);
 		this.lineViews = buildTranscriptLines(this.stateValue, this.themeValue.colors, width);
 		this.lineNodes = [];
 		for (const line of this.lineViews) {
-			const box = new BoxRenderable(this.renderer, {
-				flexDirection: "row",
-				width: "100%",
-				height: 1,
-				flexShrink: 0,
-				backgroundColor: line.bg ?? this.themeValue.colors.bg,
-			});
-			box.selectable = false;
-			const textNode = new TextRenderable(this.renderer, {
-				content: styled(line.parts),
-				fg: this.themeValue.colors.fg,
-				wrapMode: "none",
-				truncate: false,
-				selectable: false,
-			});
-			box.add(textNode);
-			box.onMouseDown = (event: MouseEvent) => this.beginSelection(event);
-			box.onMouseDrag = (event: MouseEvent) => this.updateSelection(event);
-			box.onMouseUp = (event: MouseEvent) => this.endSelection(event);
-			this.content.add(box);
-			this.lineNodes.push({ box, text: textNode, line });
+			const node = this.createLineNode(line);
+			this.content.add(node.box);
+			this.lineNodes.push(node);
+		}
+		this.applySelectionHighlight();
+		if (this.follow) this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
+		else this.scroll.scrollTop = keep;
+	}
+
+	/** Обновить только шапку (модель/cwd/ветка) без пересборки транскрипта. */
+	private refreshHeader(): void {
+		const next = this.renderHeader();
+		if (this.headerNode) {
+			this.content.insertBefore(next, this.headerNode);
+			this.headerNode.destroy();
+		} else {
+			this.content.add(next);
+		}
+		this.headerNode = next;
+		this.renderer.requestRender?.();
+	}
+
+	/**
+	 * Инкрементальная перерисовка хвоста ленты: уничтожаем строки начиная с
+	 * первого изменившегося блока и создаём только их. Заголовок и история
+	 * остаются теми же OpenTUI-узлами.
+	 */
+	private renderTranscriptTail(firstChanged: number, previousBlockCount: number): void {
+		const tailBlocks = this.stateValue.blocks.slice(firstChanged);
+		const tailIds = new Set(tailBlocks.map((block) => block.id));
+		let start = this.lineNodes.findIndex((node) => node.line.blockId !== undefined && tailIds.has(node.line.blockId));
+		if (start < 0) {
+			// Новый блок в конце: его строк ещё нет. Иначе не смогли сопоставить
+			// блок со строками — безопаснее пересобрать всё.
+			if (firstChanged >= previousBlockCount) start = this.lineNodes.length;
+			else {
+				this.renderTranscript();
+				return;
+			}
+		}
+		// Захватываем пустую строку-разделитель перед изменённым блоком,
+		// иначе tail добавит ещё один spacer.
+		if (start > 0) {
+			const previous = this.lineNodes[start - 1]?.line;
+			if (previous && previous.blockId === undefined && previous.text.trim() === "") start -= 1;
+		}
+		const keep = this.scroll.scrollTop;
+		const width = Math.max(20, this.renderer.width - 6);
+		const tailState: UiState = { ...this.stateValue, blocks: tailBlocks };
+		const tailLines = buildTranscriptLines(tailState, this.themeValue.colors, width);
+		const oldTail = this.lineViews.slice(start);
+		let common = 0;
+		const limit = Math.min(oldTail.length, tailLines.length);
+		while (common < limit) {
+			const before = oldTail[common]!;
+			const after = tailLines[common]!;
+			if (before.text !== after.text || before.bg !== after.bg) break;
+			common += 1;
+		}
+		// Обновляем совпавшие строки на месте (стиль мог измениться).
+		for (let index = 0; index < common; index += 1) {
+			const node = this.lineNodes[start + index]!;
+			const line = tailLines[index]!;
+			node.line = line;
+			node.text.content = styled(line.parts);
+			node.box.backgroundColor = line.bg ?? this.themeValue.colors.bg;
+			this.lineViews[start + index] = line;
+		}
+		if (common < oldTail.length) {
+			for (let index = start + common; index < this.lineNodes.length; index += 1) this.lineNodes[index]!.box.destroy();
+			this.lineNodes.length = start + common;
+			this.lineViews.length = start + common;
+		}
+		for (let index = common; index < tailLines.length; index += 1) {
+			const line = tailLines[index]!;
+			const node = this.createLineNode(line);
+			this.lineViews.push(line);
+			this.lineNodes.push(node);
+			this.content.add(node.box);
 		}
 		this.applySelectionHighlight();
 		if (this.follow) this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });

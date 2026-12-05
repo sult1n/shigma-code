@@ -176,6 +176,14 @@ export class OmpRpcBackend implements Backend {
 		this.send({ type: "prompt", message: text, id: this.nextId("prompt") });
 	}
 
+	/**
+	 * `follow_up`: omp копит промпт и отдаёт модели сразу после текущего хода.
+	 * Показывается чипом из `queue_update`, отправка — без ожидания ответа.
+	 */
+	queuePrompt(text: string): void {
+		this.send({ type: "follow_up", message: text, id: this.nextId("follow_up") });
+	}
+
 	/** Slash-команда: omp сам решает, локальная она или запускает агента. */
 	runPrompt(text: string): Promise<Record<string, unknown>> {
 		const id = this.nextId("prompt");
@@ -447,6 +455,18 @@ export class OmpRpcBackend implements Backend {
 				return;
 			case "available_commands_update": {
 				this.emitCommands(frame.commands);
+				return;
+			}
+			case "queue_update": {
+				// liveSteered — ведущие steering-записи, которые агент уже забрал:
+				// их нельзя отозвать через remove_queued_message, поэтому не показываем.
+				const steering = Array.isArray(frame.steering) ? frame.steering.map(String) : [];
+				const liveSteered = Math.max(0, Number(frame.liveSteered ?? 0) || 0);
+				this.emit({
+					type: "queue",
+					steering: steering.slice(liveSteered),
+					followUp: Array.isArray(frame.followUp) ? frame.followUp.map(String) : [],
+				});
 				return;
 			}
 			case "manual_compaction_start":
