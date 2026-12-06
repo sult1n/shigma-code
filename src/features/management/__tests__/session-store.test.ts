@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
 	encodeSessionCwd,
 	indexSessions,
 	openSessionSafely,
+	readSessionMessages,
 	readSessionSummary,
 	sessionDirForCwd,
 	splitModelRef,
@@ -168,4 +169,37 @@ test("sessions: RPC-клиент с fake-транспортом открывае
 	assert.equal(outcome.status, "opened");
 	assert.equal(transport.last("open_session")?.sessionDir, "/s");
 	actions.dispose();
+});
+
+test("sessions: readSessionMessages читает длинную историю > 3 MiB", () => {
+	const root = temp("history-large");
+	try {
+		const path = join(root, "large.jsonl");
+		const long = "x".repeat(9_000);
+		const lines: string[] = [];
+		for (let index = 0; index < 350; index += 1) {
+			lines.push(
+				JSON.stringify({
+					type: "message",
+					id: `m-${index}`,
+					timestamp: "2026-12-01T10:00:00.000Z",
+					message: {
+						role: index % 2 === 0 ? "user" : "assistant",
+						content: [{ type: "text", text: `message ${index} ${long}` }],
+					},
+				}),
+			);
+		}
+		lines.push("{broken json");
+		writeFileSync(path, `${lines.join("\n")}\n`, "utf8");
+		assert.ok(statSync(path).size > 3 * 1024 * 1024);
+		const history = readSessionMessages(path);
+		assert.equal(history.total, 350);
+		assert.equal(history.messages.length, 350);
+		assert.equal((history.messages[0] as { role?: string }).role, "user");
+		assert.equal((history.messages[349] as { role?: string }).role, "assistant");
+		assert.ok(history.warnings.some((warning) => warning.includes("malformed")));
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });

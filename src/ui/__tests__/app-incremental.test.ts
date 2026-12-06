@@ -53,6 +53,7 @@ test("App.setState: дельта не пересоздаёт строки неи
 		app.setState(state);
 		const stableBox = (app as never as { lineNodes: { box: unknown }[] }).lineNodes[0]!.box;
 		const stableLines = (app as never as { lineNodes: unknown[] }).lineNodes.length;
+		const lastBox = (app as never as { lineNodes: { box: unknown }[] }).lineNodes.at(-1)!.box;
 
 		// Меняется только последний блок: старые строки должны остаться теми же
 		// OpenTUI-узлами, иначе на длинном стриме heap улетает в OOM.
@@ -61,6 +62,7 @@ test("App.setState: дельта не пересоздаёт строки неи
 
 		const nodes = (app as never as { lineNodes: { box: unknown }[] }).lineNodes;
 		assert.equal(nodes[0]!.box, stableBox);
+		assert.equal(nodes.at(-1)!.box, lastBox, "изменённая последняя строка обновлена in-place");
 		assert.ok(nodes.length >= stableLines);
 		const views = (app as never as { lineViews: { text: string }[] }).lineViews;
 		assert.ok(views.some((line) => line.text.includes("second answer + more")));

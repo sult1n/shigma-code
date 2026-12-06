@@ -1365,34 +1365,40 @@ export class App {
 		const tailState: UiState = { ...this.stateValue, blocks: tailBlocks };
 		const tailLines = buildTranscriptLines(tailState, this.themeValue.colors, width);
 		const oldTail = this.lineViews.slice(start);
-		let common = 0;
-		const limit = Math.min(oldTail.length, tailLines.length);
-		while (common < limit) {
-			const before = oldTail[common]!;
-			const after = tailLines[common]!;
-			if (before.text !== after.text || before.bg !== after.bg) break;
-			common += 1;
-		}
-		// Обновляем совпавшие строки на месте (стиль мог измениться).
-		for (let index = 0; index < common; index += 1) {
+		const updateInPlace = (index: number, line: ViewLine): void => {
 			const node = this.lineNodes[start + index]!;
-			const line = tailLines[index]!;
 			node.line = line;
 			node.text.content = styled(line.parts);
 			node.box.backgroundColor = line.bg ?? this.themeValue.colors.bg;
 			this.lineViews[start + index] = line;
-		}
-		if (common < oldTail.length) {
-			for (let index = start + common; index < this.lineNodes.length; index += 1) this.lineNodes[index]!.box.destroy();
-			this.lineNodes.length = start + common;
-			this.lineViews.length = start + common;
-		}
-		for (let index = common; index < tailLines.length; index += 1) {
-			const line = tailLines[index]!;
-			const node = this.createLineNode(line);
-			this.lineViews.push(line);
-			this.lineNodes.push(node);
-			this.content.add(node.box);
+		};
+		if (oldTail.length === tailLines.length) {
+			// Самый частый случай (дельта текста/thinking): число строк то же.
+			// Обновляем все строки in-place, включая заголовок Thinking, у
+			// которого меняются секунды/токены — без destroy/create.
+			for (let index = 0; index < tailLines.length; index += 1) updateInPlace(index, tailLines[index]!);
+		} else {
+			let common = 0;
+			const limit = Math.min(oldTail.length, tailLines.length);
+			while (common < limit) {
+				const before = oldTail[common]!;
+				const after = tailLines[common]!;
+				if (before.text !== after.text || before.bg !== after.bg) break;
+				common += 1;
+			}
+			for (let index = 0; index < common; index += 1) updateInPlace(index, tailLines[index]!);
+			if (common < oldTail.length) {
+				for (let index = start + common; index < this.lineNodes.length; index += 1) this.lineNodes[index]!.box.destroy();
+				this.lineNodes.length = start + common;
+				this.lineViews.length = start + common;
+			}
+			for (let index = common; index < tailLines.length; index += 1) {
+				const line = tailLines[index]!;
+				const node = this.createLineNode(line);
+				this.lineViews.push(line);
+				this.lineNodes.push(node);
+				this.content.add(node.box);
+			}
 		}
 		this.applySelectionHighlight();
 		if (this.follow) this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });

@@ -5,7 +5,7 @@
  * Первая строка — фиксированный 256-байтный title-slot (`type: "title"`),
  * затем заголовок `type: "session"`, затем дерево `SessionEntry`.
  */
-import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { RpcError, type SessionEntry } from "../types.ts";
@@ -152,6 +152,65 @@ function timestampOf(value: unknown, fallback: number): number {
 function previewOf(text: string, max = 120): string {
 	const clean = normalizeWhitespace(text);
 	return clean.length <= max ? clean : `${clean.slice(0, max - 1)}…`;
+}
+
+/** Полная история сообщений из локального JSONL (fallback, если RPC не отдал). */
+export type DiskSessionHistory = {
+	messages: unknown[];
+	total: number;
+	warnings: string[];
+};
+
+/**
+ * Читает `type:"message"` записи из файла сессии. Тулзы/thinking внутри
+ * сообщений не теряются: их разберёт `blocksFromHistory` (с усечением).
+ */
+export function readSessionMessages(path: string, maxBytes = 128 * 1024 * 1024): DiskSessionHistory {
+	const warnings: string[] = [];
+	let text: string;
+	try {
+		const info = statSync(path);
+		if (info.size > maxBytes) {
+			warnings.push(`session file is ${info.size} bytes; reading only the last ${maxBytes}`);
+			const fd = openSync(path, "r");
+			try {
+				const start = Math.max(0, info.size - maxBytes);
+				const buffer = Buffer.alloc(info.size - start);
+				readSync(fd, buffer, 0, buffer.length, start);
+				text = buffer.toString("utf8");
+			} finally {
+				closeSync(fd);
+			}
+			// Первая строка после произвольного смещения может быть обрезана.
+			const newline = text.indexOf("\n");
+			if (newline >= 0) text = text.slice(newline + 1);
+		} else {
+			text = readFileSync(path, "utf8");
+		}
+	} catch (error) {
+		return { messages: [], total: 0, warnings: [`cannot read session file: ${error instanceof Error ? error.message : String(error)}`] };
+	}
+
+	const messages: unknown[] = [];
+	for (const line of text.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (!trimmed) continue;
+		let record: Record<string, unknown>;
+		try {
+			const parsed = JSON.parse(trimmed) as unknown;
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+			record = parsed as Record<string, unknown>;
+		} catch {
+			warnings.push("skipped a malformed JSONL line");
+			continue;
+		}
+		if (record.type !== "message") continue;
+		const message = record.message;
+		if (!message || typeof message !== "object" || Array.isArray(message)) continue;
+		messages.push(message);
+	}
+	if (warnings.length > 0) warnings.length = Math.min(warnings.length, 20);
+	return { messages, total: messages.length, warnings };
 }
 
 /** Разбор одного файла сессии. Битые/чужие файлы возвращают undefined. */

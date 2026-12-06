@@ -10,6 +10,7 @@ import type { BackendEvent } from "../state/types.ts";
 import { ThinkTagParser, truncateToolOutput } from "../features/resilience/index.ts";
 import type { RpcWatchdog } from "../features/resilience/index.ts";
 import type { Backend } from "./types.ts";
+import { RpcChunkDecoder } from "./rpc-chunk.ts";
 
 type Frame = Record<string, unknown>;
 
@@ -120,6 +121,8 @@ export class OmpRpcBackend implements Backend {
 	/** Файл текущей сессии из get_state — для рестарта на той же сессии. */
 	sessionFile?: string;
 	private readonly thinkParser = new ThinkTagParser();
+	private readonly chunkDecoder = new RpcChunkDecoder();
+	private readyReceived = false;
 	private readonly promptPending = new Map<string, { resolve: (data: Frame) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }>();
 	private disposed = false;
 
@@ -128,6 +131,8 @@ export class OmpRpcBackend implements Backend {
 	}
 
 	start(): void {
+		this.chunkDecoder.reset();
+		this.readyReceived = false;
 		const command =
 			this.options.command ??
 			process.env.OMP_BIN ??
@@ -299,6 +304,7 @@ export class OmpRpcBackend implements Backend {
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
+		this.chunkDecoder.reset();
 		this.options.log?.("omp dispose");
 		for (const pending of this.promptPending.values()) {
 			if (pending.timer) clearTimeout(pending.timer);
@@ -376,7 +382,23 @@ export class OmpRpcBackend implements Backend {
 			this.options.log?.(`bad frame: ${line.slice(0, 120)}`);
 			return;
 		}
-		this.handleFrame(frame);
+		if (frame.type === "rpc_chunk" && !this.readyReceived) {
+			this.handleFrame({ type: "error", code: "rpc_chunk", message: "rpc chunk received before ready" });
+			return;
+		}
+		let complete: Frame | undefined;
+		try {
+			complete = this.chunkDecoder.push(frame);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			this.options.log?.(`rpc chunk decode failed: ${message}`);
+			this.watchdog?.log.push("error", `rpc chunk decode failed: ${message}`);
+			// Даём RpcActions шанс сразу отклонить pending-запросы, не ждать 60s.
+			this.handleFrame({ type: "error", code: "rpc_chunk", message });
+			return;
+		}
+		if (!complete) return;
+		this.handleFrame(complete);
 	}
 
 	private handleFrame(frame: Frame): void {
@@ -386,6 +408,11 @@ export class OmpRpcBackend implements Backend {
 		switch (type) {
 			case "ready":
 				this.options.log?.("omp: ready");
+				this.readyReceived = true;
+				this.chunkDecoder.setLimits(
+					typeof frame.maxFrameBytes === "number" ? frame.maxFrameBytes : undefined,
+					typeof frame.maxReassembledFrameBytes === "number" ? frame.maxReassembledFrameBytes : undefined,
+				);
 				this.supportsExclude = frame.supportsBashExcludeFromContext === true;
 				this.mcpServers = countMcpServers(this.options.cwd);
 				// Живые кадры субагентов: без подписки omp их не шлёт.

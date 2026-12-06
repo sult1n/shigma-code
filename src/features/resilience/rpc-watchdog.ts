@@ -255,18 +255,36 @@ export function requestFrame(transport: RpcTransport, command: { type: string; [
 		const id = `resilience-${command.type}-${randomUUID().slice(0, 8)}`;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const unsubscribe = transport.subscribe((frame) => {
+			const isError = frame.type === "error" || (frame.type === "response" && frame.id === undefined && frame.success === false);
+			if (isError) {
+				if (timer) clearTimeout(timer);
+				unsubscribe();
+				const raw = typeof frame.message === "string" ? frame.message : frame.error;
+				const message =
+					typeof raw === "string"
+						? raw
+						: raw && typeof raw === "object" && typeof (raw as { message?: unknown }).message === "string"
+							? (raw as { message: string }).message
+							: "command failed";
+				const error = new Error(`${command.type}: ${message}`);
+				if (typeof frame.code === "string") (error as Error & { code?: string }).code = frame.code;
+				reject(error);
+				return;
+			}
 			if (frame.type !== "response" || frame.id !== id) return;
 			if (timer) clearTimeout(timer);
 			unsubscribe();
 			if (frame.success === false) {
-				const error = frame.error;
+				const raw = frame.error;
 				const message =
-					typeof error === "string"
-						? error
-						: error && typeof error === "object" && typeof (error as { message?: unknown }).message === "string"
-							? (error as { message: string }).message
+					typeof raw === "string"
+						? raw
+						: raw && typeof raw === "object" && typeof (raw as { message?: unknown }).message === "string"
+							? (raw as { message: string }).message
 							: "command failed";
-				reject(new Error(String(frame.command ?? command.type) + ": " + message));
+				const error = new Error(String(frame.command ?? command.type) + ": " + message);
+				if (typeof frame.code === "string") (error as Error & { code?: string }).code = frame.code;
+				reject(error);
 			} else {
 				resolve(frame);
 			}

@@ -401,6 +401,8 @@ export class MockBackend implements Backend {
 			const id = String(command.id ?? "");
 			const type = String(command.type ?? "");
 			const reply = (data: unknown) => emit({ id, type: "response", command: type, success: true, data });
+			const replyError = (message: string, code: string) =>
+				emit({ id, type: "response", command: type, success: false, error: { message }, code });
 			switch (type) {
 				case "get_model_picker":
 					reply({
@@ -442,7 +444,11 @@ export class MockBackend implements Backend {
 							: (process.env.SHIGMA_MOCK_SESSION_FILE ?? "/tmp/mock-demo-session.jsonl"),
 					});
 					return;
-				case "get_messages":
+				case "get_messages": {
+					if (process.env.SHIGMA_MOCK_HISTORY_FAIL) {
+						replyError("mock history failure", "timeout");
+						return;
+					}
 					reply({
 						messages: fresh
 							? []
@@ -452,6 +458,28 @@ export class MockBackend implements Backend {
 								],
 					});
 					return;
+				}
+				case "get_messages_page": {
+					if (process.env.SHIGMA_MOCK_HISTORY_FAIL) {
+						replyError("mock history failure", "timeout");
+						return;
+					}
+					const all = fresh
+						? []
+						: [
+								{ role: "user", timestamp: "2026-12-02T10:00:00.000Z", content: [{ type: "text", text: "Loaded session history" }] },
+								{ role: "assistant", timestamp: "2026-12-02T10:00:01.000Z", model: "demo/demo-model", content: [{ type: "text", text: "History reply" }] },
+							];
+					const limit = Math.max(1, Math.min(500, Number(command.limit ?? 100) || 100));
+					const start = Math.max(0, Number(command.cursor ?? 0) || 0);
+					const end = Math.min(all.length, start + limit);
+					reply({
+						messages: all.slice(start, end),
+						totalMessages: all.length,
+						...(end < all.length ? { nextCursor: String(end) } : {}),
+					});
+					return;
+				}
 				case "get_available_commands":
 					reply({
 						commands: [

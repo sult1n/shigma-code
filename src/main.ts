@@ -24,7 +24,8 @@ import { SettingsStore } from "./features/management/services/settings-store.ts"
 import { readMcpSnapshot, resolveMcpPaths } from "./features/management/services/mcp-manager.ts";
 import type { McpReconnectResult } from "./features/management/ui/mcp-modal.ts";
 import { blocksFromHistory, sessionStateFromSnapshot } from "./features/management/services/session-history.ts";
-import { findSession, indexSessions, readSessionSummary, type SessionSummary } from "./features/management/services/session-store.ts";
+import { loadSessionHistory } from "./features/management/services/session-history-loader.ts";
+import { findSession, indexSessions, readSessionMessages, readSessionSummary, type SessionSummary } from "./features/management/services/session-store.ts";
 import type { ConfiguredThinkingLevel } from "./features/management/types.ts";
 import { ModelPickerModal } from "./features/management/ui/model-picker.ts";
 import { ThemePickerModal, type ThemeChoice } from "./features/management/ui/theme-picker.ts";
@@ -435,19 +436,79 @@ async function main(): Promise<void> {
 		app.setState(state);
 		app.scrollToEnd();
 		app.setNotice(summary ? "Loading session…" : "Opening new session…");
+
+		const statePromise = actions.getState().catch(() => undefined);
+		let messages: unknown[] = [];
+		let warnings: string[] = [];
+		let source: "rpc-page" | "rpc-monolithic" | "disk" = "rpc-page";
+		let failure: unknown;
+		let usedDisk = false;
 		try {
-			const [messages, snapshot] = await Promise.all([actions.getMessages(), actions.getState()]);
-			const mapped = sessionStateFromSnapshot(snapshot, summary?.cwd ?? args.cwd);
-			const session = { ...previousSession, ...mapped, cwd: mapped.cwd ?? summary?.cwd ?? args.cwd, ...(summary ? {} : { contextUsed: 0 }) };
-			const blocks = blocksFromHistory(messages.messages ?? [], { contextWindow: session.contextWindow });
-			state = { ...initialState(), session, blocks };
-			search.setBlocks(state.blocks);
-			app.setState(state);
-			app.scrollToEnd();
-			app.setNotice(summary ? `Session: ${summary.title || summary.preview || summary.id.slice(0, 8)}` : "New session started");
+			const loaded = await loadSessionHistory(actions, {
+				pageSize: 100,
+				pageTimeoutMs: 20_000,
+				monolithTimeoutMs: 30_000,
+			});
+			messages = loaded.messages;
+			warnings = loaded.warnings;
+			source = loaded.source;
+			logger.log("rpc", "session history loaded", {
+				source,
+				pages: loaded.pages,
+				messages: messages.length,
+				total: loaded.total,
+			});
 		} catch (error) {
-			app.setNotice(`Session load failed: ${error instanceof Error ? error.message : String(error)}`);
+			failure = error;
+			const message = error instanceof Error ? error.message : String(error);
+			watchdogLog.push("error", `history: ${message}`);
+			logger.log("error", "session history rpc failed", { error: message });
+			if (summary?.path) {
+				const disk = readSessionMessages(summary.path);
+				warnings = [...warnings, ...disk.warnings];
+				if (disk.messages.length > 0) {
+					messages = disk.messages;
+					source = "disk";
+					usedDisk = true;
+					logger.log("warn", "session history loaded from disk", {
+						path: summary.path,
+						messages: messages.length,
+					});
+				}
+			}
 		}
+
+		const snapshot = await statePromise;
+		if (failure && !usedDisk) {
+			for (const warning of warnings) {
+				watchdogLog.push("warn", `history: ${warning}`);
+				logger.log("warn", "history", { warning });
+			}
+			const message = failure instanceof Error ? failure.message : String(failure);
+			app.setNotice(`Session load failed: ${message}`);
+			return;
+		}
+
+		for (const warning of warnings) {
+			watchdogLog.push("warn", `history: ${warning}`);
+			logger.log("warn", "history", { warning, source });
+		}
+
+		const mapped = snapshot ? sessionStateFromSnapshot(snapshot, summary?.cwd ?? args.cwd) : {};
+		const session = {
+			...previousSession,
+			...mapped,
+			...(summary?.model ? { model: summary.model } : {}),
+			cwd: mapped.cwd ?? summary?.cwd ?? args.cwd,
+			...(summary ? {} : { contextUsed: 0 }),
+		};
+		const blocks = blocksFromHistory(messages, { contextWindow: session.contextWindow });
+		state = { ...initialState(), session, blocks };
+		search.setBlocks(state.blocks);
+		app.setState(state);
+		app.scrollToEnd();
+		const title = summary ? summary.title || summary.preview || summary.id.slice(0, 8) : "New session started";
+		app.setNotice(usedDisk ? `Session: ${title} · history from disk` : `Session: ${title}`);
 	}
 
 	const searchBar = new SearchBar(renderer, theme.colors);

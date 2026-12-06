@@ -152,6 +152,22 @@ test("RPC: таймаут команды", async () => {
 	actions.dispose();
 });
 
+test("RPC: error без id сразу реджектит pending get_messages", async () => {
+	const transport = new FakeTransport();
+	const actions = new RpcActions(transport, { timeoutMs: 5_000, sessionTimeoutMs: 5_000 });
+	try {
+		const pending = actions.getMessages();
+		transport.emit({ type: "error", code: "rpc_chunk", message: "broken chunk" });
+		await assert.rejects(pending, (error: unknown) => error instanceof RpcError && error.code === "rpc_chunk" && /broken chunk/.test(error.message));
+
+		const pending2 = actions.getMessages();
+		transport.emit({ type: "response", command: "get_messages", success: false, error: "no id", code: "overflow" });
+		await assert.rejects(pending2, (error: unknown) => error instanceof RpcError && error.code === "overflow" && /no id/.test(error.message));
+	} finally {
+		actions.dispose();
+	}
+});
+
 test("RPC: extension_ui_request, notice и respondUi", async () => {
 	const { transport, actions } = setup();
 	const requests: string[] = [];

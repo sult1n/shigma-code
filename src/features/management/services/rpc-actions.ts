@@ -407,6 +407,22 @@ export class RpcActions {
 		if (frame.type === "extension_ui_request") {
 			for (const listener of this.uiListeners) listener(frame);
 		}
+		// Глобальные ошибки omp (в т.ч. разрыв rpc_chunk) могут прийти без id.
+		// Не ждём 60 секунд: сразу отклоняем ожидающие команды.
+		if (frame.type === "error") {
+			const message = typeof frame.message === "string" ? frame.message : "rpc error";
+			const code = typeof frame.code === "string" ? frame.code : "rpc_error";
+			this.rejectPending(typeof frame.command === "string" ? frame.command : undefined, message, code, frame);
+			this.emitNotice({ ...frame, level: "error", message });
+		}
+		if (frame.type === "response" && typeof frame.id !== "string" && (frame.success === false || frame.error !== undefined)) {
+			this.rejectPending(
+				typeof frame.command === "string" ? frame.command : undefined,
+				this.toError(frame).message,
+				typeof frame.code === "string" ? frame.code : undefined,
+				frame,
+			);
+		}
 		if (frame.type === "response" && typeof frame.id === "string") {
 			const pending = this.pending.get(frame.id);
 			if (pending) {
@@ -417,6 +433,15 @@ export class RpcActions {
 			}
 		}
 		for (const listener of this.listeners) listener(frame);
+	}
+
+	private rejectPending(command: string | undefined, message: string, code?: string, payload?: unknown): void {
+		for (const [id, pending] of [...this.pending.entries()]) {
+			if (command && pending.command !== command) continue;
+			this.pending.delete(id);
+			if (pending.timer) clearTimeout(pending.timer);
+			pending.reject(new RpcError(pending.command, message, code, payload));
+		}
 	}
 
 	private onReady(frame: RpcFrame): void {
