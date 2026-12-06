@@ -130,7 +130,7 @@ export class ModelFormModal extends ModalFrame {
 		this.formOptions.onCancel();
 	}
 
-	private render(): void {
+	protected render(): void {
 		const rows: RowView[] = [];
 		FIELDS.forEach((field, index) => {
 			const selected = index === this.active;

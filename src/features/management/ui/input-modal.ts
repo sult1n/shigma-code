@@ -92,7 +92,7 @@ export class InputModal extends ModalFrame {
 		this.inputOptions.onCancel();
 	}
 
-	private render(): void {
+	protected render(): void {
 		const shown = this.inputOptions.secret ? this.value.replace(/./g, "•") : this.value;
 		const rows: RowView[] = [];
 		const rule = "─".repeat(Math.max(8, this.innerWidth));

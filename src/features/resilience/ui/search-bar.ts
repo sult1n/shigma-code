@@ -6,7 +6,7 @@ import { styled } from "./styled.ts";
 
 export class SearchBar {
 	readonly renderer: CliRenderer;
-	readonly theme: ThemeTokens;
+	theme: ThemeTokens;
 	readonly root: BoxRenderable;
 	private readonly label: TextRenderable;
 	private state: SearchBarState = { open: false, query: "", index: 0, total: 0 };
@@ -32,6 +32,13 @@ export class SearchBar {
 
 	get isOpen(): boolean {
 		return this.state.open;
+	}
+
+	setTheme(theme: ThemeTokens): void {
+		this.theme = theme;
+		this.root.backgroundColor = theme.userBg;
+		this.label.fg = theme.fg;
+		this.setState(this.state);
 	}
 
 	setState(state: SearchBarState): void {

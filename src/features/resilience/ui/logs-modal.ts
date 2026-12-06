@@ -54,12 +54,13 @@ function formatEntry(entry: LogEntry): string {
 
 export class LogsModal {
 	readonly renderer: CliRenderer;
-	readonly theme: ThemeTokens;
+	theme: ThemeTokens;
 	readonly root: BoxRenderable;
 	private readonly options: LogsModalOptions;
 	private readonly host?: BoxRenderable;
 	private readonly sheetMode: boolean;
 	private readonly headerRow: BoxRenderable;
+	private readonly titleWrap: BoxRenderable;
 	private readonly header: TextRenderable;
 	private readonly subtitleText: TextRenderable;
 	private readonly closeText: TextRenderable;
@@ -111,7 +112,7 @@ export class LogsModal {
 			paddingX: 1,
 			backgroundColor: theme.bg,
 		});
-		const titleWrap = new BoxRenderable(renderer, {
+		this.titleWrap = new BoxRenderable(renderer, {
 			flexDirection: "row",
 			flexGrow: 1,
 			height: 1,
@@ -141,9 +142,9 @@ export class LogsModal {
 			selectable: false,
 		});
 		this.closeText.onMouseDown = () => this.close();
-		titleWrap.add(this.header);
-		titleWrap.add(this.subtitleText);
-		this.headerRow.add(titleWrap);
+		this.titleWrap.add(this.header);
+		this.titleWrap.add(this.subtitleText);
+		this.headerRow.add(this.titleWrap);
 		this.headerRow.add(this.closeText);
 
 		this.bodyOuter = new BoxRenderable(renderer, {
@@ -251,6 +252,26 @@ export class LogsModal {
 
 	get text(): string {
 		return this.entries.map(formatEntry).join("\n");
+	}
+
+	setTheme(theme: ThemeTokens): void {
+		this.theme = theme;
+		this.root.backgroundColor = theme.bg;
+		this.root.borderColor = theme.accent;
+		this.headerRow.backgroundColor = theme.bg;
+		this.titleWrap.backgroundColor = theme.bg;
+		this.bodyOuter.backgroundColor = theme.bg;
+		this.body.backgroundColor = theme.bg;
+		this.previewRule.backgroundColor = theme.rule;
+		this.previewBox.backgroundColor = theme.bg;
+		this.statusText.fg = theme.accent;
+		this.header.fg = theme.fg;
+		this.subtitleText.fg = theme.muted;
+		this.footerText.fg = theme.dim;
+		this.footerRightText.fg = theme.muted;
+		this.updateFooterRule();
+		this.render();
+		this.renderer.requestRender?.();
 	}
 
 	setEntries(entries: readonly LogEntry[]): void {

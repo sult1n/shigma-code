@@ -72,7 +72,7 @@ export type AutocompletePopupOptions = {
 
 export class AutocompletePopup {
 	readonly renderer: CliRenderer;
-	readonly theme: ThemeTokens;
+	theme: ThemeTokens;
 	readonly root: BoxRenderable;
 	private readonly options: AutocompletePopupOptions;
 	private readonly resizeHandler: () => void;
@@ -106,6 +106,13 @@ export class AutocompletePopup {
 
 	get isOpen(): boolean {
 		return this.state !== null && this.state.items.length > 0 && !this.destroyed;
+	}
+
+	setTheme(theme: ThemeTokens): void {
+		this.theme = theme;
+		this.root.backgroundColor = theme.bg;
+		if (this.state) this.render();
+		else this.renderer.requestRender?.();
 	}
 
 	get stateValue(): AutocompleteState | null {

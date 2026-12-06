@@ -72,6 +72,7 @@ export type ManagementControllerOptions = {
 type AnyModal = {
 	dismiss(): void;
 	handleKey(key: KeyEvent): boolean;
+	setTheme?(theme: ThemeTokens): void;
 };
 
 export class ManagementController {
@@ -124,9 +125,12 @@ export class ManagementController {
 		return this.options.settings;
 	}
 
-	/** Тема App поменялась — новые модалки отрисуются ею. */
+	/** Тема App поменялась — обновляем открытую модалку, extension и popup. */
 	setTheme(theme: ThemeTokens): void {
 		this.themeValue = theme;
+		this.popup.setTheme(theme);
+		this.modal?.setTheme?.(theme);
+		this.extension?.setTheme?.(theme);
 	}
 
 	/** Слэш-команды управления. false — команда не наша. */

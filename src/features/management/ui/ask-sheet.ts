@@ -486,7 +486,7 @@ export class AskSheet extends ModalFrame {
 
 	// ── отрисовка ────────────────────────────────────────────────────────────
 
-	private render(): void {
+	protected render(): void {
 		if (this.closed) return;
 		const question = this.questions[this.index];
 		const width = this.innerWidth;

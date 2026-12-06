@@ -37,6 +37,10 @@ const { Terminal } = require("@xterm/headless") as {
 								isBgDefault(): boolean;
 								isBgRGB(): boolean;
 								isBgPalette(): boolean;
+								getFgColor(): number;
+								isFgDefault(): boolean;
+								isFgRGB(): boolean;
+								isFgPalette(): boolean;
 							};
 					  }
 					| undefined;
@@ -114,6 +118,10 @@ export type PtySession = {
 	bgAt(row: number, col: number): Promise<number | undefined>;
 	/** Сколько ячеек строки имеют заданный фон. */
 	bgCount(row: number, color: number): Promise<number>;
+	/** Цвет текста ячейки (0xRRGGBB) или undefined. */
+	fgAt(row: number, col: number): Promise<number | undefined>;
+	/** Сколько ячеек строки имеют заданный цвет текста. */
+	fgCount(row: number, color: number): Promise<number>;
 	close(): Promise<void>;
 };
 
@@ -379,6 +387,32 @@ export function startPty(options: BootOptions): PtySession {
 					| { getBgColor(): number; isBgDefault(): boolean }
 					| undefined;
 				if (cell && !cell.isBgDefault() && cell.getBgColor() === color) count += 1;
+			}
+			return count;
+		},
+		async fgAt(row, col) {
+			await refresh();
+			if (row < 0 || row >= rows || col < 0 || col >= cols) return undefined;
+			const buffer = terminal.buffer.active;
+			const line = buffer.getLine(buffer.viewportY + row);
+			const cell = line?.getCell(col, buffer.getNullCell()) as
+				| { getFgColor(): number; isFgDefault(): boolean; isFgRGB(): boolean }
+				| undefined;
+			if (!cell || cell.isFgDefault() || !cell.isFgRGB()) return undefined;
+			return cell.getFgColor();
+		},
+		async fgCount(row, color) {
+			await refresh();
+			if (row < 0 || row >= rows) return 0;
+			const buffer = terminal.buffer.active;
+			const line = buffer.getLine(buffer.viewportY + row);
+			const nullCell = buffer.getNullCell();
+			let count = 0;
+			for (let col = 0; col < cols; col += 1) {
+				const cell = line?.getCell(col, nullCell) as
+					| { getFgColor(): number; isFgDefault(): boolean; isFgRGB(): boolean }
+					| undefined;
+				if (cell && !cell.isFgDefault() && cell.isFgRGB() && cell.getFgColor() === color) count += 1;
 			}
 			return count;
 		},

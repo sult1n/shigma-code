@@ -55,7 +55,7 @@ const MAX_SHEET_RATIO = 0.48;
 
 export class ModalFrame {
 	readonly renderer: CliRenderer;
-	readonly theme: ThemeTokens;
+	theme: ThemeTokens;
 	readonly root: BoxRenderable;
 	protected readonly header: TextRenderable;
 	protected readonly subtitleText: TextRenderable;
@@ -65,6 +65,7 @@ export class ModalFrame {
 	protected readonly sheetMode: boolean;
 	private readonly host?: BoxRenderable;
 	private readonly headerRow: BoxRenderable;
+	private readonly titleWrap: BoxRenderable;
 	private readonly closeText: TextRenderable;
 	private readonly bodyOuter: BoxRenderable;
 	private readonly previewBox: BoxRenderable;
@@ -78,11 +79,22 @@ export class ModalFrame {
 	private splitWanted = false;
 	private destroyed = false;
 	private fixedBodyHeight: number | undefined;
+	private titleValue: string;
+	private subtitleValue: string | undefined;
+	private footerValue: string;
+	private footerRightValue: string;
+	private statusValue: string;
+	private closeLabelValue = "[Esc]";
 
 	constructor(renderer: CliRenderer, theme: ThemeTokens, options: ModalFrameOptions) {
 		this.renderer = renderer;
 		this.theme = theme;
 		this.options = options;
+		this.titleValue = options.title;
+		this.subtitleValue = options.subtitle;
+		this.footerValue = options.footer ?? "";
+		this.footerRightValue = options.footerRight ?? "";
+		this.statusValue = options.status ?? "";
 		this.host = getSheetHost();
 		this.sheetMode = Boolean(this.host);
 
@@ -106,7 +118,7 @@ export class ModalFrame {
 			paddingX: 1,
 			backgroundColor: theme.bg,
 		});
-		const titleWrap = new BoxRenderable(renderer, {
+		this.titleWrap = new BoxRenderable(renderer, {
 			flexDirection: "row",
 			flexGrow: 1,
 			height: 1,
@@ -132,9 +144,9 @@ export class ModalFrame {
 			selectable: false,
 		});
 		this.closeText.onMouseDown = () => this.options.onClose?.();
-		titleWrap.add(this.header);
-		titleWrap.add(this.subtitleText);
-		this.headerRow.add(titleWrap);
+		this.titleWrap.add(this.header);
+		this.titleWrap.add(this.subtitleText);
+		this.headerRow.add(this.titleWrap);
 		this.headerRow.add(this.closeText);
 
 		this.bodyOuter = new BoxRenderable(renderer, {
@@ -261,7 +273,42 @@ export class ModalFrame {
 		return Math.max(1, this.maxSheetHeight() - chrome);
 	}
 
+	/**
+	 * Живая смена темы: обновляем статичные узлы рамки и просим подкласс
+	 * перерисовать свои строки текущим `this.theme`.
+	 */
+	setTheme(theme: ThemeTokens): void {
+		this.theme = theme;
+		this.root.backgroundColor = theme.bg;
+		this.root.borderColor = theme.accent;
+		this.headerRow.backgroundColor = theme.bg;
+		this.titleWrap.backgroundColor = theme.bg;
+		this.bodyOuter.backgroundColor = theme.bg;
+		this.body.backgroundColor = theme.bg;
+		this.previewBox.backgroundColor = theme.bg;
+		this.previewBox.borderColor = theme.rule;
+		this.footerRow.backgroundColor = theme.bg;
+		this.header.fg = theme.fg;
+		this.subtitleText.fg = theme.muted;
+		this.statusText.fg = theme.accent;
+		this.footerText.fg = theme.dim;
+		this.footerRightText.fg = theme.muted;
+		this.setTitle(this.titleValue, this.subtitleValue);
+		this.setFooter(this.footerValue);
+		this.setFooterRight(this.footerRightValue);
+		this.setStatus(this.statusValue);
+		this.setCloseLabel(this.closeLabelValue);
+		this.updateFooterRule();
+		this.render();
+		this.requestRender();
+	}
+
+	/** Подклассы перерисовывают динамический контент; база — no-op. */
+	protected render(): void {}
+
 	setTitle(title: string, subtitle?: string): void {
+		this.titleValue = title;
+		this.subtitleValue = subtitle;
 		this.header.content = styled(opaqueParts([{ text: title, fg: this.theme.fg, bold: true }], this.theme.bg));
 		this.subtitleText.content = subtitle
 			? styled(opaqueParts([{ text: `  ${subtitle}`, fg: this.theme.muted }], this.theme.bg))
@@ -271,12 +318,14 @@ export class ModalFrame {
 	}
 
 	setFooter(text: string): void {
+		this.footerValue = text;
 		this.footerText.content = text ? styled(opaqueParts([{ text, fg: this.theme.dim }], this.theme.bg)) : "";
 		this.updateFooterRule();
 		this.requestRender();
 	}
 
 	setFooterRight(text: string): void {
+		this.footerRightValue = text;
 		this.footerRightText.content = text
 			? styled(opaqueParts([{ text: `  ${text}`, fg: this.theme.muted }], this.theme.bg))
 			: "";
@@ -285,6 +334,7 @@ export class ModalFrame {
 
 	setStatus(text: string): void {
 		const value = text.trim();
+		this.statusValue = value;
 		this.statusText.content = value ? styled(opaqueParts([{ text: value, fg: this.theme.accent }], this.theme.bg)) : "";
 		this.statusText.visible = Boolean(value);
 		this.requestRender();
@@ -292,6 +342,7 @@ export class ModalFrame {
 
 	/** Текст правой подписи шапки, например `[Esc skip]`. */
 	setCloseLabel(text: string): void {
+		this.closeLabelValue = text;
 		this.closeText.content = styled(opaqueParts([{ text, fg: this.theme.dim }], this.theme.bg));
 		this.requestRender();
 	}

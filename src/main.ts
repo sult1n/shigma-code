@@ -352,16 +352,7 @@ async function main(): Promise<void> {
 		settings,
 		cwd: args.cwd,
 		themes: registry.names,
-		onTheme: (name) => {
-			if (!registry.has(name)) return;
-			configStore.set({ theme: name });
-			themeName = name;
-			theme = registry.get(name);
-			app.setTheme(theme);
-			renderer.setBackgroundColor?.(theme.colors.bg);
-			management.setTheme(theme.colors);
-			app.setNotice(`Theme: ${name}`);
-		},
+		onTheme: (name) => applyThemeName(name),
 		onNotice: (message) => app.setNotice(message),
 		onEditorText: (text) => app.setInput(text),
 		onSheetOpen: () => {

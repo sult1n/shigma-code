@@ -148,6 +148,12 @@ export class ExtensionDialogModal {
 		return !this.closed && !this.responded && (this.askSheet ? this.askSheet.isOpen : true);
 	}
 
+	setTheme(theme: ThemeTokens): void {
+		this.picker?.setTheme(theme);
+		this.input?.setTheme(theme);
+		this.askSheet?.setTheme(theme);
+	}
+
 	handleKey(key: KeyEvent): boolean {
 		if (this.closed) return false;
 		if (this.askSheet) return this.askSheet.handleKey(key);

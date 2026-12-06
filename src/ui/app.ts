@@ -126,6 +126,9 @@ export class App {
 	private composer!: BoxRenderable;
 	private composerTopRule!: BoxRenderable;
 	private composerTopRuleText!: TextRenderable;
+	private promptText!: TextRenderable;
+	private statusBar!: BoxRenderable;
+	private noticeText = "";
 	private promptsBox?: BoxRenderable;
 	private promptItems: { id: string; text: string }[] = [];
 	private promptIndex = 0;
@@ -193,6 +196,10 @@ export class App {
 			viewportCulling: false,
 			focusable: false,
 		});
+		this.scroll.verticalScrollBar.trackOptions = {
+			backgroundColor: theme.colors.bg,
+			foregroundColor: theme.colors.rule,
+		};
 		this.content = new BoxRenderable(renderer, {
 			flexDirection: "column",
 			width: "100%",
@@ -231,7 +238,7 @@ export class App {
 			borderColor: theme.colors.rule,
 			backgroundColor: theme.colors.bg,
 		});
-		const prompt = new TextRenderable(renderer, { content: "> ", fg: theme.colors.muted, selectable: false });
+		this.promptText = new TextRenderable(renderer, { content: "> ", fg: theme.colors.muted, selectable: false });
 		this.textarea = new TextareaRenderable(renderer, {
 			flexGrow: 1,
 			height: 1,
@@ -240,6 +247,8 @@ export class App {
 			backgroundColor: theme.colors.bg,
 			focusedBackgroundColor: theme.colors.bg,
 			selectionBg: theme.colors.userBg,
+			selectionFg: theme.colors.fg,
+			cursorColor: theme.colors.accent,
 			onContentChange: () => this.updateAutocomplete(),
 			onSubmit: () => this.submit(),
 			keyBindings: [
@@ -250,11 +259,11 @@ export class App {
 				{ name: "end", action: "line-end" },
 			],
 		});
-		this.composer.add(prompt);
+		this.composer.add(this.promptText);
 		this.composer.add(this.textarea);
 
 		// Нижний 2-строчный инфобар: без рамок, только текст.
-		const status = new BoxRenderable(renderer, {
+		this.statusBar = new BoxRenderable(renderer, {
 			flexDirection: "column",
 			width: "100%",
 			height: 2,
@@ -262,6 +271,7 @@ export class App {
 			paddingX: 1,
 			backgroundColor: theme.colors.bg,
 		});
+		const status = this.statusBar;
 		this.infoLine1 = new TextRenderable(renderer, {
 			content: "",
 			fg: theme.colors.muted,
@@ -806,14 +816,46 @@ export class App {
 		this.themeValue = theme;
 		this.selectedBg = theme.colors.accent;
 		this.selectedFg = theme.colors.bg;
-		this.root.backgroundColor = theme.colors.bg;
-		this.scroll.backgroundColor = theme.colors.bg;
-		this.content.backgroundColor = theme.colors.bg;
-		this.sheetDock.backgroundColor = theme.colors.bg;
-		this.autocompleteDock.backgroundColor = theme.colors.bg;
+		const t = theme.colors;
+		this.renderer.setBackgroundColor?.(t.bg);
+		this.root.backgroundColor = t.bg;
+		this.scroll.backgroundColor = t.bg;
+		this.scroll.verticalScrollBar.trackOptions = { backgroundColor: t.bg, foregroundColor: t.rule };
+		this.content.backgroundColor = t.bg;
+		this.sheetDock.backgroundColor = t.bg;
+		this.autocompleteDock.backgroundColor = t.bg;
+		this.newOutputRow.backgroundColor = t.bg;
+		this.dockBox.backgroundColor = t.bg;
+		this.generationRow.backgroundColor = t.bg;
+		this.noticeRow.backgroundColor = t.bg;
+		this.composer.backgroundColor = t.bg;
+		this.composer.borderColor = t.rule;
+		this.promptText.fg = t.muted;
+		this.textarea.backgroundColor = t.bg;
+		this.textarea.focusedBackgroundColor = t.bg;
+		this.textarea.textColor = t.fg;
+		this.textarea.focusedTextColor = t.fg;
+		this.textarea.selectionBg = t.userBg;
+		this.textarea.selectionFg = t.fg;
+		this.textarea.cursorColor = t.accent;
+		this.statusBar.backgroundColor = t.bg;
+		this.infoLine1.fg = t.muted;
+		this.infoLine2.fg = t.muted;
+		this.generationText.fg = t.muted;
 		this.renderComposerRule();
 		this.renderTranscript();
 		this.renderStatus();
+		this.renderDock();
+		this.renderNewOutputRow();
+		if (this.generation) this.renderGeneration(Date.now());
+		if (this.noticeText) this.setNotice(this.noticeText);
+		if (this.promptsBox) {
+			this.promptsBox.borderColor = t.accent;
+			this.promptsBox.backgroundColor = t.bg;
+			this.renderPrompts();
+		}
+		this.popup?.setTheme(t);
+		this.renderer.requestRender?.();
 	}
 
 	setMode(mode: PermissionMode): void {
@@ -888,6 +930,7 @@ export class App {
 	}
 
 	setNotice(text: string): void {
+		this.noticeText = text;
 		for (const child of this.noticeRow.getChildren()) child.destroy();
 		if (!text) {
 			this.noticeRow.height = 0;
