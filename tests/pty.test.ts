@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { sessionDirForCwd } from "../src/features/management/services/session-store.ts";
@@ -161,7 +161,7 @@ test("PTY: main frame, English chrome, info bar without bypass", async () => {
 		assert.match(text, /shigma code v19\.5\.0/);
 		assert.match(text, /deepseek\/deepseek-v4\.1-flash-1017-free · high/);
 		assert.match(text, /What is claudex/);
-		assert.match(text, /shigma-code \| .*MCP: 0 servers \| >> accept edits on \(shift\+tab\)/, "clean second info line");
+		assert.match(text, new RegExp(`${basename(CWD)} \\| .*MCP: 0 servers \\| >> accept edits on \\(shift\\+tab\\)`), "clean second info line");
 		assert.doesNotMatch(text, /bypass permissions|plan mode/i);
 		assert.doesNotMatch(text, CYRILLIC, "main frame chrome is English");
 		app.dump("main");
