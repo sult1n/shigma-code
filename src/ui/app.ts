@@ -917,6 +917,7 @@ export class App {
 			startedAt: status.startedAt,
 			now,
 			tokens: status.tokens,
+			retry: status.retry,
 		});
 		// `<spinner> <Action>... (...)` — спиннер акцентом, остальное muted.
 		const width = Math.max(1, this.renderer.width - 2);

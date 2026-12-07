@@ -234,6 +234,23 @@ export function applyEvent(state: UiState, event: BackendEvent): UiState {
 		case "queue":
 			return { ...state, steering: [...event.steering], followUp: [...event.followUp] };
 
+		case "turn_error": {
+			if (event.duplicate) return state;
+			// Ошибка хода видна даже при пустом content (0 токенов): omp
+			// присылает её только в stopReason/errorMessage.
+			const raw = event.message.trim() || "Unknown error";
+			const text = /^error[:\s]/i.test(raw) ? raw : `Error: ${raw}`;
+			const last = state.blocks[state.blocks.length - 1];
+			if (last?.kind === "notice" && last.level === "error" && last.text === text) return state;
+			return {
+				...state,
+				blocks: [
+					...state.blocks,
+					{ kind: "notice", id: `error-${state.blocks.length}`, level: "error", text },
+				],
+			};
+		}
+
 		case "notice":
 			return {
 				...state,

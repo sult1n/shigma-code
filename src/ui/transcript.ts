@@ -741,7 +741,17 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 				break;
 			}
 			case "notice": {
-				addWrapped(lines, textParts(block.text, block.level === "error" ? colors.warn : colors.muted), {
+				if (block.level === "error") {
+					pushSpacer(lines);
+					addWrapped(lines, textParts(block.text, colors.warn), {
+						width: textWidth,
+						blockId: block.id,
+						kind: "notice",
+						prefix: [{ text: "● ", fg: colors.warn }],
+					});
+					break;
+				}
+				addWrapped(lines, textParts(block.text, colors.muted), {
 					width: textWidth,
 					blockId: block.id,
 					kind: "notice",

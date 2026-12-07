@@ -60,6 +60,37 @@ export type BackendEvent =
 	| { type: "shell_result"; id: string; ok: boolean; output: string; durationMs?: number; exitCode?: number }
 	| { type: "queue"; steering: string[]; followUp: string[] }
 	| { type: "command_result"; id?: string; agentInvoked?: boolean; status?: string }
+	| {
+			/** Началась автоматическая пауза перед повтором хода. */
+			type: "retry_start";
+			attempt: number;
+			maxAttempts: number;
+			delayMs: number;
+			errorMessage: string;
+			at: number;
+	  }
+	| { type: "retry_end"; success: boolean; attempt?: number; finalError?: string; at: number }
+	| {
+			/** Провайдер переключился на fallback-модель. */
+			type: "retry_fallback";
+			from?: string;
+			to?: string;
+			role?: string;
+			reason?: string;
+			at: number;
+	  }
+	| {
+			/** Ошибка/abort хода, которую нельзя терять даже при пустом content. */
+			type: "turn_error";
+			message: string;
+			stopReason?: string;
+			/** true — после этого события ход точно завершён. */
+			terminal: boolean;
+			/** Та же ошибка уже была показана в этом ходе. */
+			duplicate?: boolean;
+			at: number;
+	  }
+	| { type: "turn_started"; at: number }
 	| { type: "notice"; level: "info" | "warn" | "error"; text: string };
 
 /** Реальное состояние сессии из `get_state` / usage сообщений. */

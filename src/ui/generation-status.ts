@@ -16,6 +16,18 @@ export type GenerationLineOptions = {
 	startedAt: number;
 	now: number;
 	tokens: number;
+	/** Активный auto-retry: вместо Thinking... рисуем статус повтора. */
+	retry?: GenerationRetry;
+};
+
+/** Состояние паузы перед автоматическим повтором хода. */
+export type GenerationRetry = {
+	attempt: number;
+	maxAttempts: number;
+	/** Текст ошибки провайдера (может быть пустым). */
+	errorMessage?: string;
+	/** Момент, с которого считаем секунды ретрая. */
+	startedAt: number;
 };
 
 /** Полное состояние живой строки, которым управляет UI. */
@@ -24,6 +36,7 @@ export type GenerationStatus = {
 	startedAt: number;
 	tokens: number;
 	detail?: string;
+	retry?: GenerationRetry;
 };
 
 function spinnerFrame(frame: number): string {
@@ -33,15 +46,31 @@ function spinnerFrame(frame: number): string {
 	return SPINNER_FRAMES[index] ?? SPINNER_FRAMES[0];
 }
 
+/** Короткий однострочный текст ошибки для Gen Bar. */
+export function shortRetryError(text: string | undefined, maxLength = 48): string {
+	const clean = String(text ?? "").replace(/\s+/g, " ").trim();
+	if (!clean) return "";
+	if (clean.length <= maxLength) return clean;
+	return `${clean.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`;
+}
+
 /**
  * `<spinner> <Action>... (<Xs> · ↑ <N> tokens · esc to cancel)`.
+ * Во время auto-retry: `<spinner> Retrying (1/3) · <error> (<Xs> · esc to cancel)`.
  * Многоточие не дублируется, если действие уже им заканчивается.
  */
 export function formatGenerationLine(opts: GenerationLineOptions): string {
+	const elapsedMs = opts.now - (opts.retry?.startedAt ?? opts.startedAt);
+	const seconds = Number.isFinite(elapsedMs) ? Math.floor(Math.max(0, elapsedMs) / 1000) : 0;
+	if (opts.retry) {
+		const attempt = Number.isFinite(opts.retry.attempt) ? Math.max(1, Math.trunc(opts.retry.attempt)) : 1;
+		const max = Number.isFinite(opts.retry.maxAttempts) ? Math.max(attempt, Math.trunc(opts.retry.maxAttempts)) : attempt;
+		const error = shortRetryError(opts.retry.errorMessage);
+		const detail = error ? ` · ${error}` : "";
+		return `${spinnerFrame(opts.frame)} Retrying (${attempt}/${max})${detail} (${seconds}s · esc to cancel)`;
+	}
 	const action = opts.action.length > 0 ? opts.action : "Thinking";
 	const label = action.endsWith("...") ? action : `${action}...`;
-	const elapsedMs = opts.now - opts.startedAt;
-	const seconds = Number.isFinite(elapsedMs) ? Math.floor(Math.max(0, elapsedMs) / 1000) : 0;
 	return `${spinnerFrame(opts.frame)} ${label} (${seconds}s · ↑ ${formatTokens(opts.tokens)} tokens · esc to cancel)`;
 }
 

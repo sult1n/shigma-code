@@ -4,6 +4,7 @@ import {
 	SPINNER_FRAMES,
 	estimateStreamTokens,
 	formatGenerationLine,
+	shortRetryError,
 	statusPhase,
 } from "../generation-status.ts";
 
@@ -54,6 +55,34 @@ test("formatGenerationLine: кадр зацикливается и пережи�
 		formatGenerationLine({ frame: Number.NaN, action: "Thinking", startedAt: 0, now: 0, tokens: 0 }),
 		"⠋ Thinking... (0s · ↑ 0 tokens · esc to cancel)",
 	);
+});
+
+test("formatGenerationLine: auto-retry показывает попытку и ошибку", () => {
+	const retry = { attempt: 1, maxAttempts: 3, errorMessage: "Connection timeout", startedAt: 1_000 };
+	assert.equal(
+		formatGenerationLine({ frame: 0, action: "Thinking", startedAt: 0, now: 6_000, tokens: 0, retry }),
+		"⠋ Retrying (1/3) · Connection timeout (5s · esc to cancel)",
+	);
+	assert.equal(
+		formatGenerationLine({
+			frame: 0,
+			action: "Thinking",
+			startedAt: 0,
+			now: 1_000,
+			tokens: 0,
+			retry: { attempt: 2, maxAttempts: 3, errorMessage: "", startedAt: 1_000 },
+		}),
+		"⠋ Retrying (2/3) (0s · esc to cancel)",
+	);
+});
+
+test("shortRetryError: одна строка и обрезка длинного текста", () => {
+	assert.equal(shortRetryError("  Connection\n\t timeout  "), "Connection timeout");
+	assert.equal(shortRetryError(undefined), "");
+	const long = "x".repeat(80);
+	const short = shortRetryError(long, 20);
+	assert.equal(short.length, 20);
+	assert.ok(short.endsWith("…"), short);
 });
 
 test("estimateStreamTokens: 4 символа на токен, не меньше нуля", () => {

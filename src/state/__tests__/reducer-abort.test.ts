@@ -16,6 +16,31 @@ test("finishOpenBlocks: закрывает только незавершённы
 	assert.equal(again, ended);
 });
 
+test("turn_error: пустой content не теряет ошибку и дедуплицируется", () => {
+	const empty = initialState();
+	const reported = applyEvent(empty, {
+		type: "turn_error",
+		message: "Connection timeout",
+		stopReason: "error",
+		terminal: false,
+		at: 1_000,
+	});
+	const block = reported.blocks[0];
+	assert.equal(block?.kind, "notice");
+	if (block?.kind !== "notice") return;
+	assert.equal(block.level, "error");
+	assert.equal(block.text, "Error: Connection timeout");
+	const duplicate = applyEvent(reported, {
+		type: "turn_error",
+		message: "Connection timeout",
+		stopReason: "error",
+		terminal: true,
+		duplicate: true,
+		at: 1_100,
+	});
+	assert.equal(duplicate, reported);
+});
+
 test("finishOpenBlocks: не трогает завершённые блоки и пустое состояние", () => {
 	const empty = initialState();
 	assert.equal(finishOpenBlocks(empty, 5_000), empty);

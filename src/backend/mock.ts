@@ -123,6 +123,55 @@ function mockAskFrame(mode: string): Record<string, unknown> | undefined {
 	}
 }
 
+/** Детерминированный сценарий ошибки/ретрая для PTY-теста (без сети). */
+function retryFailureScript(): Step[] {
+	// Фиксированные миллисекунды (не масштабируются): статус Retrying должен
+	// успеть попасть в кадр PTY-теста.
+	return [
+		{ delay: 0, event: { type: "user_message", id: "retry-user", text: "retry-fail" } },
+		{ delay: 0, event: { type: "turn_started", at: Date.now() } },
+		{ delay: 30, event: { type: "thinking_start", id: "retry-th", at: Date.now() } },
+		{
+			delay: 150,
+			event: {
+				type: "retry_start",
+				attempt: 1,
+				maxAttempts: 3,
+				delayMs: 5000,
+				errorMessage: "Connection timeout",
+				at: Date.now(),
+			},
+		},
+		{
+			delay: 3500,
+			event: { type: "retry_end", success: false, attempt: 1, finalError: "Connection timeout", at: Date.now() },
+		},
+		{
+			delay: 3550,
+			event: {
+				type: "turn_error",
+				message: "Connection timeout",
+				stopReason: "error",
+				terminal: true,
+				at: Date.now(),
+			},
+		},
+		{
+			delay: 3600,
+			event: {
+				type: "turn_metrics",
+				agent: "shigma code",
+				mode: "build",
+				model: "deepseek/deepseek-v4.1-flash-1017-free",
+				durationMs: 3600,
+				outputTokens: 0,
+				contextUsed: 1200,
+				contextLimit: 128_000,
+			},
+		},
+	];
+}
+
 export const LONG_THINKING_TEXT =
 	"The user asks about greeting and presentation and implementation details that should wrap across several lines without breaking any individual word such as greeting or presentation or implementation into meaningless fragments.";
 
@@ -321,9 +370,14 @@ export class MockBackend implements Backend {
 		this.aborted = false;
 		this.streaming = true;
 		this.clearTimers();
-		const steps = script();
-		if (text.trim()) {
+		const steps = text.trim() === "retry-fail" ? retryFailureScript() : script();
+		if (text.trim() && steps[0]) {
 			steps[0] = { delay: 0, event: { type: "user_message", id: `u${++this.turnCounter}`, text: text.trim() } };
+			// Startup-демо (`sendPrompt("")`) не считается активным ходом:
+			// первый пользовательский промпт должен заменять его, а не вставать в очередь.
+			if (text.trim() !== "retry-fail") {
+				steps.unshift({ delay: 0, event: { type: "turn_started", at: Date.now() } });
+			}
 		}
 		let elapsed = 0;
 		for (const step of steps) {

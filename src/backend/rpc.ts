@@ -123,6 +123,13 @@ export class OmpRpcBackend implements Backend {
 	private readonly thinkParser = new ThinkTagParser();
 	private readonly chunkDecoder = new RpcChunkDecoder();
 	private readyReceived = false;
+	/** Идёт auto-retry: до terminal agent_end не закрываем Gen Bar. */
+	private retrying = false;
+	private retryAttempt = 0;
+	/** Пользователь нажал Esc: stopReason:"aborted" не считается ошибкой. */
+	private abortRequested = false;
+	/** Последняя показанная ошибка хода — для дедупликации message_end/turn_end/agent_end. */
+	private lastErrorKey?: string;
 	private readonly promptPending = new Map<string, { resolve: (data: Frame) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }>();
 	private disposed = false;
 
@@ -133,6 +140,10 @@ export class OmpRpcBackend implements Backend {
 	start(): void {
 		this.chunkDecoder.reset();
 		this.readyReceived = false;
+		this.retrying = false;
+		this.retryAttempt = 0;
+		this.abortRequested = false;
+		this.lastErrorKey = undefined;
 		const command =
 			this.options.command ??
 			process.env.OMP_BIN ??
@@ -178,6 +189,10 @@ export class OmpRpcBackend implements Backend {
 
 	sendPrompt(text: string): void {
 		this.turnStartedAt = Date.now();
+		this.retrying = false;
+		this.retryAttempt = 0;
+		this.abortRequested = false;
+		this.lastErrorKey = undefined;
 		this.send({ type: "prompt", message: text, id: this.nextId("prompt") });
 	}
 
@@ -193,6 +208,10 @@ export class OmpRpcBackend implements Backend {
 	runPrompt(text: string): Promise<Record<string, unknown>> {
 		const id = this.nextId("prompt");
 		this.turnStartedAt = Date.now();
+		this.retrying = false;
+		this.retryAttempt = 0;
+		this.abortRequested = false;
+		this.lastErrorKey = undefined;
 		return new Promise((resolve, reject) => {
 			const timer = setTimeout(() => {
 				if (!this.promptPending.delete(id)) return;
@@ -205,6 +224,7 @@ export class OmpRpcBackend implements Backend {
 	}
 
 	abort(): void {
+		this.abortRequested = true;
 		this.send({ type: "abort", id: this.nextId("abort") });
 	}
 
@@ -471,6 +491,53 @@ export class OmpRpcBackend implements Backend {
 				}
 				return;
 			}
+			case "turn_start":
+				// Новый ход (в т.ч. после retry или queued follow-up):
+				// даём main шанс перезапустить Gen Bar, если он уже был скрыт.
+				this.emit({ type: "turn_started", at: Date.now() });
+				return;
+			case "auto_retry_start": {
+				const attempt = firstNumber(frame.attempt) ?? 1;
+				const maxAttempts = firstNumber(frame.maxAttempts) ?? attempt;
+				this.retrying = true;
+				this.retryAttempt = attempt;
+				this.emit({
+					type: "retry_start",
+					attempt,
+					maxAttempts,
+					delayMs: firstNumber(frame.delayMs) ?? 0,
+					errorMessage: firstString(frame.errorMessage, frame.finalError) ?? "Unknown error",
+					at: Date.now(),
+				});
+				return;
+			}
+			case "auto_retry_end": {
+				const success = frame.success !== false;
+				const attempt = firstNumber(frame.attempt);
+				const finalError = firstString(frame.finalError);
+				this.retrying = false;
+				if (!success) this.retryAttempt = 0;
+				this.emit({ type: "retry_end", success, attempt, finalError, at: Date.now() });
+				// Если message_end ошибки почему-то не пришёл — не теряем текст.
+				if (!success && finalError) this.reportTurnError({ errorMessage: finalError, stopReason: "error" }, false);
+				return;
+			}
+			case "retry_fallback_applied": {
+				this.emit({
+					type: "retry_fallback",
+					from: firstString(frame.from),
+					to: firstString(frame.to),
+					role: firstString(frame.role),
+					reason: firstString(frame.reason),
+					at: Date.now(),
+				});
+				return;
+			}
+			case "retry_fallback_succeeded": {
+				this.retrying = false;
+				this.emit({ type: "retry_end", success: true, attempt: this.retryAttempt || undefined, at: Date.now() });
+				return;
+			}
 			case "turn_end":
 			case "agent_end":
 				this.finishTurn(frame);
@@ -579,9 +646,16 @@ export class OmpRpcBackend implements Backend {
 		const message = (frame.message ?? {}) as Record<string, unknown>;
 		if (message.role === "assistant") {
 			this.accountUsage(message.usage);
+			// Ошибка/abort провайдера: content может быть пустым (0 токенов),
+			// но stopReason/errorMessage обязаны попасть в ленту.
+			this.reportTurnError(message, false);
 			return;
 		}
 		if (message.role !== "user") return;
+		// Новый пользовательский ход сбрасывает состояние abort/дедупликации
+		// (важно для queued follow-up, который стартует без sendPrompt()).
+		this.abortRequested = false;
+		this.lastErrorKey = undefined;
 		const id = String(frame.messageId ?? `user-${this.seenUsers.size}`);
 		if (this.seenUsers.has(id)) return;
 		this.seenUsers.add(id);
@@ -763,6 +837,25 @@ export class OmpRpcBackend implements Backend {
 		});
 	}
 
+	/** Показывать ошибку провайдера даже при пустом content; дедуплицировать повторы. */
+	private reportTurnError(message: Frame, terminal: boolean): void {
+		const stopReason = typeof message.stopReason === "string" ? message.stopReason : undefined;
+		const raw = typeof message.errorMessage === "string" ? message.errorMessage.trim() : "";
+		// Esc пользователя — это не ошибка сети/модели, не засоряем ленту.
+		if (stopReason === "aborted" && this.abortRequested) return;
+		if (stopReason !== "error" && stopReason !== "aborted" && !raw) return;
+		const text = raw || (stopReason === "aborted" ? "Request aborted" : "Model stopped with error");
+		const key = `${stopReason ?? ""}\u0000${text}`;
+		const duplicate = this.lastErrorKey === key;
+		if (!duplicate) this.lastErrorKey = key;
+		this.emit({ type: "turn_error", message: text, stopReason, terminal, duplicate, at: Date.now() });
+	}
+
+	/** agent_end может быть не терминальным (retry/compaction/queued work). */
+	private isContinuingRun(frame: Frame): boolean {
+		return frame.willRetry === true || frame.isTerminal === false || frame.yielded === false;
+	}
+
 	private finishTurn(frame: Frame): void {
 		// omp может прислать turn_end без thinking_end/agent_end (abort, ошибка):
 		// закрываем все открытые стримы, чтобы UI не жил вечно в Thinking.
@@ -771,10 +864,19 @@ export class OmpRpcBackend implements Backend {
 		this.thinkingByIndex.clear();
 		for (const id of this.assistantByIndex.values()) this.emit({ type: "assistant_end", id, at });
 		this.assistantByIndex.clear();
-		if (frame.type !== "agent_end") return;
+		if (frame.type === "turn_end") {
+			const message = (frame.message ?? {}) as Frame;
+			// Если retry уже запланирован (auto_retry_start пришёл раньше),
+			// ход не терминальный: Gen Bar должен остаться на Retrying.
+			this.reportTurnError(message, !this.retrying);
+			return;
+		}
 		const durationMs = this.turnStartedAt === undefined ? 0 : Date.now() - this.turnStartedAt;
 		const messages = Array.isArray(frame.messages) ? frame.messages : [];
 		const last = [...messages].reverse().find((m) => (m as Frame)?.role === "assistant") as Frame | undefined;
+		const continuing = this.isContinuingRun(frame);
+		if (last) this.reportTurnError(last, !continuing);
+		if (continuing) return;
 		const usage = (last?.usage ?? {}) as Frame;
 		const outputTokens = Number(usage.output ?? usage.outputTokens ?? 0);
 		const model = String(last?.model ?? this.modelId ?? "omp");

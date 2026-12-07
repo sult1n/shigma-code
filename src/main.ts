@@ -36,7 +36,7 @@ import {
 	validateThinkingLevel,
 } from "./features/management/ui/thinking-picker.ts";
 import { BELL } from "./format/osc52.ts";
-import { estimateStreamTokens, type GenerationStatus } from "./ui/generation-status.ts";
+import { estimateStreamTokens, type GenerationRetry, type GenerationStatus } from "./ui/generation-status.ts";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { DEFAULT_THEME, loadThemes, type Theme } from "./themes/index.ts";
@@ -536,6 +536,7 @@ async function main(): Promise<void> {
 	let generationStartedAt = 0;
 	let generationTokens = 0;
 	let generationAction = "Thinking";
+	let generationRetry: GenerationRetry | undefined;
 	let shellOnly = false;
 
 	function beginGeneration(action = "Thinking"): void {
@@ -543,6 +544,7 @@ async function main(): Promise<void> {
 		generationStartedAt = Date.now();
 		generationTokens = 0;
 		generationAction = action;
+		generationRetry = undefined;
 		shellOnly = action === "Running bash";
 		app.setGeneration({ action, startedAt: generationStartedAt, tokens: 0 });
 	}
@@ -557,6 +559,7 @@ async function main(): Promise<void> {
 			action: generationAction,
 			startedAt: generationStartedAt,
 			tokens: generationTokens,
+			retry: generationRetry,
 		});
 	}
 
@@ -567,6 +570,7 @@ async function main(): Promise<void> {
 
 	function endGeneration(): void {
 		generationActive = false;
+		generationRetry = undefined;
 		shellOnly = false;
 		app.setGeneration(undefined);
 	}
@@ -658,7 +662,7 @@ async function main(): Promise<void> {
 		}
 		if (!parsed.text) return;
 		history.add(parsed.text);
-		if (streaming || state.followUp.length > 0 || state.steering.length > 0) {
+		if (streaming || generationActive || state.followUp.length > 0 || state.steering.length > 0) {
 			// Не начинаем новый ход: omp доставит follow-up сразу после текущего.
 			logger.log("turn", "turn_queued", { chars: parsed.text.length });
 			backend.queuePrompt(parsed.text);
@@ -1308,6 +1312,31 @@ async function main(): Promise<void> {
 				case "compaction_end":
 					logger.log("turn", "compaction_end", { id: event.id, aborted: event.aborted, error: event.error });
 					break;
+				case "retry_start":
+					logger.log("warn", "retry_start", {
+						attempt: event.attempt,
+						maxAttempts: event.maxAttempts,
+						delayMs: event.delayMs,
+						error: event.errorMessage,
+					});
+					break;
+				case "retry_end":
+					logger.log(event.success ? "info" : "error", "retry_end", {
+						success: event.success,
+						attempt: event.attempt,
+						finalError: event.finalError,
+					});
+					break;
+				case "retry_fallback":
+					logger.log("warn", "retry_fallback", { from: event.from, to: event.to, role: event.role, reason: event.reason });
+					break;
+				case "turn_error":
+					logger.log("error", "turn_error", {
+						stopReason: event.stopReason,
+						terminal: event.terminal,
+						message: event.message,
+					});
+					break;
 				case "notice":
 					logger.log(event.level === "error" ? "error" : "info", "backend notice", { text: event.text });
 					break;
@@ -1350,15 +1379,67 @@ async function main(): Promise<void> {
 
 			// Фаза живой строки: мышление → текст → инструмент.
 			switch (event.type) {
+				case "turn_started":
+					// Новый ход после retry/очереди: если Gen Bar уже скрыт,
+					// показываем его снова, иначе он молча пропадёт.
+					if (!generationActive && (streaming || state.followUp.length > 0 || state.steering.length > 0)) {
+						streaming = true;
+						lastTurnStartedAt = Date.now();
+						beginGeneration("Thinking");
+					}
+					break;
+				case "retry_start":
+					generationRetry = {
+						attempt: event.attempt,
+						maxAttempts: event.maxAttempts,
+						errorMessage: event.errorMessage,
+						startedAt: event.at,
+					};
+					if (!generationActive) {
+						generationActive = true;
+						generationStartedAt = event.at;
+						generationTokens = 0;
+						shellOnly = false;
+					}
+					generationAction = "Retrying";
+					break;
+				case "retry_end":
+					generationRetry = undefined;
+					if (event.success) {
+						updateGeneration();
+					} else {
+						// Повторы исчерпаны: не оставляем застывший Thinking.
+						streaming = false;
+						endGeneration();
+					}
+					break;
+				case "retry_fallback": {
+					generationRetry = undefined;
+					const from = event.from ?? "?";
+					const to = event.to ?? "?";
+					app.setNotice(`Retry fallback: ${from} → ${to}`);
+					updateGeneration();
+					break;
+				}
+				case "turn_error":
+					if (event.terminal) {
+						streaming = false;
+						state = finishOpenBlocks(state, Date.now());
+						endGeneration();
+					}
+					break;
 				case "thinking_start":
 				case "thinking_delta":
+					generationRetry = undefined;
 					generationAction = "Thinking";
 					break;
 				case "assistant_start":
 				case "assistant_text":
+					generationRetry = undefined;
 					generationAction = "Generating";
 					break;
 				case "tool_call":
+					generationRetry = undefined;
 					generationAction = `Running ${event.name}`;
 					break;
 				case "tool_result": {
@@ -1372,7 +1453,8 @@ async function main(): Promise<void> {
 					else generationAction = "Thinking";
 					break;
 				case "assistant_end":
-					streaming = false;
+					// Текст закончился, но ход может продолжать tool calls/retry:
+					// streaming сбрасывается только на terminal agent_end/turn_metrics.
 					break;
 				case "compaction_start": {
 					compacting = true;
