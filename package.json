@@ -16,7 +16,8 @@
 		"mock": "node --experimental-ffi --experimental-strip-types src/main.ts --mock",
 		"test": "node --test --test-concurrency=1 \"tests/**/*.test.ts\" \"src/**/__tests__/*.test.ts\"",
 		"bench": "node --experimental-strip-types scripts/bench-render.ts",
-		"typecheck": "tsc --noEmit"
+		"typecheck": "tsc --noEmit",
+		"bench:expanded": "BENCH_EXPANDED=1 node --experimental-strip-types scripts/bench-render.ts"
 	},
 	"dependencies": {
 		"@opentui/core": "0.9.12"

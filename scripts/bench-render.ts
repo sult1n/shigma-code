@@ -12,6 +12,7 @@ const THEME = BUILTIN_THEMES[DEFAULT_THEME]!;
 const WIDTH = 120;
 const HEIGHT = 36;
 const BLOCKS = 300;
+const EXPANDED = process.env.BENCH_EXPANDED === "1";
 
 const longMarkdown = [
 	"## Result",
@@ -28,12 +29,13 @@ const longMarkdown = [
 	"The variables apply only to this invocation. ".repeat(4),
 ].join("\n");
 
-const diff = [
-	" 110| context line",
-	"-111| old value",
-	"+111| new value",
-	" 112| context line",
-].join("\n");
+const diff = Array.from({ length: 80 }, (_, index) => {
+	if (index % 3 === 0) return `-${100 + index}| old value with some long context`;
+	if (index % 3 === 1) return `+${100 + index}| new value with some long context`;
+	return ` ${100 + index}| context line`;
+}).join("\n");
+
+const thinkingText = Array.from({ length: 34 }, (_, index) => `thinking line ${index} with enough words to wrap once on a narrow terminal`).join("\n");
 
 function makeBlocks(): Block[] {
 	const blocks: Block[] = [];
@@ -44,10 +46,10 @@ function makeBlocks(): Block[] {
 				blocks.push({ kind: "user", id, text: `request ${index} with some meaningful context` });
 				break;
 			case 1:
-				blocks.push({ kind: "thinking", id, text: `thinking ${index} `.repeat(12), startedAt: 1, endedAt: 2, expanded: false });
+				blocks.push({ kind: "thinking", id, text: thinkingText, startedAt: 1, endedAt: 2, expanded: EXPANDED });
 				break;
 			case 2:
-				blocks.push({ kind: "tool", id, name: index % 2 === 0 ? "edit" : "bash", args: {}, status: "ok", output: diff, expanded: false });
+				blocks.push({ kind: "tool", id, name: index % 2 === 0 ? "edit" : "bash", args: {}, status: "ok", output: diff, expanded: EXPANDED });
 				break;
 			default:
 				blocks.push({ kind: "assistant", id, text: `${longMarkdown}\n\nassistant ${index}`, startedAt: 1, endedAt: 2 });
@@ -81,8 +83,8 @@ let state: UiState = {
 	subagents: [],
 	jobs: [],
 	dockExpanded: false,
-	defaultToolsExpanded: false,
-	defaultThinkingExpanded: false,
+	defaultToolsExpanded: EXPANDED,
+	defaultThinkingExpanded: EXPANDED,
 	steering: [],
 	followUp: [],
 };

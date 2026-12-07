@@ -88,7 +88,8 @@ export function desiredComposerRows(text: string, width: number, maxRows: number
 	return Math.max(1, Math.min(cap, lines));
 }
 
-type LineNode = { box: BoxRenderable; text: TextRenderable; line: ViewLine };
+type LineNode = { box: BoxRenderable; text: TextRenderable; line: ViewLine; offset: number };
+type BlockRender = { id: string; box: BoxRenderable; text: TextRenderable; start: number; count: number; lines: ViewLine[] };
 
 /** Индекс первого изменившегося блока; -1 — блоки не менялись. */
 function firstChangedBlock(previous: readonly Block[], next: readonly Block[]): number {
@@ -187,6 +188,13 @@ export class App {
 	private readonly selection = new TextSelection();
 	private lineNodes: LineNode[] = [];
 	private lineViews: ViewLine[] = [];
+	private blockRenders: BlockRender[] = [];
+	private blockLines = new Map<string, ViewLine[]>();
+	private readonly topSpacer: BoxRenderable;
+	private readonly bottomSpacer: BoxRenderable;
+	private windowStart = 0;
+	private windowEnd = 0;
+	private windowKey = "";
 	private headerNode?: BoxRenderable;
 	private selectedBg: string;
 	private selectedFg: string;
@@ -234,6 +242,20 @@ export class App {
 			width: "100%",
 			// Единый левый/правый отступ всей ленты: маркеры начинаются с col 2.
 			paddingX: 2,
+			backgroundColor: theme.colors.bg,
+		});
+		this.topSpacer = new BoxRenderable(renderer, {
+			id: "app.virtualTop",
+			width: "100%",
+			height: 0,
+			flexShrink: 0,
+			backgroundColor: theme.colors.bg,
+		});
+		this.bottomSpacer = new BoxRenderable(renderer, {
+			id: "app.virtualBottom",
+			width: "100%",
+			height: 0,
+			flexShrink: 0,
 			backgroundColor: theme.colors.bg,
 		});
 		this.scroll.add(this.content);
@@ -439,6 +461,8 @@ export class App {
 			this.syncSheetOpen();
 			const now = Date.now();
 			if (this.generation) this.renderGeneration(now);
+			if (this.follow) this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
+			this.applyWindow();
 			if (now - this.lastInspectorTick >= 1000 && this.inspectorAttached) {
 				this.lastInspectorTick = now;
 				this.renderInspector();
@@ -457,10 +481,11 @@ export class App {
 	scrollToBlock(id: string): void {
 		const index = this.stateValue.blocks.findIndex((block) => block.id === id);
 		if (index < 0) return;
-		const ratio = this.stateValue.blocks.length > 1 ? index / (this.stateValue.blocks.length - 1) : 0;
+		const target = this.blockRenders[index];
 		this.follow = false;
 		this.pendingOutput = false;
-		this.scroll.scrollTop = Math.round(ratio * this.scroll.scrollHeight);
+		this.scroll.scrollTop = target ? Math.max(0, target.start - 2) : Math.max(0, Math.round((index / Math.max(1, this.stateValue.blocks.length - 1)) * this.scroll.scrollHeight));
+		this.applyWindow(true);
 		this.renderNewOutputRow();
 		this.renderer.requestRender?.();
 	}
@@ -887,6 +912,8 @@ export class App {
 		this.scroll.backgroundColor = t.bg;
 		this.scroll.verticalScrollBar.trackOptions = { backgroundColor: t.bg, foregroundColor: t.rule };
 		this.content.backgroundColor = t.bg;
+		this.topSpacer.backgroundColor = t.bg;
+		this.bottomSpacer.backgroundColor = t.bg;
 		this.sheetDock.backgroundColor = t.bg;
 		this.autocompleteDock.backgroundColor = t.bg;
 		this.newOutputRow.backgroundColor = t.bg;
@@ -1495,6 +1522,7 @@ export class App {
 		const direction = event.scroll?.direction === "up" ? -1 : event.scroll?.direction === "down" ? 1 : 0;
 		if (direction === 0) return;
 		this.scroll.scrollBy(direction * 3);
+		this.applyWindow(true);
 		const viewport = this.scroll.viewport?.height ?? 0;
 		const atEnd = this.scroll.scrollTop + viewport >= this.scroll.scrollHeight - 1;
 		this.follow = atEnd;
@@ -1507,6 +1535,7 @@ export class App {
 	pageScroll(direction: "up" | "down", lines = 10): void {
 		const viewport = this.scroll.viewport?.height ?? 10;
 		this.scroll.scrollBy(direction === "up" ? -Math.max(lines, viewport - 1) : Math.max(lines, viewport - 1));
+		this.applyWindow(true);
 		const atEnd = this.scroll.scrollTop + viewport >= this.scroll.scrollHeight - 1;
 		this.follow = atEnd;
 		if (atEnd) this.pendingOutput = false;
@@ -1520,6 +1549,7 @@ export class App {
 		this.follow = true;
 		this.pendingOutput = false;
 		this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
+		this.applyWindow(true);
 		this.renderNewOutputRow();
 		this.renderer.requestRender?.();
 	}
@@ -1546,6 +1576,7 @@ export class App {
 		const wasPending = this.pendingOutput;
 		if (this.follow) {
 			this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
+			this.applyWindow(true);
 			this.pendingOutput = false;
 		} else if (hadNewBlocks && !this.pendingOutput) {
 			// Пользователь открутил вверх: не прыгаем вниз, показываем «↓ New output».
@@ -1638,60 +1669,204 @@ export class App {
 		);
 		if (running.size === 0) return;
 		let changed = false;
-		for (const node of this.lineNodes) {
-			// Заголовок — единственная thinking-строка с click-таргетом.
-			if (node.line.click?.kind !== "thinking" || !node.line.blockId) continue;
-			if (!running.has(node.line.blockId)) continue;
-			const block = this.stateValue.blocks.find((entry) => entry.id === node.line.blockId);
-			if (!block || block.kind !== "thinking") continue;
+		for (const render of this.blockRenders) {
+			const block = this.stateValue.blocks.find((entry) => entry.id === render.id);
+			if (!block || block.kind !== "thinking" || !running.has(block.id)) continue;
+			const offset = render.lines.findIndex((line) => line.click?.kind === "thinking");
+			if (offset < 0) continue;
 			const header = formatThinkingHeader(block, this.themeValue.colors, now);
-			node.line.parts = header.parts;
-			node.line.text = header.text;
-			node.text.content = styled(header.parts);
+			const line = render.lines[offset]!;
+			line.parts = header.parts;
+			line.text = header.text;
+			this.lineViews[render.start + offset] = line;
+			this.updateBlockNode(render, render.lines);
 			changed = true;
 		}
 		if (changed) this.renderer.requestRender?.();
 	}
 
-	private createLineNode(line: ViewLine): LineNode {
+	private contentWidth(): number {
+		return Math.max(20, this.renderer.width - 6);
+	}
+
+	/** Строки одного блока: кэш по blockId, без пересборки остальной ленты. */
+	private computeBlockLines(block: Block): ViewLine[] {
+		return buildTranscriptLines({ ...this.stateValue, blocks: [block] }, this.themeValue.colors, this.contentWidth());
+	}
+
+	private blockStyledParts(lines: readonly ViewLine[], highlight?: ReadonlyMap<number, SelectionSpan>, start = 0): LinePart[] {
+		const t = this.themeValue.colors;
+		const width = this.contentWidth();
+		const parts: LinePart[] = [];
+		for (let index = 0; index < lines.length; index += 1) {
+			const line = lines[index]!;
+			const span = highlight?.get(start + index);
+			const lineParts = span ? this.highlightParts(line.parts, span) : line.parts;
+			if (index > 0) parts.push({ text: "\n", fg: lineParts[0]?.fg ?? t.fg, ...(line.bg ? { bg: line.bg } : {}) });
+			for (const part of lineParts) parts.push(line.bg && !part.bg ? { ...part, bg: line.bg } : part);
+			if (line.bg) {
+				const fill = Math.max(0, width - line.text.length);
+				if (fill > 0) parts.push({ text: " ".repeat(fill), fg: line.bg, bg: line.bg });
+			}
+		}
+		return parts;
+	}
+
+	/** Один TextRenderable на блок вместо Box+Text на каждую строку. */
+	private createBlockNode(block: Block, lines: ViewLine[]): BlockRender {
+		const t = this.themeValue.colors;
 		const box = new BoxRenderable(this.renderer, {
 			flexDirection: "row",
 			width: "100%",
-			height: 1,
+			height: Math.max(1, lines.length),
 			flexShrink: 0,
-			backgroundColor: line.bg ?? this.themeValue.colors.bg,
+			backgroundColor: t.bg,
 		});
 		box.selectable = false;
-		const textNode = new TextRenderable(this.renderer, {
-			content: styled(line.parts),
-			fg: this.themeValue.colors.fg,
+		const text = new TextRenderable(this.renderer, {
+			content: styled(this.blockStyledParts(lines)),
+			fg: t.fg,
 			wrapMode: "none",
 			truncate: false,
+			height: Math.max(1, lines.length),
 			selectable: false,
 		});
-		box.add(textNode);
+		box.add(text);
 		box.onMouseDown = (event: MouseEvent) => this.beginSelection(event);
 		box.onMouseDrag = (event: MouseEvent) => this.updateSelection(event);
 		box.onMouseUp = (event: MouseEvent) => this.endSelection(event);
-		return { box, text: textNode, line };
+		return { id: block.id, box, text, start: 0, count: lines.length, lines };
+	}
+
+	private updateBlockNode(render: BlockRender, lines: ViewLine[]): void {
+		render.lines = lines;
+		render.count = lines.length;
+		render.box.height = Math.max(1, lines.length);
+		render.box.backgroundColor = this.themeValue.colors.bg;
+		render.text.height = Math.max(1, lines.length);
+		render.text.content = styled(this.blockStyledParts(lines));
+	}
+
+	private rebuildLineIndex(): void {
+		this.lineViews = [];
+		this.lineNodes = [];
+		let start = 0;
+		for (const render of this.blockRenders) {
+			render.start = start;
+			for (let offset = 0; offset < render.lines.length; offset += 1) {
+				const line = render.lines[offset]!;
+				this.lineViews.push(line);
+				this.lineNodes.push({ box: render.box, text: render.text, line, offset });
+			}
+			start += render.lines.length;
+		}
+	}
+
+	/** Монтируем только видимые блоки (+буфер), остальное — два spacer'а. */
+	private applyWindow(force = false): void {
+		if (this.blockRenders.length === 0) {
+			this.topSpacer.height = 0;
+			this.bottomSpacer.height = 0;
+			this.windowStart = 0;
+			this.windowEnd = 0;
+			this.windowKey = "";
+			return;
+		}
+		// На обычной истории виртуализация не нужна: держим все блоки, чтобы
+		// выделение/поиск/прыжки работали без оконных эвристик.
+		if (this.lineViews.length <= 1500) {
+			if (!force && this.windowKey === "all") return;
+			this.windowKey = "all";
+			this.windowStart = 0;
+			this.windowEnd = this.blockRenders.length;
+			this.topSpacer.height = 0;
+			this.bottomSpacer.height = 0;
+			for (const child of this.content.getChildren()) {
+				if (child !== this.headerNode) this.content.remove(child);
+			}
+			for (const render of this.blockRenders) this.content.add(render.box);
+			if (this.selection.active) this.applySelectionHighlight(true);
+			this.renderer.requestRender?.();
+			return;
+		}
+		const viewport = Math.max(8, this.scroll.viewport?.height ?? this.renderer.height - 10);
+		// Header уже часть content; его высота примерно 6 строк с margin.
+		const top = Math.max(0, this.scroll.scrollTop - 6);
+		const bottom = top + viewport;
+		const buffer = viewport;
+		let first = 0;
+		while (first < this.blockRenders.length && this.blockRenders[first]!.start + this.blockRenders[first]!.count <= top - buffer) first += 1;
+		let last = first;
+		while (last < this.blockRenders.length && this.blockRenders[last]!.start < bottom + buffer) last += 1;
+		if (last <= first) last = Math.min(this.blockRenders.length, first + 1);
+		const key = `${first}:${last}`;
+		if (!force && key === this.windowKey) return;
+		this.windowKey = key;
+		this.windowStart = first;
+		this.windowEnd = last;
+		for (const child of this.content.getChildren()) {
+			if (child !== this.headerNode) this.content.remove(child);
+		}
+		let topHeight = 0;
+		for (let index = 0; index < first; index += 1) topHeight += this.blockRenders[index]!.count;
+		let bottomHeight = 0;
+		for (let index = last; index < this.blockRenders.length; index += 1) bottomHeight += this.blockRenders[index]!.count;
+		this.topSpacer.height = topHeight;
+		this.bottomSpacer.height = bottomHeight;
+		if (topHeight > 0) this.content.add(this.topSpacer);
+		for (let index = first; index < last; index += 1) this.content.add(this.blockRenders[index]!.box);
+		if (bottomHeight > 0) this.content.add(this.bottomSpacer);
+		if (this.selection.active) this.applySelectionHighlight(true);
+		this.renderer.requestRender?.();
 	}
 
 	private renderTranscript(): void {
 		const keep = this.scroll.scrollTop;
-		for (const child of this.content.getChildren()) child.destroy();
+		for (const child of this.content.getChildren()) {
+			if (child !== this.topSpacer && child !== this.bottomSpacer) child.destroy();
+		}
 		this.headerNode = this.renderHeader();
 		this.content.add(this.headerNode);
-		const width = Math.max(20, this.renderer.width - 6);
-		this.lineViews = buildTranscriptLines(this.stateValue, this.themeValue.colors, width);
-		this.lineNodes = [];
-		for (const line of this.lineViews) {
-			const node = this.createLineNode(line);
-			this.content.add(node.box);
-			this.lineNodes.push(node);
+		this.blockLines.clear();
+		this.blockRenders = [];
+		for (const block of this.stateValue.blocks) {
+			const lines = this.computeBlockLines(block);
+			this.blockLines.set(block.id, lines);
+			this.blockRenders.push(this.createBlockNode(block, lines));
 		}
+		this.rebuildLineIndex();
+		this.applyWindow(true);
 		this.applySelectionHighlight();
 		if (this.follow) this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
 		else this.scroll.scrollTop = keep;
+		this.applyWindow(true);
+	}
+
+	/** Обновить только изменившиеся блоки, не пересоздавая их Box/Text. */
+	private renderTranscriptRange(firstChanged: number, lastChanged: number, previousBlockCount: number): void {
+		if (this.stateValue.blocks.length !== previousBlockCount) {
+			this.renderTranscript();
+			return;
+		}
+		const keep = this.scroll.scrollTop;
+		const blocks = this.stateValue.blocks;
+		for (let index = firstChanged; index <= lastChanged; index += 1) {
+			const block = blocks[index]!;
+			const render = this.blockRenders[index];
+			if (!render || render.id !== block.id) {
+				this.renderTranscript();
+				return;
+			}
+			const lines = this.computeBlockLines(block);
+			this.blockLines.set(block.id, lines);
+			this.updateBlockNode(render, lines);
+		}
+		this.rebuildLineIndex();
+		this.applyWindow(true);
+		this.applySelectionHighlight();
+		if (this.follow) this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
+		else this.scroll.scrollTop = keep;
+		this.applyWindow(true);
 	}
 
 	/** Обновить только шапку (модель/cwd/ветка) без пересборки транскрипта. */
@@ -1705,80 +1880,6 @@ export class App {
 		}
 		this.headerNode = next;
 		this.renderer.requestRender?.();
-	}
-
-	/**
-	 * Перерисовать только диапазон изменившихся блоков. Старые завершённые
-	 * блоки и их renderables остаются нетронутыми (и их Markdown/diff не
-	 * парсится повторно).
-	 */
-	private renderTranscriptRange(firstChanged: number, lastChanged: number, previousBlockCount: number): void {
-		const changedIds = new Set(this.stateValue.blocks.slice(firstChanged, lastChanged + 1).map((block) => block.id));
-		let start = this.lineNodes.findIndex((node) => node.line.blockId !== undefined && changedIds.has(node.line.blockId));
-		if (start < 0) {
-			// У изменённого блока ещё нет ни одной строки (metrics/новый блок).
-			if (firstChanged >= previousBlockCount) start = this.lineNodes.length;
-			else {
-				this.renderTranscript();
-				return;
-			}
-		}
-		if (start > 0) {
-			const previous = this.lineNodes[start - 1]?.line;
-			if (previous && previous.blockId === undefined && previous.text.trim() === "") start -= 1;
-		}
-		let end = this.lineNodes.length;
-		for (let index = start; index < this.lineNodes.length; index += 1) {
-			const blockId = this.lineNodes[index]!.line.blockId;
-			if (blockId !== undefined && !changedIds.has(blockId)) {
-				end = index;
-				break;
-			}
-		}
-		// Не трогаем пустую строку-разделитель перед следующим блоком.
-		while (end > start + 1) {
-			const trailing = this.lineNodes[end - 1]?.line;
-			if (!trailing || trailing.blockId !== undefined || trailing.text.trim() !== "") break;
-			end -= 1;
-		}
-		const keep = this.scroll.scrollTop;
-		const width = Math.max(20, this.renderer.width - 6);
-		const rangeState: UiState = { ...this.stateValue, blocks: this.stateValue.blocks.slice(firstChanged, lastChanged + 1) };
-		const rangeLines = buildTranscriptLines(rangeState, this.themeValue.colors, width);
-		const oldCount = end - start;
-		if (oldCount === rangeLines.length) {
-			for (let index = 0; index < rangeLines.length; index += 1) {
-				const node = this.lineNodes[start + index]!;
-				const line = rangeLines[index]!;
-				node.line = line;
-				node.text.content = styled(line.parts);
-				node.box.backgroundColor = line.bg ?? this.themeValue.colors.bg;
-				this.lineViews[start + index] = line;
-			}
-		} else {
-			let common = 0;
-			while (common < Math.min(oldCount, rangeLines.length)) {
-				const before = this.lineViews[start + common]!;
-				const after = rangeLines[common]!;
-				if (before.text !== after.text || before.bg !== after.bg) break;
-				this.lineNodes[start + common]!.line = after;
-				this.lineNodes[start + common]!.text.content = styled(after.parts);
-				this.lineViews[start + common] = after;
-				common += 1;
-			}
-			const anchor = this.lineNodes[end]?.box;
-			for (let index = start + common; index < end; index += 1) this.lineNodes[index]!.box.destroy();
-			const insert = rangeLines.slice(common).map((line) => this.createLineNode(line));
-			this.lineNodes.splice(start + common, oldCount - common, ...insert);
-			this.lineViews.splice(start + common, oldCount - common, ...rangeLines.slice(common));
-			for (const node of insert) {
-				if (anchor) this.content.insertBefore(node.box, anchor);
-				else this.content.add(node.box);
-			}
-		}
-		this.applySelectionHighlight();
-		if (this.follow) this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
-		else this.scroll.scrollTop = keep;
 	}
 
 	private renderHeader(): BoxRenderable {
@@ -1819,35 +1920,25 @@ export class App {
 	// ── выделение мышью ──────────────────────────────────────────────────────
 
 	private pointFromEvent(event: MouseEvent): { row: number; col: number } | undefined {
-		if (this.lineNodes.length === 0) return undefined;
+		if (this.blockRenders.length === 0) return undefined;
 		let index = -1;
-		for (let i = 0; i < this.lineNodes.length; i += 1) {
-			const box = this.lineNodes[i]!.box;
-			if (event.y >= box.screenY && event.y < box.screenY + 1) {
-				index = i;
+		for (let blockIndex = this.windowStart; blockIndex < this.windowEnd; blockIndex += 1) {
+			const render = this.blockRenders[blockIndex]!;
+			const top = render.box.screenY;
+			if (event.y >= top && event.y < top + render.count) {
+				index = render.start + (event.y - top);
 				break;
 			}
 		}
 		if (index < 0) {
-			const first = this.lineNodes[0]!.box.screenY;
-			const lastNode = this.lineNodes[this.lineNodes.length - 1]!;
-			if (event.y < first) index = 0;
-			else if (event.y > lastNode.box.screenY) index = this.lineNodes.length - 1;
-			else {
-				// Между строками: берём ближайшую.
-				let best = 0;
-				let distance = Number.POSITIVE_INFINITY;
-				this.lineNodes.forEach((node, i) => {
-					const d = Math.abs(node.box.screenY - event.y);
-					if (d < distance) {
-						distance = d;
-						best = i;
-					}
-				});
-				index = best;
-			}
+			const first = this.blockRenders[this.windowStart]?.box.screenY ?? 0;
+			const last = this.blockRenders[Math.max(this.windowStart, this.windowEnd - 1)]!;
+			if (event.y < first) index = this.blockRenders[this.windowStart]!.start;
+			else if (event.y > last.box.screenY + last.count - 1) index = Math.min(this.lineNodes.length - 1, last.start + last.count - 1);
+			else index = this.blockRenders[this.windowStart]!.start;
 		}
-		const node = this.lineNodes[index]!;
+		const node = this.lineNodes[index];
+		if (!node) return undefined;
 		const rawColumn = Math.max(0, event.x - node.text.screenX);
 		const col = columnToIndex(node.line.text, rawColumn);
 		return { row: index, col };
@@ -1908,17 +1999,15 @@ export class App {
 	}
 
 	private applySelectionHighlight(force = false): void {
-		if (this.lineNodes.length === 0) return;
-		// Без активного выделения не перекрашиваем все строки на каждый кадр.
+		if (this.blockRenders.length === 0) return;
 		if (!force && !this.selection.active) return;
 		const extracted = this.selection.extract(this.lineViews);
 		const spans = new Map<number, SelectionSpan>();
 		for (const span of extracted.spans) spans.set(span.row, span);
-		this.lineNodes.forEach((node, index) => {
-			const span = spans.get(index);
-			const parts = span ? this.highlightParts(node.line.parts, span) : node.line.parts;
-			node.text.content = styled(parts);
-		});
+		for (let blockIndex = this.windowStart; blockIndex < this.windowEnd; blockIndex += 1) {
+			const render = this.blockRenders[blockIndex]!;
+			render.text.content = styled(this.blockStyledParts(render.lines, spans, render.start));
+		}
 	}
 
 	private highlightParts(parts: readonly LinePart[], span: SelectionSpan): LinePart[] {

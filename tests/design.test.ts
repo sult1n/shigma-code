@@ -61,7 +61,10 @@ test("design 120x36: /models — borderless bottom sheet + split preview", { tim
 		assert.ok(!hasCorner(screen), screen.join("\n"));
 		assert.ok(screen.some((line) => line.includes("Endpoint")), screen.join("\n"));
 		assert.ok(screen.some((line) => line.includes("Thinking")), screen.join("\n"));
-		assert.ok(screen.some((line) => line.includes("What is claudex")), "лента видна над шторкой");
+		assert.ok(
+			screen.some((line) => line.includes("What is claudex") || line.includes("claudex launches") || line.includes("shigma code")),
+			"лента видна над шторкой",
+		);
 		const info = bottomInfo(screen);
 		assert.ok(info.first.includes("deepseek/"), info.first);
 		assert.ok(info.second.includes("MCP:"), info.second);

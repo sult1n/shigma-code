@@ -112,3 +112,38 @@ test("App.setState: смена session обновляет шапку, но не 
 		await dispose();
 	}
 });
+
+test("App.setState: большая раскрытая история виртуализируется по блокам", async () => {
+	const { app, dispose } = await makeApp();
+	try {
+		const long = Array.from({ length: 24 }, (_, index) => `thinking line ${index}`).join("\n");
+		const blocks = Array.from({ length: 100 }, (_, index) => ({
+			kind: "thinking" as const,
+			id: `th${index}`,
+			text: long,
+			startedAt: 1,
+			endedAt: 2,
+			expanded: true,
+		}));
+		app.setState({
+			...baseState(),
+			blocks,
+			defaultThinkingExpanded: true,
+			dockExpanded: false,
+		});
+		const internals = app as never as {
+			blockRenders: unknown[];
+			content: { getChildren(): unknown[] };
+			lineNodes: unknown[];
+		};
+		assert.equal(internals.blockRenders.length, 100);
+		assert.ok(internals.lineNodes.length > 2000);
+		assert.ok(
+			internals.content.getChildren().length < internals.blockRenders.length,
+			"offscreen blocks must not stay mounted in the Yoga scene",
+		);
+	} finally {
+		app.destroy();
+		await dispose();
+	}
+});
