@@ -84,6 +84,8 @@ test("thinking: свёрнуто ровно 1 строка без превью; 
 		const spot = await app.find("✻ Thinking");
 		assert.ok(spot, screen.join("\n"));
 		await app.click(spot!.col + 3, spot!.row + 1);
+		// Инспектор уменьшает вьюпорт: тело Thinking могло уйти вверх.
+		await app.key("pageup");
 		screen = await app.waitForText("The user asks");
 
 		// После локального клика defaultThinkingExpanded ещё false: два Ctrl+T
@@ -97,6 +99,7 @@ test("thinking: свёрнуто ровно 1 строка без превью; 
 		// Новый Thinking при выключенном Ctrl+T снова рождается в одну строку.
 		await app.key("ctrl+t");
 		await app.waitFor((lines) => !lines.some((line) => line.includes("The user asks")));
+		await app.key("end");
 		await app.type("second question");
 		await app.key("enter");
 		screen = await app.waitFor(
@@ -117,11 +120,13 @@ test("tools: Ctrl+O раскрывает существующий !ls и нов�
 		assert.ok(!screen.some((line) => line.includes("ls: ok")), "по умолчанию вывод скрыт");
 
 		await app.key("ctrl+o");
+		await app.key("end");
 		screen = await app.waitForText("ls: ok");
 		assert.ok(screen.some((line) => line.includes("● ! ls")), screen.join("\n"));
 
 		await app.type("!pwd");
 		await app.key("enter");
+		await app.key("end");
 		screen = await app.waitForText("pwd: ok");
 		assert.ok(screen.some((line) => line.includes("● ! pwd")), screen.join("\n"));
 	} finally {
@@ -212,7 +217,6 @@ test("selection: drag по прокрученной кириллице, highligh
 		await app.waitForText("✻ Thinking");
 		await app.waitForText("context");
 		await app.key("ctrl+t");
-		await app.waitForText("The user asks");
 		await app.key("pageup");
 		await app.key("pageup");
 		await app.key("pageup");

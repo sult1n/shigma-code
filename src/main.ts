@@ -240,7 +240,11 @@ async function main(): Promise<void> {
 		// Сигналы обрабатывает shigma-code: cleanupTerminal должен успеть
 		// записать reset-последовательности до того, как OpenTUI закроет PTY.
 		exitSignals: [],
-		targetFps: 30,
+		targetFps: 60,
+		maxFps: 60,
+		// synchronizedOutput оставляем "auto": msbx/PTY сам решает, безопасно ли
+		// оборачивать кадр в synchronized-update (на медленном PTY это дороже).
+		gatherStats: false,
 	});
 	rendererRef = renderer;
 	renderer.on("resize", () => {
@@ -260,7 +264,7 @@ async function main(): Promise<void> {
 		theme,
 		{ version: VERSION, cwd: args.cwd },
 		{
-			onSubmit: (text) => void submit(text),
+			onSubmit: (text, behavior) => void submit(text, behavior),
 			onAbort: () => cancelWork(),
 			onQuit: () => shutdown(0),
 			onToggleThinking: (id) => {
@@ -308,10 +312,20 @@ async function main(): Promise<void> {
 			},
 			onKillJob: (jobId) => {
 				backend.abortShell?.();
-				state = { ...state, jobs: state.jobs.map((job) => (job.id === jobId ? { ...job, status: "done" as const } : job)) };
+				const now = Date.now();
+				state = {
+					...state,
+					jobs: state.jobs.map((job) =>
+						job.id === jobId ? { ...job, status: "done" as const, updatedAt: now, finishedAt: job.finishedAt ?? now } : job,
+					),
+				};
+				syncActivity();
 				search.setBlocks(state.blocks);
 			app.setState(state);
 			},
+			onEditQueued: (kind, text) => void editQueued(kind, text),
+			onRemoveQueued: (kind, text) => void dropQueued(kind, text),
+			onPromoteQueued: (text) => void promoteQueued(text),
 			onNewOutput: () => {
 				app.scrollToEnd();
 			},
@@ -644,7 +658,7 @@ async function main(): Promise<void> {
 		);
 	}
 
-	async function submit(raw: string): Promise<void> {
+	async function submit(raw: string, behavior: "followUp" | "steer" = "followUp"): Promise<void> {
 		const parsed = parseInput(raw);
 		if (parsed.kind === "command") {
 			await commandFrom(parsed.name, parsed.argument);
@@ -663,17 +677,66 @@ async function main(): Promise<void> {
 		if (!parsed.text) return;
 		history.add(parsed.text);
 		if (streaming || generationActive || state.followUp.length > 0 || state.steering.length > 0) {
-			// Не начинаем новый ход: omp доставит follow-up сразу после текущего.
-			logger.log("turn", "turn_queued", { chars: parsed.text.length });
-			backend.queuePrompt(parsed.text);
-			app.setNotice("Queued — will send after this turn");
+			// Не начинаем новый ход: Enter — follow-up, Alt+Enter — steer.
+			logger.log("turn", behavior === "steer" ? "turn_steered" : "turn_queued", { chars: parsed.text.length });
+			if (behavior === "steer" && backend.steerPrompt) backend.steerPrompt(parsed.text);
+			else backend.queuePrompt(parsed.text);
+			app.setNotice(behavior === "steer" ? "Steered — applied after the current tool call" : "Queued — will send after this turn");
 			return;
 		}
 		lastTurnStartedAt = Date.now();
 		streaming = true;
+		// Новый ход: старые running-агенты/джобы не должны висеть в инспекторе.
+		state = { ...state, subagents: [], jobs: [] };
 		logger.log("turn", "turn_start", { kind: "prompt", chars: parsed.text.length });
 		beginGeneration("Thinking");
 		backend.sendPrompt(parsed.text);
+	}
+
+	async function convertQueuedToSteer(text: string): Promise<void> {
+		try {
+			const result = await actions.request<{ removed?: boolean }>({
+				type: "remove_queued_message",
+				message: text,
+				queue: "followUp",
+			});
+				if (result?.removed === false) return;
+			if (backend.steerPrompt) backend.steerPrompt(text);
+			else backend.queuePrompt(text);
+			app.setNotice("Steered — applied after the current tool call");
+		} catch (error: unknown) {
+			app.setNotice(`Steer: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+
+	async function removeQueued(kind: "steering" | "followUp", text: string): Promise<boolean> {
+		try {
+			await actions.request({ type: "remove_queued_message", message: text, queue: kind });
+			return true;
+		} catch (error: unknown) {
+			const message = error instanceof Error ? error.message : String(error);
+			app.setNotice(`Queue: ${message}`);
+			return false;
+		}
+	}
+
+	async function editQueued(kind: "steering" | "followUp", text: string): Promise<void> {
+		if (!(await removeQueued(kind, text))) return;
+		app.setInput(text, { cursor: "end" });
+		app.setNotice("Queue: edit and press Enter");
+	}
+
+	async function dropQueued(kind: "steering" | "followUp", text: string): Promise<void> {
+		if (await removeQueued(kind, text)) app.setNotice("Removed from queue");
+	}
+
+	async function promoteQueued(text: string): Promise<void> {
+		try {
+			await actions.request({ type: "promote_queued_message", message: text });
+			app.setNotice("Queue: promoted to steer");
+		} catch (error: unknown) {
+			app.setNotice(`Queue: ${error instanceof Error ? error.message : String(error)}`);
+		}
 	}
 
 	async function applyThinkingLevel(level: ConfiguredThinkingLevel | string): Promise<void> {
@@ -1047,6 +1110,19 @@ async function main(): Promise<void> {
 		cleanupTimers.add(timer);
 	}
 
+	renderer.keyInput.prependListener("keypress", (key) => {
+		const name = key.name.toLowerCase();
+		if (!((key.meta || key.option || key.ctrl) && (name === "return" || name === "enter"))) return;
+		if (app.getInput().trim()) {
+			key.preventDefault();
+			app.submit("steer");
+			return;
+		}
+		// Textarea уже успела отправить follow-up: атомарно переносим его в steer.
+		const text = app.takeRecentSubmit();
+		if (text) void convertQueuedToSteer(text);
+	});
+
 	renderer.keyInput.on("keypress", (key) => {
 		const pressed = key.name.toLowerCase();
 		// Открытый /prompts перехватывает ввод целиком.
@@ -1059,6 +1135,24 @@ async function main(): Promise<void> {
 		// Alt+P — пикер моделей (как /model).
 		if ((key.meta || key.option) && pressed === "p") {
 			setTimeout(openModelPicker, 0);
+			return;
+		}
+		// Alt+Enter / Ctrl+Enter — steer текущего хода; Enter — follow-up.
+		if (((key.meta || key.option) || key.ctrl) && (pressed === "return" || pressed === "enter")) {
+			if (app.getInput().trim()) {
+				key.preventDefault();
+				app.submit("steer");
+			}
+			return;
+		}
+		// Alt+↑ — вернуть первый элемент очереди в инпут (как [edit]).
+		if ((key.meta || key.option) && pressed === "up") {
+			const kind = state.steering.length > 0 ? "steering" : state.followUp.length > 0 ? "followUp" : undefined;
+			const text = kind ? state[kind][0] : undefined;
+			if (kind && text !== undefined) {
+				key.preventDefault();
+				void editQueued(kind, text);
+			}
 			return;
 		}
 		// Поиск по ленте (Ctrl+F): пока открыт — его клавиши приоритетнее.
@@ -1115,6 +1209,11 @@ async function main(): Promise<void> {
 				app.dismissAutocomplete();
 				return;
 			}
+		}
+		if (pressed === "return" || pressed === "enter") {
+			key.preventDefault();
+			app.submit(key.meta || key.option || key.ctrl ? "steer" : "followUp");
+			return;
 		}
 		if (search.isOpen && search.handleKey(key as never)) return;
 		if (key.ctrl && pressed === "f") {
@@ -1348,9 +1447,62 @@ async function main(): Promise<void> {
 		}
 	}
 
+	function shortLine(text: string, limit = 44): string {
+		const one = text.replace(/\s+/g, " ").trim();
+		return one.length > limit ? `${one.slice(0, limit - 1)}…` : one;
+	}
+
+	/** Компактные строки `● Updated todos / Task / Background bash` в ленте. */
+	function syncActivity(): void {
+		const todos = state.todos.flatMap((phase) => phase.tasks);
+		if (todos.length > 0) {
+			const done = todos.filter((task) => task.status === "completed").length;
+			const current = todos.find((task) => task.status === "in_progress")?.content;
+			state = applyEvent(state, {
+				type: "activity",
+				id: "activity-todos",
+				label: "Updated todos",
+				detail: `${done}/${todos.length} completed${current ? ` · ${shortLine(current, 32)}` : ""}`,
+				tone: done === todos.length ? "success" : "running",
+				at: Date.now(),
+			});
+		}
+		if (state.subagents.length > 0) {
+			const running = state.subagents.filter((agent) => agent.status === "running");
+			const oldest = Math.min(...state.subagents.map((agent) => agent.startedAt));
+			const finished = Math.max(...state.subagents.map((agent) => agent.finishedAt ?? agent.updatedAt ?? Date.now()));
+			const detail =
+				running.length > 0
+					? `${running.length}/${state.subagents.length} agents running (${Math.round((Date.now() - oldest) / 1000)}s)`
+					: `${state.subagents.length}/${state.subagents.length} completed (${Math.round((finished - oldest) / 1000)}s)`;
+			state = applyEvent(state, {
+				type: "activity",
+				id: "activity-agents",
+				label: "Task",
+				detail,
+				tone: running.length > 0 ? "running" : "success",
+				at: Date.now(),
+			});
+		}
+		if (state.jobs.length > 0) {
+			const running = state.jobs.filter((job) => job.status === "running");
+			const job = running[0] ?? state.jobs[state.jobs.length - 1]!;
+			const end = job.finishedAt ?? job.updatedAt;
+			const age = Math.round(((end ?? Date.now()) - job.startedAt) / 1000);
+			state = applyEvent(state, {
+				type: "activity",
+				id: "activity-jobs",
+				label: "Background bash",
+				detail: `${shortLine(job.command)} (${age}s)${running.length > 0 ? "" : " done"}`,
+				tone: running.length > 0 ? "running" : "success",
+				at: Date.now(),
+			});
+		}
+	}
+
 	const bindBackend = (instance: Backend): void => {
 		const finishedCompactions = new Set<string>();
-		instance.onEvent((event) => {
+		const processEvent = (event: BackendEvent): void => {
 			logBackendEvent(event);
 			if (event.type === "thinking_delta") addGenerationTokens(event.delta);
 			if (event.type === "assistant_text") addGenerationTokens(event.delta);
@@ -1453,8 +1605,10 @@ async function main(): Promise<void> {
 					else generationAction = "Thinking";
 					break;
 				case "assistant_end":
-					// Текст закончился, но ход может продолжать tool calls/retry:
-					// streaming сбрасывается только на terminal agent_end/turn_metrics.
+					// Текст закончился; сам ход ещё может идти (tools/retry).
+					// Очередь смотрит на generationActive, а streaming нужен
+					// командам вроде /new, чтобы не ждать до самого agent_end.
+					streaming = false;
 					break;
 				case "compaction_start": {
 					compacting = true;
@@ -1534,10 +1688,72 @@ async function main(): Promise<void> {
 				// Bell только для долгих ходов (>5s), чтобы не пищать на каждый чих.
 				if (elapsed > 5000) process.stdout.write(BELL);
 			}
+			if (
+				event.type === "todos_update" ||
+				event.type === "subagent_update" ||
+				event.type === "job_update" ||
+				event.type === "turn_metrics"
+			) {
+				syncActivity();
+			}
 			search.setBlocks(state.blocks);
 			app.setState(state);
 			if (generationActive) updateGeneration();
-		});
+		};
+
+		// 100 мелких чанков в секунду не должны делать 100 проходов Yoga:
+		// склеиваем соседние delta одного блока и последние subagent-обновления.
+		const pending: BackendEvent[] = [];
+		let flushTimer: ReturnType<typeof setTimeout> | undefined;
+		const flushPending = (): void => {
+			if (flushTimer) clearTimeout(flushTimer);
+			flushTimer = undefined;
+			if (pending.length === 0) return;
+			const batch = pending.splice(0);
+			const merged: BackendEvent[] = [];
+			for (const next of batch) {
+				const last = merged[merged.length - 1];
+				if (
+					last?.type === "assistant_text" &&
+					next.type === "assistant_text" &&
+					last.id === next.id
+				) {
+					last.delta += next.delta;
+					continue;
+				}
+				if (
+					last?.type === "thinking_delta" &&
+					next.type === "thinking_delta" &&
+					last.id === next.id
+				) {
+					last.delta += next.delta;
+					continue;
+				}
+				if (last?.type === "subagent_update" && next.type === "subagent_update" && last.agent.id === next.agent.id) {
+					merged[merged.length - 1] = next;
+					continue;
+				}
+				merged.push(next);
+			}
+			for (const event of merged) processEvent(event);
+		};
+		const enqueue = (event: BackendEvent): void => {
+			const coalesce =
+				event.type === "assistant_text" ||
+				event.type === "thinking_delta" ||
+				event.type === "subagent_update";
+			if (!coalesce) flushPending();
+			pending.push(event);
+			if (!coalesce) {
+				flushPending();
+				return;
+			}
+			if (!flushTimer) {
+				flushTimer = setTimeout(flushPending, 16);
+				flushTimer.unref?.();
+			}
+		};
+		instance.onEvent(enqueue);
 	};
 	bindBackend(backend);
 

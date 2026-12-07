@@ -34,12 +34,20 @@ test("theme: переключение перекрашивает весь экр
 
 			const thinking = screen.findIndex((line) => line.includes("✻ Thinking"));
 			const tool = screen.findIndex((line) => line.includes("● Read"));
-			const response = screen.findIndex((line) => line.includes("The variables apply"));
 			assert.ok(thinking >= 0, `Thinking не найден после ${theme.name}`);
 			assert.ok(tool >= 0, `tool row не найден после ${theme.name}`);
-			assert.ok(response >= 0, `ответ ассистента не найден после ${theme.name}`);
 			assert.equal(await app.fgAt(thinking, 4), theme.thinking, `цвет Thinking ${theme.name}`);
 			assert.equal(await app.fgAt(tool, 2), theme.success, `цвет tool-маркера ${theme.name}`);
+
+			// Инспектор занимает строки над композером, поэтому ответ может
+			// оказаться ниже вьюпорта после прокрутки в самое начало.
+			let responseScreen = screen;
+			for (let step = 0; step < 12 && responseScreen.findIndex((line) => line.includes("The variables apply")) < 0; step += 1) {
+				await app.key("pagedown");
+				responseScreen = await app.lines();
+			}
+			const response = responseScreen.findIndex((line) => line.includes("The variables apply"));
+			assert.ok(response >= 0, `ответ ассистента не найден после ${theme.name}`);
 			assert.equal(await app.fgAt(response, 4), theme.fg, `цвет текста ответа ${theme.name}`);
 
 			// Композер и обе строки инфобара закреплены снизу.

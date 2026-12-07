@@ -10,6 +10,28 @@ import { LONG_THINKING_TEXT } from "../src/backend/mock.ts";
 const CWD = fileURLToPath(new URL("..", import.meta.url));
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Ищет якорь в текущем вьюпорте, при необходимости прокручивая ленту. */
+async function locateAnchor(
+	app: ReturnType<typeof startPty>,
+	needle: string,
+): Promise<{ row: number; col: number } | undefined> {
+	let spot = await app.find(needle);
+	if (spot) return spot;
+	for (let step = 0; step < 20; step += 1) {
+		await app.key("pageup");
+		await sleep(90);
+		spot = await app.find(needle);
+		if (spot) return spot;
+	}
+	for (let step = 0; step < 30; step += 1) {
+		await app.key("pagedown");
+		await sleep(90);
+		spot = await app.find(needle);
+		if (spot) return spot;
+	}
+	return undefined;
+}
+
 async function visibleThinkingBody(
 	app: ReturnType<typeof startPty>,
 ): Promise<{ bar: number; text: string }[]> {
@@ -82,23 +104,33 @@ test("transcript markers align and ask has exactly one Asked row", { timeout: 90
 		await app.waitForText("Which database", 20_000);
 		await sleep(150);
 		await app.key("2");
+		await app.waitFor((lines) => lines.some((line) => line.includes("ASK_RESPONSE") || line.includes("● Asked")), 10_000);
+		// Ответ добавляется после выбора, но автоскролл может остаться выше.
+		await app.key("end");
 		await app.waitForText("● Asked", 10_000);
-		const screen = await app.lines();
+
 		const anchors = ["> What", "✻ Thinking", "● Read", "● claudex", "● Asked"];
-		const positions = anchors.map((needle) => {
-			const index = screen.findIndex((line) => line.includes(needle));
-			assert.ok(index >= 0, `${needle} is not visible:\n${screen.join("\n")}`);
-			const col = screen[index]!.indexOf(needle);
-			return { needle, col };
-		});
+		const positions: { needle: string; col: number }[] = [];
+		for (const needle of anchors) {
+			const spot = await locateAnchor(app, needle);
+			assert.ok(spot, `${needle} is not visible while scrolling`);
+			positions.push({ needle, col: spot!.col });
+		}
 		const expected = positions[0]!.col;
 		assert.ok(expected >= 1, `markers must be indented from the edge: ${JSON.stringify(positions)}`);
 		for (const position of positions) {
 			assert.equal(position.col, expected, `${position.needle} is not aligned: ${JSON.stringify(positions)}`);
 		}
-		const footer = await app.find("└ shigma code");
+
+		// Внизу одновременно видны строка Asked и футер под ней.
+		await app.key("end");
+		const screen = await app.waitFor(
+			(lines) => lines.some((line) => line.includes("● Asked")) && lines.some((line) => line.includes("└ shigma code")),
+			10_000,
+		);
+		const footer = screen.find((line) => line.includes("└ shigma code"));
 		assert.ok(footer, screen.join("\n"));
-		assert.equal(footer!.col, expected + 2, `footer is not aligned under the marker text:\n${screen.join("\n")}`);
+		assert.equal(footer!.indexOf("└ shigma code"), expected + 2, `footer is not aligned under the marker text:\n${screen.join("\n")}`);
 		assert.equal(screen.filter((line) => line.includes("● Asked")).length, 1, screen.join("\n"));
 		assert.ok(screen.some((line) => line.includes("● Asked") && line.includes("Postgres")), screen.join("\n"));
 	} finally {

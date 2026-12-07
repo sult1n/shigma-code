@@ -6,7 +6,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { BackendEvent } from "../state/types.ts";
+import type { BackendEvent, SubagentInfo } from "../state/types.ts";
 import { ThinkTagParser, truncateToolOutput } from "../features/resilience/index.ts";
 import type { RpcWatchdog } from "../features/resilience/index.ts";
 import type { Backend } from "./types.ts";
@@ -202,6 +202,11 @@ export class OmpRpcBackend implements Backend {
 	 */
 	queuePrompt(text: string): void {
 		this.send({ type: "follow_up", message: text, id: this.nextId("follow_up") });
+	}
+
+	/** `steer`: вклинить сообщение в текущий ход после ближайшего tool call. */
+	steerPrompt(text: string): void {
+		this.send({ type: "steer", message: text, id: this.nextId("steer") });
 	}
 
 	/** Slash-команда: omp сам решает, локальная она или запускает агента. */
@@ -460,6 +465,31 @@ export class OmpRpcBackend implements Backend {
 				});
 				return;
 			}
+			case "tool_execution_update": {
+				const partial = (frame.partialResult ?? {}) as Record<string, unknown>;
+				const partialDetails = (partial.details ?? {}) as Frame;
+				const asyncJob = partialDetails.async as Frame | undefined;
+				if (asyncJob && typeof asyncJob.jobId === "string") {
+					const content = Array.isArray(partial.content) ? partial.content : [];
+					const text = content
+						.map((part) => (part && typeof part === "object" ? String((part as Record<string, unknown>).text ?? "") : ""))
+						.join("");
+					const last = text.split("\n").filter((line) => line.trim()).at(-1);
+					this.emit({
+						type: "job_update",
+						job: {
+							id: asyncJob.jobId,
+							command: jobCommand(frame),
+							status: "running",
+							startedAt: Date.now(),
+							type: typeof asyncJob.type === "string" ? asyncJob.type : undefined,
+							cancellable: asyncJob.type === "bash",
+							...(last ? { output: last } : {}),
+						},
+					});
+				}
+				return;
+			}
 			case "tool_execution_end": {
 				const result = (frame.result ?? {}) as Record<string, unknown>;
 				const content = Array.isArray(result.content) ? result.content : [];
@@ -478,14 +508,21 @@ export class OmpRpcBackend implements Backend {
 					details: result.details,
 					durationMs: typeof frame.durationMs === "number" ? frame.durationMs : undefined,
 				});
-				if (asyncJob && asyncJob.state === "running" && typeof asyncJob.jobId === "string") {
+				if (asyncJob && typeof asyncJob.jobId === "string") {
+					const state = String(asyncJob.state ?? "running");
+					const status = state === "completed" ? "done" : state === "failed" ? "error" : state === "cancelled" ? "done" : "running";
+					const output = firstString(asyncJob.resultText, asyncJob.errorText, asyncJob.lastOutput, asyncJob.log);
+					const lastLine = text.split("\n").filter((line) => line.trim()).at(-1);
 					this.emit({
 						type: "job_update",
 						job: {
 							id: asyncJob.jobId,
 							command: jobCommand(frame),
-							status: "running",
+							status,
 							startedAt: Date.now(),
+							type: typeof asyncJob.type === "string" ? asyncJob.type : undefined,
+							cancellable: status === "running" && asyncJob.type === "bash",
+							...(output ?? lastLine ? { output: output ?? lastLine } : {}),
 						},
 					});
 				}
@@ -545,7 +582,7 @@ export class OmpRpcBackend implements Backend {
 			case "subagent_lifecycle":
 			case "subagent_progress":
 			case "subagent_event":
-				this.handleSubagentFrame((frame.payload ?? {}) as Frame);
+				this.handleSubagentFrame(type, (frame.payload ?? {}) as Frame);
 				return;
 			case "available_commands_update": {
 				this.emitCommands(frame.commands);
@@ -897,32 +934,128 @@ export class OmpRpcBackend implements Backend {
 		this.send({ type: "get_state", id: this.nextId("state") });
 	}
 
-	/** Кадры субагентов: lifecycle/progress/event → dock. */
-	private handleSubagentFrame(payload: Frame): void {
-		const id = String(payload.id ?? payload.agentId ?? payload.subagentId ?? "agent");
+	/** Краткое описание аргументов тула для лога субагента. */
+	private static summarizeArgs(args: unknown): string {
+		if (!args || typeof args !== "object") return "";
+		const record = args as Record<string, unknown>;
+		for (const key of ["path", "file_path", "command", "pattern", "query", "url", "name"]) {
+			const value = record[key];
+			if (typeof value === "string" && value.trim()) return value.length > 60 ? `${value.slice(0, 59)}…` : value;
+		}
+		return "";
+	}
+
+	/** Одна строка лога из subagent_event. */
+	private static subagentEventLine(event: Frame): string | undefined {
+		const type = String(event.type ?? "");
+		if (type === "tool_execution_start") {
+			const name = String(event.toolName ?? "tool");
+			const args = OmpRpcBackend.summarizeArgs(event.args);
+			return `● ${name}${args ? ` ${args}` : ""}`;
+		}
+		if (type === "tool_execution_end") {
+			const name = String(event.toolName ?? "tool");
+			const result = (event.result ?? {}) as Frame;
+			const content = Array.isArray(result.content) ? result.content : [];
+			const text = content.map((part) => (part && typeof part === "object" ? String((part as Frame).text ?? "") : "")).join("\n").trim();
+			const first = text.split("\n").find((line) => line.trim());
+			return `● ${name}${event.isError === true ? " failed" : " done"}${first ? ` · ${first.length > 70 ? `${first.slice(0, 69)}…` : first}` : ""}`;
+		}
+		if (type === "message_update") {
+			const update = (event.assistantMessageEvent ?? {}) as Frame;
+			const kind = String(update.type ?? "");
+			if (kind === "toolcall_end") {
+				const call = (update.toolCall ?? {}) as Frame;
+				return `● ${String(call.name ?? "tool")} ${OmpRpcBackend.summarizeArgs(call.arguments)}`.trimEnd();
+			}
+			return undefined;
+		}
+		if (type === "message_end") {
+			const message = (event.message ?? {}) as Frame;
+			if (message.role !== "assistant") return undefined;
+			const content = Array.isArray(message.content) ? message.content : [];
+			const text = content.map((part) => (part && typeof part === "object" ? String((part as Frame).text ?? "") : "")).join("\n").trim();
+			const last = text.split("\n").filter((line) => line.trim()).at(-1);
+			return last ? last.slice(0, 100) : undefined;
+		}
+		return undefined;
+	}
+
+	/** Кадры субагентов omp: lifecycle/progress/event → инспектор. */
+	private handleSubagentFrame(kind: string, payload: Frame): void {
+		const progress = (payload.progress ?? {}) as Frame;
+		const event = (payload.event ?? {}) as Frame;
+		const id = String(payload.id ?? progress.id ?? payload.agentId ?? payload.subagentId ?? event.id ?? "agent");
 		const previous = this.subagents.get(id) ?? {};
-		const merged = { ...previous, ...payload };
-		this.subagents.set(id, merged);
-		const statusRaw = String(merged.status ?? merged.state ?? "running");
-		const status =
-			statusRaw === "done" || statusRaw === "completed"
+		const previousLogs = Array.isArray(previous.logs) ? (previous.logs as string[]) : [];
+		let statusRaw = String(previous.status ?? payload.status ?? progress.status ?? "running");
+		let action = typeof previous.action === "string" ? previous.action : undefined;
+		let tools = typeof previous.toolCount === "number" ? previous.toolCount : undefined;
+		let logs = previousLogs;
+
+		if (kind === "subagent_lifecycle") {
+			statusRaw = firstString(payload.status) ?? statusRaw;
+			action = typeof payload.description === "string" ? payload.description : action;
+		} else if (kind === "subagent_progress") {
+			statusRaw = String(progress.status ?? "running");
+			action = firstString(progress.lastIntent, progress.currentTool, progress.stage, payload.task, payload.assignment) ?? action;
+			tools = firstNumber(progress.toolCount, progress.requests) ?? tools;
+			const output = Array.isArray(progress.recentOutput) ? progress.recentOutput.map(String).filter(Boolean).reverse() : [];
+			const recentTools = Array.isArray(progress.recentTools) ? progress.recentTools : [];
+			const toolLines = recentTools
+				.map((entry) => {
+					const record = (entry ?? {}) as Frame;
+					const name = firstString(record.tool, record.name);
+					if (!name) return undefined;
+					const args = OmpRpcBackend.summarizeArgs(record.args);
+					return `● ${name}${args ? ` ${args}` : ""}`;
+				})
+				.filter((line): line is string => Boolean(line))
+				.reverse();
+			logs = [...toolLines, ...output].slice(-30);
+		} else if (kind === "subagent_event") {
+			const line = OmpRpcBackend.subagentEventLine(event);
+			if (line && logs[logs.length - 1] !== line) logs = [...logs, line].slice(-30);
+			const eventStatus = String(event.type === "agent_end" ? "completed" : "");
+			if (eventStatus) statusRaw = eventStatus;
+		}
+
+		const status: SubagentInfo["status"] =
+			statusRaw === "completed" || statusRaw === "done" || statusRaw === "success"
 				? "done"
-				: statusRaw === "error" || statusRaw === "failed"
+				: statusRaw === "failed" || statusRaw === "error"
 					? "error"
 					: statusRaw === "aborted"
 						? "aborted"
 						: "running";
-		const startedAt = typeof merged.startedAt === "number" ? merged.startedAt : Date.now();
+		const startedAt =
+			typeof previous.startedAt === "number"
+				? previous.startedAt
+				: typeof progress.durationMs === "number"
+					? Date.now() - Math.max(0, progress.durationMs)
+					: Date.now();
+		const name = String(payload.agent ?? progress.agent ?? previous.name ?? id);
+		const merged = {
+			...previous,
+			...payload,
+			status: statusRaw,
+			action,
+			toolCount: tools,
+			startedAt,
+			logs,
+		};
+		this.subagents.set(id, merged);
 		this.emit({
 			type: "subagent_update",
 			agent: {
 				id,
-				name: String(merged.name ?? merged.role ?? id),
-				role: typeof merged.role === "string" ? merged.role : undefined,
+				name,
+				role: name,
 				status,
-				action: typeof merged.action === "string" ? merged.action : typeof merged.detail === "string" ? merged.detail : undefined,
-				tools: typeof merged.toolCount === "number" ? merged.toolCount : undefined,
+				action,
+				tools,
 				startedAt,
+				...(logs.length > 0 ? { logs } : {}),
 			},
 		});
 	}

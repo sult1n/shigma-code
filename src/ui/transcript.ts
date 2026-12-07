@@ -91,8 +91,71 @@ export function columnToIndex(text: string, column: number): number {
 export type WrappedSegment = { text: string; start: number; end: number };
 
 /**
+ * Знаки, которые не должны начинать новую строку: точка, запятая, скобки,
+ * кавычки и т.п. Переносим их вместе с предыдущим словом (включая комбинации
+ * `).`, `.)`, `...`).
+ */
+const TRAILING_PUNCTUATION = new Set([
+	".",
+	",",
+	":",
+	";",
+	"!",
+	"?",
+	"…",
+	")",
+	"]",
+	"}",
+	"»",
+	"”",
+	"\"",
+	"'",
+	"’",
+	"`",
+]);
+
+function isTrailingPunctuation(char: string): boolean {
+	return TRAILING_PUNCTUATION.has(char);
+}
+
+function isPunctuationOnly(text: string): boolean {
+	if (text.length === 0) return false;
+	for (const char of text) if (!isTrailingPunctuation(char)) return false;
+	return true;
+}
+
+/** Разделить `word.` на основу `word` и хвост пунктуации `.`. */
+function splitTrailingPunctuation(text: string): { base: string; suffix: string } {
+	let index = text.length;
+	while (index > 0 && isTrailingPunctuation(text[index - 1]!)) index -= 1;
+	return { base: text.slice(0, index), suffix: text.slice(index) };
+}
+
+/**
+ * Есть ли в диапазоне содержательный символ (не пробел и не пунктуация).
+ * Нужно, чтобы не приклеивать пунктуацию к пустой/пунктуационной строке.
+ */
+function hasWordContent(text: string, start: number, end: number): boolean {
+	for (let index = start; index < end; index += 1) {
+		const char = text[index]!;
+		if (!/\s/.test(char) && !isTrailingPunctuation(char)) return true;
+	}
+	return false;
+}
+
+/** Строка состоит только из пробелов и/или завершающей пунктуации. */
+function isBlankOrPunctuation(text: string): boolean {
+	for (const char of text) {
+		if (!/\s/.test(char) && !isTrailingPunctuation(char)) return false;
+	}
+	return true;
+}
+
+/**
  * Переносит одну логическую строку по display-ширине, сохраняя UTF-16
- * диапазоны. Пустые строки дают один пустой сегмент.
+ * диапазоны. Пунктуация в конце строки не отрывается: если следующий символ —
+ * `.`/`,`/`)` и т.п., он остаётся в текущем сегменте (строка может стать на
+ * 1–2 клетки шире limit). Пустые строки дают один пустой сегмент.
  */
 export function wrapLineText(text: string, width: number): WrappedSegment[] {
 	const limit = Math.max(1, width);
@@ -104,9 +167,14 @@ export function wrapLineText(text: string, width: number): WrappedSegment[] {
 	for (const char of text) {
 		const charWidthValue = charWidth(char.codePointAt(0)!);
 		if (cell > 0 && cell + charWidthValue > limit) {
-			segments.push({ text: text.slice(start, index), start, end: index });
-			start = index;
-			cell = 0;
+			const segment = text.slice(start, index);
+			const keepPunctuation =
+				isTrailingPunctuation(char) && (hasWordContent(text, start, index) || isBlankOrPunctuation(segment));
+			if (!keepPunctuation) {
+				segments.push({ text: segment, start, end: index });
+				start = index;
+				cell = 0;
+			}
 		}
 		cell += charWidthValue;
 		index += char.length;
@@ -115,9 +183,52 @@ export function wrapLineText(text: string, width: number): WrappedSegment[] {
 	return segments;
 }
 
+type WordChunk = {
+	start: number;
+	end: number;
+	/** Текст без разделителей — для расчёта ширины и переноса. */
+	clean: string;
+};
+
+/**
+ * Разбиение на слова по пробелам, где отдельно стоящая пунктуация
+ * приклеивается к предыдущему слову. Диапазоны остаются в координатах
+ * исходной строки, чтобы styled parts и выделение не разъехались.
+ */
+function splitWordChunks(text: string): WordChunk[] {
+	const chunks: WordChunk[] = [];
+	for (const match of text.matchAll(/\S+/g)) {
+		const start = match.index!;
+		const end = start + match[0].length;
+		if (isPunctuationOnly(match[0]) && chunks.length > 0) {
+			const previous = chunks[chunks.length - 1]!;
+			previous.end = end;
+			previous.clean += match[0];
+			continue;
+		}
+		chunks.push({ start, end, clean: match[0] });
+	}
+	return chunks;
+}
+
+/**
+ * Слово, которое не влезает в limit, режем по символам, но хвостовую
+ * пунктуацию оставляем приклеенной к последнему куску. Если основа слова
+ * влезает, а слово целиком — нет только из-за пунктуации, не режем вовсе:
+ * всё слово уедет на следующую строку.
+ */
+function splitLongWord(word: string, limit: number): string[] {
+	const { base, suffix } = splitTrailingPunctuation(word);
+	if (base.length === 0 || displayWidth(base) <= limit) return [word];
+	const pieces = wrapLineText(base, limit).map((piece) => piece.text);
+	if (suffix) pieces[pieces.length - 1] = `${pieces[pieces.length - 1] ?? ""}${suffix}`;
+	return pieces.length > 0 ? pieces : [word];
+}
+
 /**
  * Перенос по границам слов. Длинное слово, не влезающее в строку, режется
  * только как крайний случай (URL/идентификатор), обычный текст — по пробелам.
+ * Пунктуация остаётся приклеенной к слову и никогда не оказывается одна.
  */
 export function wrapWordText(text: string, width: number): string[] {
 	const limit = Math.max(1, width);
@@ -127,19 +238,22 @@ export function wrapWordText(text: string, width: number): string[] {
 		if (line) out.push(line);
 		line = "";
 	};
-	for (const word of text.split(/\s+/).filter(Boolean)) {
-		if (displayWidth(word) > limit) {
+	for (const word of splitWordChunks(text).map((chunk) => chunk.clean)) {
+		const wordWidth = displayWidth(word);
+		const { base } = splitTrailingPunctuation(word);
+		const splittable = wordWidth > limit && base.length > 0 && displayWidth(base) > limit;
+		if (splittable) {
 			flush();
-			const pieces = wrapLineText(word, limit);
-			for (const piece of pieces.slice(0, -1)) out.push(piece.text);
-			line = pieces[pieces.length - 1]?.text ?? "";
+			const pieces = splitLongWord(word, limit);
+			for (const piece of pieces.slice(0, -1)) out.push(piece);
+			line = pieces[pieces.length - 1] ?? "";
 			continue;
 		}
 		if (!line) {
-			if (displayWidth(word) <= limit) line = word;
+			line = word;
 			continue;
 		}
-		if (displayWidth(line) + 1 + displayWidth(word) <= limit) line += ` ${word}`;
+		if (displayWidth(line) + 1 + wordWidth <= limit) line += ` ${word}`;
 		else {
 			out.push(line);
 			line = word;
@@ -156,11 +270,12 @@ export function wrapWordText(text: string, width: number): string[] {
 export function wrapWordSegments(text: string, width: number): WrappedSegment[] {
 	const limit = Math.max(1, width);
 	if (text.length === 0) return [{ text: "", start: 0, end: 0 }];
-	const words = [...text.matchAll(/\S+/g)];
-	if (words.length === 0) return [{ text: "", start: 0, end: 0 }];
+	const chunks = splitWordChunks(text);
+	if (chunks.length === 0) return [{ text: "", start: 0, end: 0 }];
 	const segments: WrappedSegment[] = [];
 	let currentStart = -1;
 	let currentEnd = -1;
+	let firstChunk = true;
 	const pushCurrent = () => {
 		if (currentStart >= 0 && currentEnd > currentStart) {
 			segments.push({ text: text.slice(currentStart, currentEnd), start: currentStart, end: currentEnd });
@@ -168,31 +283,40 @@ export function wrapWordSegments(text: string, width: number): WrappedSegment[] 
 		currentStart = -1;
 		currentEnd = -1;
 	};
-	for (const match of words) {
-		const start = match.index!;
-		const end = start + match[0].length;
-		const wordWidth = displayWidth(match[0]);
-		if (wordWidth > limit) {
-			pushCurrent();
-			const pieces = wrapLineText(match[0], limit);
+	for (const chunk of chunks) {
+		const chunkWidth = displayWidth(chunk.clean);
+		const { base: cleanBase } = splitTrailingPunctuation(chunk.clean);
+		const splittable = chunkWidth > limit && cleanBase.length > 0 && displayWidth(cleanBase) > limit;
+		if (splittable) {
+			// Длинное слово режем по символам. Если на текущей строке уже есть
+			// начало (маркер `● ` или предыдущие слова), сначала добиваем её —
+			// иначе маркер оказался бы один на строке.
+			const combinedStart = currentStart >= 0 ? currentStart : firstChunk ? 0 : chunk.start;
+			const combined = text.slice(combinedStart, chunk.end);
+			const pieces = wrapLineText(combined, limit);
 			for (const piece of pieces.slice(0, -1)) {
-				segments.push({ text: piece.text, start: start + piece.start, end: start + piece.end });
+				segments.push({ text: piece.text, start: combinedStart + piece.start, end: combinedStart + piece.end });
 			}
-			const last = pieces[pieces.length - 1]!;
-			currentStart = start + last.start;
-			currentEnd = start + last.end;
+			const last = pieces[pieces.length - 1];
+			if (last) {
+				currentStart = combinedStart + last.start;
+				currentEnd = chunk.end;
+			}
+			firstChunk = false;
 			continue;
 		}
 		if (currentStart < 0) {
-			currentStart = start;
-			currentEnd = end;
+			// Сохраняем ведущие пробелы только в самой первой строке (отступы кода).
+			currentStart = firstChunk ? 0 : chunk.start;
+			currentEnd = chunk.end;
+			firstChunk = false;
 			continue;
 		}
-		if (displayWidth(text.slice(currentStart, end)) <= limit) currentEnd = end;
+		if (displayWidth(text.slice(currentStart, chunk.end)) <= limit) currentEnd = chunk.end;
 		else {
 			pushCurrent();
-			currentStart = start;
-			currentEnd = end;
+			currentStart = chunk.start;
+			currentEnd = chunk.end;
 		}
 	}
 	pushCurrent();
@@ -234,7 +358,9 @@ function addWrapped(
 	const text = parts.map((part) => part.text).join("");
 	const prefixText = options.prefix?.map((part) => part.text).join("") ?? "";
 	const prefixWidth = prefixText.length;
-	const segments = wrapLineText(text, Math.max(1, options.width - prefixWidth));
+	// Сначала переносим по словам (пунктуация остаётся приклеенной к слову),
+	// затем рисуем сегменты как есть: OpenTUI не должен переносить их повторно.
+	const segments = wrapWordSegments(text, Math.max(1, options.width - prefixWidth));
 	segments.forEach((segment, index) => {
 		const isContinuation = index > 0;
 		const segmentParts = clipParts(parts, segment.start, segment.end);
@@ -738,6 +864,26 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 					lines.push(...footer);
 					pushSpacer(lines);
 				}
+				break;
+			}
+			case "activity": {
+				pushSpacer(lines);
+				const dot =
+					block.tone === "running"
+						? colors.accent
+						: block.tone === "success"
+							? colors.success
+							: block.tone === "warn"
+								? colors.warn
+								: colors.muted;
+				const parts: LinePart[] = [{ text: block.label, fg: colors.fg, bold: true }];
+				if (block.detail) parts.push({ text: `  ${block.detail}`, fg: colors.muted });
+				addWrapped(lines, parts, {
+					width: textWidth,
+					blockId: block.id,
+					kind: "activity",
+					prefix: [{ text: "● ", fg: dot }],
+				});
 				break;
 			}
 			case "notice": {

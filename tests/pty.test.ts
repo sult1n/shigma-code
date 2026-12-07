@@ -324,7 +324,9 @@ test("PTY: Ctrl+T hides thinking, Ctrl+O expands everything, theme switches", as
 		await app.key("ctrl+t");
 		await app.wait((s) => !s.has("The user asks"));
 		await app.key("ctrl+o");
-		await app.wait((s) => s.lines().some((line) => /│\s+110/.test(line)));
+		// Строки 110–113 могут уйти за верх вьюпорта из-за инспектора:
+		// достаточно увидеть любую строку раскрытого diff.
+		await app.wait((s) => s.lines().some((line) => /│\s+11[0-4]/.test(line)));
 		await app.write("/theme tokyo-night\r");
 		await app.wait((s) => s.has("Theme: tokyo-night"));
 		assert.match(app.raw(), /48;2;26;27;38/);
@@ -345,16 +347,31 @@ test("PTY: 80x24 keeps both info lines and the composer", async () => {
 	}
 });
 
-test("PTY: dock, shell, prompt history and scroll indicators", async () => {
+test("PTY: tabbed inspector, shell, prompt history and scroll indicators", async () => {
 	const app = await boot({ cols: 100, rows: 40 });
 	try {
-		const collapsed = await app.wait((s) => s.has("Todos 2/4"));
-		assert.ok(collapsed.has("▸ details"));
+		const collapsed = await app.wait(
+			(s) => s.lines().some((line) => line.includes("▸ inspect")) && s.lines().some((line) => line.includes("todos")),
+		);
+		assert.ok(collapsed.lines().some((line) => /● 1 agent \(\d+s\)/.test(line)), collapsed.text());
+		assert.ok(collapsed.lines().some((line) => /✓ 2\/4 todos/.test(line)), collapsed.text());
+		assert.ok(collapsed.lines().some((line) => /● 1 bg job/.test(line)), collapsed.text());
+
 		await app.key("ctrl+d");
-		const expanded = await app.wait((s) => s.has("Background jobs"));
-		assert.ok(expanded.has("Inspect ~/.zshrc"));
-		assert.ok(expanded.has("bun test --watch"));
+		const expanded = await app.wait(
+			(s) => s.has("explore") && s.lines().some((line) => line.includes("│")) && s.has("▾ collapse"),
+		);
+		assert.match(expanded.text(), /explore.*~\/\.zshrc|~\/\.zshrc.*explore/, "agent row with its action");
+
 		await app.key("ctrl+d");
+		await app.wait((s) => s.has("▸ inspect") && !s.has("explore"));
+
+		// Вкладка jobs кликается из свёрнутого состояния и раскрывает панель.
+		await app.clickText("bg job", 2);
+		const jobs = await app.wait((s) => s.has("bun test --watch") && s.has("▾ collapse"));
+		assert.ok(jobs.has("[kill]"), jobs.text());
+		await app.key("ctrl+d");
+		await app.wait((s) => s.has("▸ inspect"));
 
 		await app.write("!echo hello\r");
 		await app.wait((s) => s.has("● ! echo hello"));

@@ -172,6 +172,168 @@ function retryFailureScript(): Step[] {
 	];
 }
 
+/** Долгий сценарий для визуального инспектора: 2 агента, job, todos, очередь. */
+function activityScript(): Step[] {
+	const steps: Step[] = [
+		{
+			delay: 0,
+			event: {
+				type: "state_update",
+				state: {
+					model: "deepseek/deepseek-v4.1-flash-1017-free",
+					thinkingLevel: "high",
+					contextUsed: 18_400,
+					contextWindow: 1_049_000,
+					autoCompaction: true,
+					cachePercent: 89,
+					cost: 0.0042,
+					mcpServers: 2,
+					cwd: process.cwd(),
+				},
+			},
+		},
+		{
+			delay: 0,
+			event: {
+				type: "todos_update",
+				phases: [{ name: "Todos", tasks: [
+					{ content: "Inspect rpc-types.ts & agent-session-events.ts", status: "completed" },
+					{ content: "Wire set_subagent_subscription in rpc.ts", status: "completed" },
+					{ content: "Implement queue strips + subagent activity UI", status: "in_progress" },
+					{ content: "Verify PTY frames via tui-test", status: "pending" },
+				] }],
+			},
+		},
+		{
+			delay: 0,
+			event: {
+				type: "subagent_update",
+				agent: {
+					id: "a1",
+					name: "explore",
+					role: "explore",
+					status: "running",
+					action: 'Grep "subagent_progress" in src/backend/rpc.ts',
+					tools: 6,
+					startedAt: Date.now() - 14_000,
+					logs: ["● Read src/backend/rpc.ts (lines 1–120)", '● Grep "subagent_progress" in src/backend/rpc.ts'],
+				},
+			},
+		},
+		{
+			delay: 20,
+			event: {
+				type: "subagent_update",
+				agent: {
+					id: "a2",
+					name: "coder",
+					role: "coder",
+					status: "running",
+					action: "Editing tests/subagents.test.ts (+18 -2)",
+					tools: 4,
+					startedAt: Date.now() - 9_000,
+					logs: ["● Read tests/subagents.test.ts", "● Edited tests/subagents.test.ts (+18 -2)"],
+				},
+			},
+		},
+		{
+			delay: 40,
+			event: {
+				type: "job_update",
+				job: {
+					id: "job-1",
+					command: "npm test -- --watch",
+					status: "running",
+					startedAt: Date.now() - 24_000,
+					type: "bash",
+					cancellable: true,
+					output: "132 passed, 0 failed (watching...)",
+				},
+			},
+		},
+		{ delay: 120, event: { type: "thinking_start", id: "th-audit", at: Date.now() } },
+		{ delay: 180, event: { type: "thinking_delta", id: "th-audit", at: Date.now(), delta: "Split investigation between explore and coder subagents, track todos, and leave test watcher running in background." } },
+		{ delay: 240, event: { type: "thinking_end", id: "th-audit", at: Date.now() } },
+		{ delay: 300, event: { type: "tool_call", id: "t-audit", name: "read", args: { path: "src/backend/rpc.ts", limit: 120 } } },
+		{ delay: 380, event: { type: "tool_result", id: "t-audit", ok: true, output: "subagent_progress…", durationMs: 18 } },
+	];
+	const actions = [
+		"Reading src/state/reducer.ts…",
+		"Grep todoPhases in src",
+		"Editing src/ui/app.ts (+42 -8)",
+		"Running npm test",
+		"Checking 80x24 layout",
+	];
+	for (let index = 0; index < 10; index += 1) {
+		steps.push({
+			delay: 1_000 + index * 1_000,
+			event: {
+				type: "subagent_update",
+				agent: {
+					id: index % 2 === 0 ? "a1" : "a2",
+					name: index % 2 === 0 ? "explore" : "coder",
+					role: index % 2 === 0 ? "explore" : "coder",
+					status: "running",
+					action: actions[index % actions.length]!,
+					tools: 6 + Math.floor(index / 2),
+					startedAt: Date.now() - (index % 2 === 0 ? 14_000 : 9_000),
+					logs: [actions[index % actions.length]!],
+				},
+			},
+		});
+	}
+	steps.push(
+		{
+			delay: 4_500,
+			event: {
+				type: "todos_update",
+				phases: [{ name: "Todos", tasks: [
+					{ content: "Inspect rpc-types.ts & agent-session-events.ts", status: "completed" },
+					{ content: "Wire set_subagent_subscription in rpc.ts", status: "completed" },
+					{ content: "Implement queue strips + subagent activity UI", status: "completed" },
+					{ content: "Verify PTY frames via tui-test", status: "in_progress" },
+				] }],
+			},
+		},
+		{
+			delay: 8_000,
+			event: {
+				type: "job_update",
+				job: {
+					id: "job-1",
+					command: "npm test -- --watch",
+					status: "running",
+					startedAt: Date.now() - 32_000,
+					type: "bash",
+					cancellable: true,
+					output: "186 passed, 0 failed (watching...)",
+				},
+			},
+		},
+		{ delay: 10_500, event: { type: "subagent_update", agent: { id: "a1", name: "explore", role: "explore", status: "done", action: "finished", tools: 9, startedAt: Date.now() - 24_000, logs: ["✓ subagent audit complete"] } } },
+		{ delay: 11_000, event: { type: "subagent_update", agent: { id: "a2", name: "coder", role: "coder", status: "done", action: "finished", tools: 7, startedAt: Date.now() - 19_000, logs: ["✓ tests updated"] } } },
+		{ delay: 11_500, event: { type: "job_update", job: { id: "job-1", command: "npm test -- --watch", status: "done", startedAt: Date.now() - 32_000, type: "bash", cancellable: false, output: "all green" } } },
+		{ delay: 12_000, event: { type: "assistant_start", id: "a-audit", at: Date.now() } },
+		{ delay: 12_100, event: { type: "assistant_text", id: "a-audit", delta: "Subagents finished. Queue strips and the tabbed inspector are ready." } },
+		{ delay: 12_150, event: { type: "assistant_end", id: "a-audit", at: Date.now() } },
+		{
+			delay: 12_200,
+			event: {
+				type: "turn_metrics",
+				assistantId: "a-audit",
+				agent: "shigma code",
+				mode: "build",
+				model: "deepseek/deepseek-v4.1-flash-1017-free",
+				durationMs: 12_200,
+				outputTokens: 420,
+				contextUsed: 18_400,
+				contextLimit: 1_049_000,
+			},
+		},
+	);
+	return steps;
+}
+
 export const LONG_THINKING_TEXT =
 	"The user asks about greeting and presentation and implementation details that should wrap across several lines without breaking any individual word such as greeting or presentation or implementation into meaningless fragments.";
 
@@ -239,7 +401,7 @@ function script(): Step[] {
 			delay: 0,
 			event: {
 				type: "job_update",
-				job: { id: "job-1", command: "bun test --watch", status: "running", startedAt: Date.now() },
+				job: { id: "job-1", command: "bun test --watch", status: "running", startedAt: Date.now(), type: "bash", cancellable: true, output: "watching for changes..." },
 			},
 		},
 		{ delay: 0, event: { type: "user_message", id: "u1", text: "What is claudex and how does it work?" } },
@@ -312,7 +474,7 @@ function script(): Step[] {
 			delay: at(40),
 			event: {
 				type: "job_update",
-				job: { id: "job-1", command: "bun test --watch", status: "done", startedAt: Date.now() - 4000 },
+				job: { id: "job-1", command: "bun test --watch", status: "done", startedAt: Date.now() - 4000, type: "bash", cancellable: false, output: "all tests passed" },
 			},
 		},
 		{
@@ -349,6 +511,8 @@ export class MockBackend implements Backend {
 	private compactingId?: string;
 	/** Промпты, ожидающие конца текущего хода (omp `follow_up`). */
 	private queued: string[] = [];
+	/** Сообщения, вклиниваемые в текущий ход (omp `steer`). */
+	private steering: string[] = [];
 	private streaming = false;
 	private turnCounter = 0;
 
@@ -370,7 +534,12 @@ export class MockBackend implements Backend {
 		this.aborted = false;
 		this.streaming = true;
 		this.clearTimers();
-		const steps = text.trim() === "retry-fail" ? retryFailureScript() : script();
+		const steps =
+			text.trim() === "retry-fail"
+				? retryFailureScript()
+				: process.env.SHIGMA_MOCK_ACTIVITY === "1" && text.trim()
+					? activityScript()
+					: script();
 		if (text.trim() && steps[0]) {
 			steps[0] = { delay: 0, event: { type: "user_message", id: `u${++this.turnCounter}`, text: text.trim() } };
 			// Startup-демо (`sendPrompt("")`) не считается активным ходом:
@@ -408,12 +577,39 @@ export class MockBackend implements Backend {
 		if (!this.streaming) this.deliverQueued();
 	}
 
+	/** `steer`: mock доставляет в начале следующего шага текущего хода. */
+	steerPrompt(text: string): void {
+		if (!text.trim()) return;
+		if (!this.started) this.start();
+		this.steering.push(text.trim());
+		this.emitQueue();
+	}
+
+	removeQueued(text: string, queue: "steering" | "followUp"): void {
+		if (queue === "steering") {
+			const index = this.steering.indexOf(text);
+			if (index >= 0) this.steering.splice(index, 1);
+		} else {
+			const index = this.queued.indexOf(text);
+			if (index >= 0) this.queued.splice(index, 1);
+		}
+		this.emitQueue();
+	}
+
+	promoteQueued(text: string): void {
+		const index = this.queued.indexOf(text);
+		if (index < 0) return;
+		this.queued.splice(index, 1);
+		this.steering.push(text);
+		this.emitQueue();
+	}
+
 	private emitQueue(): void {
-		this.emit({ type: "queue", steering: [], followUp: [...this.queued] });
+		this.emit({ type: "queue", steering: [...this.steering], followUp: [...this.queued] });
 	}
 
 	private deliverQueued(): void {
-		const next = this.queued.shift();
+		const next = this.steering.shift() ?? this.queued.shift();
 		if (next === undefined) return;
 		this.emitQueue();
 		this.sendPrompt(next);
@@ -604,6 +800,18 @@ export class MockBackend implements Backend {
 				case "fork":
 					reply({});
 					return;
+				case "remove_queued_message": {
+					const message = String(command.message ?? "");
+					const queue = command.queue === "steering" ? "steering" : "followUp";
+					backend.removeQueued(message, queue);
+					reply({ removed: true });
+					return;
+				}
+				case "promote_queued_message": {
+					backend.promoteQueued(String(command.message ?? ""));
+					reply({ promoted: true });
+					return;
+				}
 				default:
 					reply({});
 			}
@@ -666,10 +874,12 @@ export class MockBackend implements Backend {
 	})();
 
 	async restoreQueue(): Promise<{ steering: string[]; followUp: string[] } | undefined> {
+		const steering = [...this.steering];
 		const followUp = [...this.queued];
+		this.steering = [];
 		this.queued = [];
 		this.emitQueue();
-		return { steering: [], followUp };
+		return { steering, followUp };
 	}
 
 	async rewind(entryId: string): Promise<string | undefined> {

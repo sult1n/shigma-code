@@ -8,12 +8,12 @@ import {
 	TextRenderable,
 	TextareaRenderable,
 	type CliRenderer,
+	type KeyEvent,
 	type MouseEvent,
 	type Renderable,
 } from "@opentui/core";
 import type { Block, UiState } from "../state/types.ts";
 import { contextBar, contextBarTone, contextPercent, formatTokens } from "../state/metrics.ts";
-import { dockLine } from "../format/dock.ts";
 import { AutocompleteController } from "../features/management/services/autocomplete.ts";
 import { AutocompletePopup } from "../features/management/ui/autocomplete-popup.ts";
 import type { SlashCommandInfo } from "../features/management/types.ts";
@@ -41,7 +41,7 @@ export const PERMISSION_MODES: readonly PermissionMode[] = [
 ];
 
 export type AppHandlers = {
-	onSubmit(text: string): void;
+	onSubmit(text: string, behavior?: "followUp" | "steer"): void;
 	onAbort(): void;
 	onQuit(): void;
 	onToggleThinking(id: string): void;
@@ -53,6 +53,10 @@ export type AppHandlers = {
 	onToggleDock(): void;
 	onKillJob(jobId: string): void;
 	onNewOutput(): void;
+	/** Очередь: [edit] — вернуть текст в инпут, [×] — удалить. */
+	onEditQueued?(kind: "steering" | "followUp", text: string): void;
+	onRemoveQueued?(kind: "steering" | "followUp", text: string): void;
+	onPromoteQueued?(text: string): void;
 	/** Выделение мышью завершено (для copyOnSelect). */
 	onSelectionFinished?(text: string): void;
 	/** R в /prompts: откат к промпту (navigate_tree). */
@@ -95,6 +99,15 @@ function firstChangedBlock(previous: readonly Block[], next: readonly Block[]): 
 	return previous.length === next.length ? -1 : min;
 }
 
+/** Индекс последнего изменившегося блока; -1 — блоки не менялись. */
+function lastChangedBlock(previous: readonly Block[], next: readonly Block[], first: number): number {
+	if (first < 0) return -1;
+	if (previous.length !== next.length) return next.length - 1;
+	let index = next.length - 1;
+	while (index >= first && previous[index] === next[index]) index -= 1;
+	return index;
+}
+
 function maxDelta(a: { x: number; y: number }, b: { x: number; y: number }): number {
 	return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 }
@@ -108,7 +121,21 @@ export class App {
 	private readonly infoLine1: TextRenderable;
 	private readonly infoLine2: TextRenderable;
 	private readonly noticeRow: BoxRenderable;
-	private readonly dockBox: BoxRenderable;
+	/** Tabbed inspector над Gen Bar; физически вынимается из root, когда пуст. */
+	private readonly inspectorBox: BoxRenderable;
+	private inspectorPanel?: BoxRenderable;
+	private inspectorAttached = false;
+	private inspectorRows = 0;
+	private inspectorTab: "agents" | "todos" | "jobs" = "agents";
+	private inspectorScroll = 0;
+	private selectedAgentId?: string;
+	private lastInspectorTick = 0;
+	private inspectorDirty = false;
+	private inspectorTimer?: ReturnType<typeof setTimeout>;
+	/** Полосы [steer]/[queue] над верхней линией композера. */
+	private readonly queueBox: BoxRenderable;
+	private queueAttached = false;
+	private queueRows = 0;
 	private readonly newOutputRow: BoxRenderable;
 	private readonly generationRow: BoxRenderable;
 	private readonly generationText: TextRenderable;
@@ -147,6 +174,8 @@ export class App {
 		followUp: [],
 	};
 	private modeValue: PermissionMode = PERMISSION_MODES[0]!;
+	/** Следующий submit должен уйти как steer (Alt/Ctrl+Enter). */
+	private nextSubmitSteer = false;
 	private readonly info: AppInfo;
 	private readonly handlers: AppHandlers;
 	private cwd: string;
@@ -252,13 +281,18 @@ export class App {
 			onContentChange: () => this.updateAutocomplete(),
 			onSubmit: () => this.submit(),
 			keyBindings: [
-				{ name: "return", action: "submit" },
+				// Enter обрабатывает main: так видны Alt/Ctrl для steer.
 				{ name: "return", shift: true, action: "newline" },
 				{ name: "j", ctrl: true, action: "newline" },
 				{ name: "home", action: "line-home" },
 				{ name: "end", action: "line-end" },
 			],
 		});
+		// onKeyDown вызывается до handleKeyPress: запоминаем модификатор,
+		// чтобы textarea-submit ушёл как steer, а не follow-up.
+		this.textarea.onKeyDown = (key: KeyEvent) => {
+			if ((key.meta || key.option || key.ctrl) && /^(return|enter)$/i.test(key.name)) this.markSteerSubmit();
+		};
 		this.composer.add(this.promptText);
 		this.composer.add(this.textarea);
 
@@ -297,12 +331,18 @@ export class App {
 			paddingX: 1,
 			backgroundColor: theme.colors.bg,
 		});
-		this.dockBox = new BoxRenderable(renderer, {
+		this.inspectorBox = new BoxRenderable(renderer, {
 			flexDirection: "column",
 			width: "100%",
 			height: 0,
 			flexShrink: 0,
-			paddingX: 1,
+			backgroundColor: theme.colors.bg,
+		});
+		this.queueBox = new BoxRenderable(renderer, {
+			flexDirection: "column",
+			width: "100%",
+			height: 0,
+			flexShrink: 0,
 			backgroundColor: theme.colors.bg,
 		});
 		this.newOutputRow = new BoxRenderable(renderer, {
@@ -349,7 +389,8 @@ export class App {
 		this.scroll.id = "app.scroll";
 		this.content.id = "app.content";
 		this.newOutputRow.id = "app.newOutputRow";
-		this.dockBox.id = "app.dockBox";
+		this.inspectorBox.id = "app.inspector";
+		this.queueBox.id = "app.queue";
 		this.generationRow.id = "app.generationRow";
 		this.noticeRow.id = "app.noticeRow";
 		this.sheetDock.id = "app.sheetDock";
@@ -357,9 +398,10 @@ export class App {
 		this.content.onMouseScroll = (event: MouseEvent) => this.onWheel(event);
 		this.root.add(this.scroll);
 		this.root.add(this.newOutputRow);
-		this.root.add(this.dockBox);
+		this.root.add(this.inspectorBox);
 		this.root.add(this.generationRow);
 		this.root.add(this.noticeRow);
+		this.root.add(this.queueBox);
 		this.root.add(this.sheetDock);
 		this.root.add(this.autocompleteDock);
 		this.root.add(this.composerTopRule);
@@ -387,7 +429,8 @@ export class App {
 		setTimeout(focusComposer, 200);
 
 		this.renderStatus();
-		this.renderDock();
+		this.renderInspector();
+		this.renderQueue();
 		this.syncComposerHeight();
 		this.renderComposerRule();
 		this.renderTranscript();
@@ -396,6 +439,10 @@ export class App {
 			this.syncSheetOpen();
 			const now = Date.now();
 			if (this.generation) this.renderGeneration(now);
+			if (now - this.lastInspectorTick >= 1000 && this.inspectorAttached) {
+				this.lastInspectorTick = now;
+				this.renderInspector();
+			}
 			if (now - this.lastThinkingTick >= 1000 && this.hasRunningThinking() && !this.selection.active) {
 				this.lastThinkingTick = now;
 				// Обновляем только текстовые узлы заголовков Thinking, не
@@ -426,7 +473,7 @@ export class App {
 	clearSelection(): void {
 		if (!this.selection.active) return;
 		this.selection.clear();
-		this.applySelectionHighlight();
+		this.applySelectionHighlight(true);
 		this.renderer.requestRender?.();
 	}
 
@@ -649,6 +696,8 @@ export class App {
 			}
 			this.autocompleteDock.height = 0;
 		}
+		this.renderInspector();
+		this.renderQueue();
 		this.renderComposerRule();
 		this.renderer.requestRender?.();
 	}
@@ -719,7 +768,8 @@ export class App {
 		this.renderComposerRule();
 		this.renderTranscript();
 		this.renderStatus();
-		this.renderDock();
+		this.renderInspector();
+		this.renderQueue();
 		this.renderNewOutputRow();
 		if (this.generation) this.renderGeneration(Date.now());
 		if (this.promptsBox) {
@@ -762,7 +812,8 @@ export class App {
 		const ruleRows = Math.max(1, Number(this.composerTopRule.height) || 1);
 		const composerRows = Math.max(1, Number(this.composer.height) || 1);
 		let rows = ruleRows + composerRows + 2;
-		if (this.dockBox.visible) rows += Math.max(1, this.dockBox.getChildren().length);
+		if (this.inspectorAttached) rows += Math.max(1, this.inspectorRows);
+		if (this.queueAttached) rows += Math.max(1, this.queueRows);
 		if (this.noticeRow.height > 0) rows += 1;
 		if (this.newOutputRow.height > 0) rows += 1;
 		if (this.generationRow.height > 0) rows += 1;
@@ -774,14 +825,23 @@ export class App {
 	updateAutocomplete(): void {
 		this.syncComposerHeight();
 		if (!this.autocomplete) return;
-		this.popup?.setComposerRows(this.bottomRows());
-		this.renderComposerRule();
+		const wasOpen = Boolean(this.autocomplete.state);
 		const text = this.getInput();
 		const cursor = Math.max(0, Math.min(text.length, this.textarea.cursorOffset ?? text.length));
 		const state = this.autocomplete.update(text, cursor);
 		if (state?.trigger.kind === "mention") this.autocomplete.ensureFiles(this.cwd);
-		this.popup?.update(this.autocomplete.state);
-		this.renderer.requestRender?.();
+		const isOpen = Boolean(this.autocomplete.state);
+		// Ввод буквы не должен перестраивать ScrollBox/правило композера.
+		if (wasOpen !== isOpen) {
+			this.renderComposerRule();
+			this.renderInspector();
+			this.renderQueue();
+		}
+		if (isOpen) {
+			this.popup?.setComposerRows(this.bottomRows());
+			this.popup?.update(this.autocomplete.state);
+			this.renderer.requestRender?.();
+		}
 	}
 
 	get autocompleteOpen(): boolean {
@@ -796,9 +856,14 @@ export class App {
 	}
 
 	dismissAutocomplete(): void {
+		const wasOpen = Boolean(this.autocomplete?.state);
 		this.autocomplete?.close();
 		this.popup?.update(null);
-		this.renderComposerRule();
+		if (wasOpen) {
+			this.renderInspector();
+			this.renderQueue();
+			this.renderComposerRule();
+		}
 		this.renderer.requestRender?.();
 	}
 
@@ -825,7 +890,8 @@ export class App {
 		this.sheetDock.backgroundColor = t.bg;
 		this.autocompleteDock.backgroundColor = t.bg;
 		this.newOutputRow.backgroundColor = t.bg;
-		this.dockBox.backgroundColor = t.bg;
+		this.inspectorBox.backgroundColor = t.bg;
+		this.queueBox.backgroundColor = t.bg;
 		this.generationRow.backgroundColor = t.bg;
 		this.noticeRow.backgroundColor = t.bg;
 		this.composer.backgroundColor = t.bg;
@@ -845,7 +911,8 @@ export class App {
 		this.renderComposerRule();
 		this.renderTranscript();
 		this.renderStatus();
-		this.renderDock();
+		this.renderInspector();
+		this.renderQueue();
 		this.renderNewOutputRow();
 		if (this.generation) this.renderGeneration(Date.now());
 		if (this.noticeText) this.setNotice(this.noticeText);
@@ -868,15 +935,16 @@ export class App {
 		this.stateValue = state;
 		const hadNewBlocks = previous.blocks.length !== state.blocks.length;
 		const firstChanged = firstChangedBlock(previous.blocks, state.blocks);
+		const lastChanged = lastChangedBlock(previous.blocks, state.blocks, firstChanged);
 		// Полная пересборка нужна только при смене темы/размера или удалении
-		// блоков. На стриминговых дельтах перерисовываем только хвост: иначе
-		// каждый токен пересоздаёт всё дерево OpenTUI и течёт heap.
+		// блоков. На стриминговых дельтах перерисовываем только изменившийся
+		// диапазон блоков, а не всю ленту после него.
 		let full = false;
 		if (firstChanged === 0 || state.blocks.length < previous.blocks.length) {
 			this.renderTranscript();
 			full = true;
-		} else if (firstChanged > 0) {
-			this.renderTranscriptTail(firstChanged, previous.blocks.length);
+		} else if (firstChanged > 0 && lastChanged >= firstChanged) {
+			this.renderTranscriptRange(firstChanged, lastChanged, previous.blocks.length);
 		}
 		if (!full && previous.session !== state.session) this.refreshHeader();
 		if (
@@ -884,13 +952,14 @@ export class App {
 			previous.todos !== state.todos ||
 			previous.subagents !== state.subagents ||
 			previous.jobs !== state.jobs ||
-			previous.dockExpanded !== state.dockExpanded ||
-			previous.steering !== state.steering ||
-			previous.followUp !== state.followUp
+			previous.dockExpanded !== state.dockExpanded
 		) {
-			this.renderDock();
+			this.scheduleInspector();
 		}
-		this.renderStatus();
+		if (full || previous.steering !== state.steering || previous.followUp !== state.followUp) {
+			this.renderQueue();
+		}
+		if (full || previous.session !== state.session) this.renderStatus();
 		this.trackScroll(hadNewBlocks);
 	}
 
@@ -993,7 +1062,21 @@ export class App {
 		return this.cursorRow() >= this.lineCount() - 1;
 	}
 
-	submit(): void {
+	markSteerSubmit(): void {
+		this.nextSubmitSteer = true;
+	}
+
+	/** Последний submit, если он был только что: для Alt/Ctrl+Enter после textarea. */
+	takeRecentSubmit(withinMs = 600): string | undefined {
+		const last = this.lastSubmit;
+		if (!last || Date.now() - last.at > withinMs) return undefined;
+		this.lastSubmit = undefined;
+		return last.text;
+	}
+
+	submit(behavior?: "followUp" | "steer"): void {
+		const mode = behavior ?? (this.nextSubmitSteer ? "steer" : "followUp");
+		this.nextSubmitSteer = false;
 		const text = this.getInput().trim();
 		if (!text) return;
 		const now = Date.now();
@@ -1002,7 +1085,7 @@ export class App {
 		this.textarea.setText("");
 		this.syncComposerHeight();
 		this.dismissAutocomplete();
-		this.handlers.onSubmit(text);
+		this.handlers.onSubmit(text, mode);
 	}
 
 
@@ -1025,84 +1108,386 @@ export class App {
 	destroy(): void {
 		this.renderer.off("resize", this.onResize);
 		if (this.ticker) clearInterval(this.ticker);
+		if (this.inspectorTimer) clearTimeout(this.inspectorTimer);
 		setSheetHost(undefined);
 	}
 
-	// ── dock над инпутом ──────────────────────────────────────────────────────
+	// ── tabbed inspector + queue strips ────────────────────────────────────────
 
-	/** Перерисовывает dock: свёрнутая строка или раскрытый список секций. */
-	private renderDock(): void {
+	private detachInspector(): void {
+		for (const child of this.inspectorBox.getChildren()) child.destroy();
+		this.inspectorBox.height = 0;
+		if (this.inspectorAttached) {
+			try {
+				this.root.remove(this.inspectorBox);
+			} catch {
+				// уже вынут
+			}
+		}
+		this.inspectorAttached = false;
+		this.inspectorRows = 0;
+	}
+
+	private ensureInspector(): void {
+		if (this.inspectorAttached) return;
+		try {
+			this.root.insertBefore(this.inspectorBox, this.generationRow);
+		} catch {
+			this.root.add(this.inspectorBox);
+		}
+		this.inspectorAttached = true;
+	}
+
+	private detachQueue(): void {
+		for (const child of this.queueBox.getChildren()) child.destroy();
+		this.queueBox.height = 0;
+		if (this.queueAttached) {
+			try {
+				this.root.remove(this.queueBox);
+			} catch {
+				// уже вынут
+			}
+		}
+		this.queueAttached = false;
+		this.queueRows = 0;
+	}
+
+	private ensureQueue(): void {
+		if (this.queueAttached) return;
+		try {
+			this.root.insertBefore(this.queueBox, this.autocompleteDock);
+		} catch {
+			try {
+				this.root.insertBefore(this.queueBox, this.composerTopRule);
+			} catch {
+				this.root.add(this.queueBox);
+			}
+		}
+		this.queueAttached = true;
+	}
+
+	private static seconds(startedAt: number, finishedAt?: number): string {
+		const end = finishedAt ?? Date.now();
+		return `${Math.max(0, Math.round((end - startedAt) / 1000))}s`;
+	}
+
+	private static clip(text: string, width: number): string {
+		const one = text.replace(/\s+/g, " ").trim();
+		if (width <= 0) return "";
+		if (one.length <= width) return one;
+		return `${one.slice(0, Math.max(1, width - 1)).trimEnd()}…`;
+	}
+
+	private static partsText(parts: readonly LinePart[]): string {
+		return parts.map((part) => part.text).join("");
+	}
+
+	/** Subagent progress может идти 60 раз/с: инспектор пересобираем не чаще 20 FPS. */
+	private scheduleInspector(): void {
+		this.inspectorDirty = true;
+		if (this.inspectorTimer) return;
+		this.inspectorTimer = setTimeout(() => {
+			this.inspectorTimer = undefined;
+			if (!this.inspectorDirty) return;
+			this.inspectorDirty = false;
+			this.renderInspector();
+		}, 50);
+		this.inspectorTimer.unref?.();
+	}
+
+	/** Одна строка вкладок + (при раскрытии) панель выбранной секции. */
+	private renderInspector(): void {
 		const t = this.themeValue.colors;
 		const state = this.stateValue;
-		for (const child of this.dockBox.getChildren()) child.destroy();
-		const summary = dockLine(state);
-		const queueChips = [...state.steering, ...state.followUp];
-		const hasQueue = queueChips.length > 0;
-		if (!summary.hasContent && !hasQueue) {
-			this.dockBox.visible = false;
-			this.dockBox.height = 0;
+		// Шторка/автокомплит получают всё место: нижние панели временно убираем
+		// из flex-потока, иначе лента/подсказки вылезают за экран.
+		if (this.sheetDock.getChildren().length > 0 || this.autocomplete?.state) {
+			this.detachInspector();
 			return;
 		}
-		this.dockBox.visible = true;
-		this.dockBox.height = "auto";
+		const runningAgents = state.subagents.filter((agent) => agent.status === "running");
+		const todos = state.todos.flatMap((phase) => phase.tasks);
+		const doneTodos = todos.filter((task) => task.status === "completed").length;
+		const runningJobs = state.jobs.filter((job) => job.status === "running");
+		const tabs: Array<{ id: "agents" | "todos" | "jobs"; label: LinePart[] }> = [];
+		if (runningAgents.length > 0) {
+			const oldest = Math.min(...runningAgents.map((agent) => agent.startedAt));
+			tabs.push({
+				id: "agents",
+				label: [
+					{ text: "● ", fg: t.accent },
+					{ text: `${runningAgents.length} agent${runningAgents.length === 1 ? "" : "s"} (${App.seconds(oldest)})`, fg: t.muted },
+				],
+			});
+		}
+		if (todos.length > 0 && doneTodos < todos.length) {
+			tabs.push({
+				id: "todos",
+				label: [
+					{ text: "✓ ", fg: t.success },
+					{ text: `${doneTodos}/${todos.length} todos`, fg: t.muted },
+				],
+			});
+		}
+		if (runningJobs.length > 0) {
+			tabs.push({
+				id: "jobs",
+				label: [
+					{ text: "● ", fg: t.accent },
+					{ text: `${runningJobs.length} bg job${runningJobs.length === 1 ? "" : "s"}`, fg: t.muted },
+				],
+			});
+		}
+
+		if (tabs.length === 0) {
+			this.detachInspector();
+			this.renderer.requestRender?.();
+			return;
+		}
+		this.ensureInspector();
+		for (const child of this.inspectorBox.getChildren()) child.destroy();
+		if (!tabs.some((tab) => tab.id === this.inspectorTab)) this.inspectorTab = tabs[0]!.id;
+		const active = tabs.find((tab) => tab.id === this.inspectorTab) ?? tabs[0]!;
+
+		const width = Math.max(20, Math.floor(this.renderer.width));
+		const rule = new TextRenderable(this.renderer, {
+			content: styled([{ text: "─".repeat(width), fg: t.rule }]),
+			wrapMode: "none",
+			truncate: true,
+			selectable: false,
+		});
+		this.inspectorBox.add(rule);
+
+		const tabBar = new BoxRenderable(this.renderer, {
+			flexDirection: "row",
+			width: "100%",
+			height: 1,
+			paddingX: 1,
+			backgroundColor: t.bg,
+		});
+		for (const tab of tabs) {
+			const selected = tab.id === active.id;
+			const node = new TextRenderable(this.renderer, {
+				content: styled([
+					{ text: selected ? "▍" : " ", fg: selected ? t.accent : t.bg, bold: selected },
+					{ text: " ", fg: t.bg },
+					...tab.label.map((part) => ({
+						...part,
+						fg: selected ? t.fg : part.fg,
+						bold: selected || part.text.startsWith("✓"),
+					})),
+					{ text: "   ", fg: t.bg },
+				]),
+				truncate: true,
+				selectable: false,
+			});
+			node.onMouseDown = () => {
+				if (selected) {
+					this.handlers.onToggleDock();
+				} else {
+					this.inspectorTab = tab.id;
+					this.inspectorScroll = 0;
+					if (!this.stateValue.dockExpanded) this.handlers.onToggleDock();
+					else this.renderInspector();
+				}
+			};
+			tabBar.add(node);
+		}
+		const spacer = new BoxRenderable(this.renderer, { flexGrow: 1, height: 1, backgroundColor: t.bg });
+		tabBar.add(spacer);
+		const collapse = new TextRenderable(this.renderer, {
+			content: styled([{ text: state.dockExpanded ? "▾ collapse" : "▸ inspect", fg: t.dim }]),
+			selectable: false,
+		});
+		collapse.onMouseDown = () => this.handlers.onToggleDock();
+		tabBar.add(collapse);
+		this.inspectorBox.add(tabBar);
+		this.inspectorRows = 2;
 
 		if (!state.dockExpanded) {
-			this.dockBox.add(this.dockHeadRow(summary.segments.join(" · "), "▸ details", t));
-		} else {
-			this.dockBox.add(this.dockHeadRow(summary.segments.join(" · "), "▾ details", t));
+			this.inspectorBox.height = 2;
+			this.renderer.requestRender?.();
+			return;
+		}
 
-			const todos = state.todos.flatMap((phase) => phase.tasks);
-			if (todos.length > 0) {
-				this.dockBox.add(new TextRenderable(this.renderer, { content: styled([{ text: "Todos", fg: t.dim, bold: true }]), selectable: false }));
-				for (const task of todos) {
-					const mark = task.status === "completed" ? "✓" : task.status === "in_progress" ? "●" : "○";
-					const fg = task.status === "completed" ? t.success : task.status === "in_progress" ? t.accent : t.muted;
-					this.dockBox.add(new TextRenderable(this.renderer, { content: styled([{ text: ` ${mark} ${task.content}`, fg }]), selectable: false }));
+		type PanelLine = { parts: LinePart[]; click?: () => void };
+		const lines: PanelLine[] = [];
+		if (active.id === "agents" && runningAgents.length > 0) {
+			const agents = [...state.subagents].sort((a, b) => {
+				if ((a.status === "running") !== (b.status === "running")) return a.status === "running" ? -1 : 1;
+				return a.startedAt - b.startedAt;
+			});
+			const selected = agents.find((agent) => agent.id === this.selectedAgentId) ?? agents[0];
+			if (selected) this.selectedAgentId = selected.id;
+			const split = width >= 100;
+			const leftWidth = split ? Math.max(24, Math.floor(width * 0.56)) : Math.max(20, width - 2);
+			const rightWidth = split ? Math.max(10, width - leftWidth - 5) : 0;
+			const logs = selected?.logs ?? (selected?.action ? [selected.action] : []);
+			const rowCount = split ? Math.max(agents.length, logs.length) : agents.length;
+			for (let index = 0; index < rowCount; index += 1) {
+				const agent = agents[index];
+				if (!agent) {
+					if (split && logs[index]) lines.push({ parts: [{ text: " ".repeat(leftWidth), fg: t.bg }, { text: " │ ", fg: t.rule }, { text: App.clip(logs[index]!, rightWidth), fg: t.dim }] });
+					continue;
 				}
+				const running = agent.status === "running";
+				const dot = agent.status === "error" ? t.warn : running ? t.accent : t.success;
+				const age = App.seconds(agent.startedAt, running ? undefined : agent.finishedAt ?? agent.updatedAt);
+				const role = agent.role ?? agent.name;
+				const tools = agent.tools ?? 0;
+				const step = App.clip(agent.action ?? "working", Math.max(8, leftWidth - role.length - `${tools} tools · ${age}`.length - 8));
+				const leftParts: LinePart[] = [
+					{ text: agent.id === selected?.id ? "▸ " : "  ", fg: t.accent },
+					{ text: "● ", fg: dot },
+					{ text: role, fg: t.fg, bold: true },
+					{ text: `  ${step}`, fg: t.muted },
+					{ text: `   ${tools} tools · ${age}`, fg: t.dim },
+				];
+				const leftText = App.partsText(leftParts);
+				const padding = " ".repeat(Math.max(0, leftWidth - leftText.length));
+				const parts: LinePart[] = [
+					...leftParts,
+					{ text: padding, fg: t.bg },
+					...(split ? [{ text: " │ ", fg: t.rule } as LinePart, { text: App.clip(logs[index] ?? "", rightWidth), fg: t.dim } as LinePart] : []),
+				];
+				lines.push({ parts, click: () => {
+					this.selectedAgentId = agent.id;
+					this.inspectorScroll = 0;
+					this.renderInspector();
+				} });
 			}
-
-			const agents = state.subagents.filter((agent) => agent.status === "running");
-			if (agents.length > 0) {
-				this.dockBox.add(new TextRenderable(this.renderer, { content: styled([{ text: "Subagents", fg: t.dim, bold: true }]), selectable: false }));
-				for (const agent of agents) {
-					const age = Math.round((Date.now() - agent.startedAt) / 1000);
-					const detail = [agent.role ? `(${agent.role})` : "", agent.action ?? "", agent.tools !== undefined ? `${agent.tools} tools` : "", `${age}s`]
-						.filter(Boolean)
-						.join(" · ");
-					this.dockBox.add(
-						new TextRenderable(this.renderer, {
-							content: styled([{ text: ` ⚡ ${agent.name}`, fg: t.accent }, { text: ` · ${detail}`, fg: t.muted }]),
-							selectable: false,
-						}),
-					);
-				}
+		} else if (active.id === "todos") {
+			for (const task of todos) {
+				const mark = task.status === "completed" ? "✓" : task.status === "in_progress" ? "●" : "○";
+				const fg = task.status === "completed" ? t.success : task.status === "in_progress" ? t.accent : t.muted;
+				lines.push({ parts: [{ text: `${mark} `, fg }, { text: task.content, fg: task.status === "pending" ? t.muted : t.fg }] });
 			}
-
-			const jobs = state.jobs.filter((job) => job.status === "running");
-			if (jobs.length > 0) {
-				this.dockBox.add(new TextRenderable(this.renderer, { content: styled([{ text: "Background jobs", fg: t.dim, bold: true }]), selectable: false }));
-				for (const job of jobs) {
-					const age = Math.round((Date.now() - job.startedAt) / 1000);
-					const row = new TextRenderable(this.renderer, {
-						content: styled([
-							{ text: ` ⚙ ${job.command}`, fg: t.muted },
-							{ text: ` · ${age}s`, fg: t.dim },
-							{ text: "  [kill]", fg: t.warn },
-						]),
-						selectable: false,
-					});
-					row.onMouseDown = () => this.handlers.onKillJob(job.id);
-					this.dockBox.add(row);
-				}
-			}
-
-			if (hasQueue) {
-				this.dockBox.add(new TextRenderable(this.renderer, { content: styled([{ text: "Queue", fg: t.dim, bold: true }]), selectable: false }));
-				for (const chip of queueChips) {
-					this.dockBox.add(new TextRenderable(this.renderer, { content: styled([{ text: ` ▸ ${chip}`, fg: t.muted }]), selectable: false }));
-				}
+		} else if (active.id === "jobs") {
+			for (const job of state.jobs) {
+				if (job.status !== "running") continue;
+				const age = App.seconds(job.startedAt, job.finishedAt ?? job.updatedAt);
+				lines.push({
+					parts: [
+						{ text: "● ", fg: t.accent },
+						{ text: App.clip(job.command, Math.max(12, width - 24)), fg: t.fg, bold: true },
+						{ text: ` · ${age}`, fg: t.dim },
+						...(job.cancellable === false ? [] : [{ text: "  [kill]", fg: t.warn } as LinePart]),
+					],
+					click: job.cancellable === false ? undefined : () => this.handlers.onKillJob(job.id),
+				});
+				if (job.output) lines.push({ parts: [{ text: `  ${App.clip(job.output.split("\n").at(-1) ?? job.output, width - 4)}`, fg: t.dim }] });
 			}
 		}
+		if (lines.length === 0) lines.push({ parts: [{ text: "No activity", fg: t.dim }] });
+
+		const visible = 8;
+		const maxScroll = Math.max(0, lines.length - visible);
+		this.inspectorScroll = Math.min(this.inspectorScroll, maxScroll);
+		const panelRows = Math.min(visible, lines.length);
+		this.inspectorPanel = new BoxRenderable(this.renderer, {
+			flexDirection: "column",
+			width: "100%",
+			height: panelRows + 1,
+			flexShrink: 0,
+			border: ["top"],
+			borderColor: t.rule,
+			paddingX: 1,
+			backgroundColor: t.bg,
+		});
+		this.inspectorPanel.onMouseScroll = (event: MouseEvent) => {
+			const direction = event.scroll?.direction === "up" ? -1 : event.scroll?.direction === "down" ? 1 : 0;
+			if (direction === 0) return;
+			this.inspectorScroll = Math.max(0, Math.min(maxScroll, this.inspectorScroll + direction));
+			this.renderInspector();
+		};
+		for (const line of lines.slice(this.inspectorScroll, this.inspectorScroll + panelRows)) {
+			const row = new TextRenderable(this.renderer, {
+				content: styled(line.parts),
+				truncate: true,
+				wrapMode: "none",
+				selectable: false,
+				height: 1,
+			});
+			if (line.click) row.onMouseDown = line.click;
+			this.inspectorPanel.add(row);
+		}
+		this.inspectorBox.add(this.inspectorPanel);
+		this.inspectorRows = 2 + panelRows + 1;
+		this.inspectorBox.height = this.inspectorRows;
+		this.renderer.requestRender?.();
+	}
+
+	/** Полосы `[steer]` / `[queue]` прямо над верхней линией композера. */
+	private renderQueue(): void {
+		const t = this.themeValue.colors;
+		const state = this.stateValue;
+		if (this.sheetDock.getChildren().length > 0 || this.autocomplete?.state) {
+			this.detachQueue();
+			return;
+		}
+		type Item = { kind: "steering" | "followUp"; text: string };
+		const items: Item[] = [
+			...state.steering.map((text): Item => ({ kind: "steering", text })),
+			...state.followUp.map((text): Item => ({ kind: "followUp", text })),
+		];
+		if (items.length === 0) {
+			this.detachQueue();
+			this.renderer.requestRender?.();
+			return;
+		}
+		this.ensureQueue();
+		for (const child of this.queueBox.getChildren()) child.destroy();
+		for (const item of items) {
+			const row = new BoxRenderable(this.renderer, {
+				flexDirection: "row",
+				width: "100%",
+				height: 1,
+				paddingX: 1,
+				backgroundColor: t.surface,
+			});
+			const tag = new TextRenderable(this.renderer, {
+				content: styled([{ text: item.kind === "steering" ? "[steer]" : "[queue]", fg: item.kind === "steering" ? t.inlineCode : t.muted, bold: true }]),
+				selectable: false,
+			});
+			const chevron = new TextRenderable(this.renderer, {
+				content: styled([{ text: " > ", fg: t.muted }]),
+				selectable: false,
+			});
+			const text = new TextRenderable(this.renderer, {
+				content: styled([{ text: item.text, fg: t.fg }]),
+				flexGrow: 1,
+				truncate: true,
+				wrapMode: "none",
+				selectable: false,
+			});
+			row.add(tag);
+			row.add(chevron);
+			row.add(text);
+			if (item.kind === "followUp") {
+				const promote = new TextRenderable(this.renderer, {
+					content: styled([{ text: "  [steer]", fg: t.muted }]),
+					selectable: false,
+				});
+				promote.onMouseDown = () => this.handlers.onPromoteQueued?.(item.text);
+				row.add(promote);
+			}
+			const edit = new TextRenderable(this.renderer, {
+				content: styled([{ text: "  [edit]", fg: t.muted }]),
+				selectable: false,
+			});
+			edit.onMouseDown = () => this.handlers.onEditQueued?.(item.kind, item.text);
+			row.add(edit);
+			const remove = new TextRenderable(this.renderer, {
+				content: styled([{ text: "  [×]", fg: t.muted }]),
+				selectable: false,
+			});
+			remove.onMouseDown = () => this.handlers.onRemoveQueued?.(item.kind, item.text);
+			row.add(remove);
+			this.queueBox.add(row);
+		}
+		this.queueRows = items.length;
+		this.queueBox.height = items.length;
+		this.renderer.requestRender?.();
 	}
 
 	/** Колесо мыши: направление берём из события; вверх — пауза автоскролла. */
@@ -1139,22 +1524,6 @@ export class App {
 		this.renderer.requestRender?.();
 	}
 
-	/** Заголовок дока: сегменты клипаются, подсказка раскрытия всегда видна справа. */
-	private dockHeadRow(segments: string, hint: string, t: Theme["colors"]): BoxRenderable {
-		const row = new BoxRenderable(this.renderer, { flexDirection: "row", width: "100%", backgroundColor: t.bg });
-		const text = new TextRenderable(this.renderer, {
-			content: styled([{ text: segments, fg: t.muted }]),
-			truncate: true,
-			flexGrow: 1,
-			selectable: false,
-		});
-		const tail = new TextRenderable(this.renderer, { content: styled([{ text: `  ${hint}`, fg: t.dim }]), selectable: false });
-		row.onMouseDown = () => this.handlers.onToggleDock();
-		row.add(text);
-		row.add(tail);
-		return row;
-	}
-
 	/** Пауза автоскролла: показываем кнопку возврата, когда лента ушла вверх. */
 	private renderNewOutputRow(): void {
 		const t = this.themeValue.colors;
@@ -1174,14 +1543,15 @@ export class App {
 
 	/** Вызывается после каждого состояния: лента либо следует за низом, либо копит «New output». */
 	private trackScroll(hadNewBlocks: boolean): void {
+		const wasPending = this.pendingOutput;
 		if (this.follow) {
 			this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
 			this.pendingOutput = false;
-		} else if (hadNewBlocks) {
+		} else if (hadNewBlocks && !this.pendingOutput) {
 			// Пользователь открутил вверх: не прыгаем вниз, показываем «↓ New output».
 			this.pendingOutput = true;
 		}
-		this.renderNewOutputRow();
+		if (wasPending !== this.pendingOutput) this.renderNewOutputRow();
 	}
 
 	// ── статус ────────────────────────────────────────────────────────────────
@@ -1338,67 +1708,72 @@ export class App {
 	}
 
 	/**
-	 * Инкрементальная перерисовка хвоста ленты: уничтожаем строки начиная с
-	 * первого изменившегося блока и создаём только их. Заголовок и история
-	 * остаются теми же OpenTUI-узлами.
+	 * Перерисовать только диапазон изменившихся блоков. Старые завершённые
+	 * блоки и их renderables остаются нетронутыми (и их Markdown/diff не
+	 * парсится повторно).
 	 */
-	private renderTranscriptTail(firstChanged: number, previousBlockCount: number): void {
-		const tailBlocks = this.stateValue.blocks.slice(firstChanged);
-		const tailIds = new Set(tailBlocks.map((block) => block.id));
-		let start = this.lineNodes.findIndex((node) => node.line.blockId !== undefined && tailIds.has(node.line.blockId));
+	private renderTranscriptRange(firstChanged: number, lastChanged: number, previousBlockCount: number): void {
+		const changedIds = new Set(this.stateValue.blocks.slice(firstChanged, lastChanged + 1).map((block) => block.id));
+		let start = this.lineNodes.findIndex((node) => node.line.blockId !== undefined && changedIds.has(node.line.blockId));
 		if (start < 0) {
-			// Новый блок в конце: его строк ещё нет. Иначе не смогли сопоставить
-			// блок со строками — безопаснее пересобрать всё.
+			// У изменённого блока ещё нет ни одной строки (metrics/новый блок).
 			if (firstChanged >= previousBlockCount) start = this.lineNodes.length;
 			else {
 				this.renderTranscript();
 				return;
 			}
 		}
-		// Захватываем пустую строку-разделитель перед изменённым блоком,
-		// иначе tail добавит ещё один spacer.
 		if (start > 0) {
 			const previous = this.lineNodes[start - 1]?.line;
 			if (previous && previous.blockId === undefined && previous.text.trim() === "") start -= 1;
 		}
+		let end = this.lineNodes.length;
+		for (let index = start; index < this.lineNodes.length; index += 1) {
+			const blockId = this.lineNodes[index]!.line.blockId;
+			if (blockId !== undefined && !changedIds.has(blockId)) {
+				end = index;
+				break;
+			}
+		}
+		// Не трогаем пустую строку-разделитель перед следующим блоком.
+		while (end > start + 1) {
+			const trailing = this.lineNodes[end - 1]?.line;
+			if (!trailing || trailing.blockId !== undefined || trailing.text.trim() !== "") break;
+			end -= 1;
+		}
 		const keep = this.scroll.scrollTop;
 		const width = Math.max(20, this.renderer.width - 6);
-		const tailState: UiState = { ...this.stateValue, blocks: tailBlocks };
-		const tailLines = buildTranscriptLines(tailState, this.themeValue.colors, width);
-		const oldTail = this.lineViews.slice(start);
-		const updateInPlace = (index: number, line: ViewLine): void => {
-			const node = this.lineNodes[start + index]!;
-			node.line = line;
-			node.text.content = styled(line.parts);
-			node.box.backgroundColor = line.bg ?? this.themeValue.colors.bg;
-			this.lineViews[start + index] = line;
-		};
-		if (oldTail.length === tailLines.length) {
-			// Самый частый случай (дельта текста/thinking): число строк то же.
-			// Обновляем все строки in-place, включая заголовок Thinking, у
-			// которого меняются секунды/токены — без destroy/create.
-			for (let index = 0; index < tailLines.length; index += 1) updateInPlace(index, tailLines[index]!);
+		const rangeState: UiState = { ...this.stateValue, blocks: this.stateValue.blocks.slice(firstChanged, lastChanged + 1) };
+		const rangeLines = buildTranscriptLines(rangeState, this.themeValue.colors, width);
+		const oldCount = end - start;
+		if (oldCount === rangeLines.length) {
+			for (let index = 0; index < rangeLines.length; index += 1) {
+				const node = this.lineNodes[start + index]!;
+				const line = rangeLines[index]!;
+				node.line = line;
+				node.text.content = styled(line.parts);
+				node.box.backgroundColor = line.bg ?? this.themeValue.colors.bg;
+				this.lineViews[start + index] = line;
+			}
 		} else {
 			let common = 0;
-			const limit = Math.min(oldTail.length, tailLines.length);
-			while (common < limit) {
-				const before = oldTail[common]!;
-				const after = tailLines[common]!;
+			while (common < Math.min(oldCount, rangeLines.length)) {
+				const before = this.lineViews[start + common]!;
+				const after = rangeLines[common]!;
 				if (before.text !== after.text || before.bg !== after.bg) break;
+				this.lineNodes[start + common]!.line = after;
+				this.lineNodes[start + common]!.text.content = styled(after.parts);
+				this.lineViews[start + common] = after;
 				common += 1;
 			}
-			for (let index = 0; index < common; index += 1) updateInPlace(index, tailLines[index]!);
-			if (common < oldTail.length) {
-				for (let index = start + common; index < this.lineNodes.length; index += 1) this.lineNodes[index]!.box.destroy();
-				this.lineNodes.length = start + common;
-				this.lineViews.length = start + common;
-			}
-			for (let index = common; index < tailLines.length; index += 1) {
-				const line = tailLines[index]!;
-				const node = this.createLineNode(line);
-				this.lineViews.push(line);
-				this.lineNodes.push(node);
-				this.content.add(node.box);
+			const anchor = this.lineNodes[end]?.box;
+			for (let index = start + common; index < end; index += 1) this.lineNodes[index]!.box.destroy();
+			const insert = rangeLines.slice(common).map((line) => this.createLineNode(line));
+			this.lineNodes.splice(start + common, oldCount - common, ...insert);
+			this.lineViews.splice(start + common, oldCount - common, ...rangeLines.slice(common));
+			for (const node of insert) {
+				if (anchor) this.content.insertBefore(node.box, anchor);
+				else this.content.add(node.box);
 			}
 		}
 		this.applySelectionHighlight();
@@ -1532,8 +1907,10 @@ export class App {
 		this.renderer.requestRender?.();
 	}
 
-	private applySelectionHighlight(): void {
+	private applySelectionHighlight(force = false): void {
 		if (this.lineNodes.length === 0) return;
+		// Без активного выделения не перекрашиваем все строки на каждый кадр.
+		if (!force && !this.selection.active) return;
 		const extracted = this.selection.extract(this.lineViews);
 		const spans = new Map<number, SelectionSpan>();
 		for (const span of extracted.spans) spans.set(span.row, span);

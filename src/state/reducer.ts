@@ -1,5 +1,5 @@
 /** Чистый редьюсер: события бэкенда → блоки транскрипта. Без I/O и таймеров. */
-import type { BackendEvent, Block, ToolBlock, UiState } from "./types.ts";
+import type { ActivityBlock, BackendEvent, Block, JobInfo, SubagentInfo, ToolBlock, UiState } from "./types.ts";
 
 export const initialState = (): UiState => ({
 	blocks: [],
@@ -168,13 +168,47 @@ export function applyEvent(state: UiState, event: BackendEvent): UiState {
 			return { ...state, todos: event.phases };
 
 		case "subagent_update": {
-			const others = state.subagents.filter((agent) => agent.id !== event.agent.id);
-			return { ...state, subagents: [...others, event.agent] };
+			const previous = state.subagents.find((agent) => agent.id === event.agent.id);
+			const terminal = event.agent.status !== "running";
+			const now = Date.now();
+			const finishedAt = terminal ? (previous?.finishedAt ?? now) : previous?.finishedAt;
+			const agent: SubagentInfo = {
+				...event.agent,
+				updatedAt: now,
+				...(finishedAt !== undefined ? { finishedAt } : {}),
+			};
+			const others = state.subagents.filter((entry) => entry.id !== event.agent.id);
+			return { ...state, subagents: [...others, agent] };
 		}
 
 		case "job_update": {
-			const others = state.jobs.filter((job) => job.id !== event.job.id);
-			return { ...state, jobs: [...others, event.job] };
+			const previous = state.jobs.find((job) => job.id === event.job.id);
+			const terminal = event.job.status !== "running";
+			const now = Date.now();
+			const finishedAt = terminal ? (previous?.finishedAt ?? now) : previous?.finishedAt;
+			const job: JobInfo = {
+				...event.job,
+				output: event.job.output ?? previous?.output,
+				updatedAt: now,
+				...(finishedAt !== undefined ? { finishedAt } : {}),
+			};
+			const others = state.jobs.filter((entry) => entry.id !== event.job.id);
+			return { ...state, jobs: [...others, job] };
+		}
+
+		case "activity": {
+			const block: ActivityBlock = {
+				kind: "activity",
+				id: event.id,
+				label: event.label,
+				detail: event.detail,
+				tone: event.tone,
+			};
+			const index = state.blocks.findIndex((entry) => entry.id === event.id && entry.kind === "activity");
+			if (index < 0) return { ...state, blocks: [...state.blocks, block] };
+			const blocks = [...state.blocks];
+			blocks[index] = block;
+			return { ...state, blocks };
 		}
 
 		case "shell_result":

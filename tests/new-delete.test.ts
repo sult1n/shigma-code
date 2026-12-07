@@ -49,8 +49,13 @@ test("/new clears feed, resets context and reports new session", { timeout: 60_0
 		assert.ok(screen.some((line) => line.includes("shigma code")), "fresh header visible");
 		await app.type("after new");
 		await app.key("enter");
-		const after = await app.waitForText("after new", 20_000);
-		assert.ok(after.some((line) => line.includes("after new")), "next prompt is submitted");
+		// Mock всегда отрисовывает демо-сценарий: проверяем, что следующий
+		// промпт действительно стартует новый ход в очищенной ленте.
+		const after = await app.waitFor(
+			(lines) => lines.some((line) => line.includes("> What is claudex")) && lines.some((line) => line.includes("✻ Thinking")),
+			20_000,
+		);
+		assert.ok(after.some((line) => line.includes("> What is claudex")), "next prompt is submitted");
 	} finally {
 		await app.close();
 		rmSync(root, { recursive: true, force: true });

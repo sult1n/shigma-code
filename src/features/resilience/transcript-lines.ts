@@ -54,6 +54,9 @@ export function buildTranscriptLines(blocks: readonly SearchableBlock[], options
 			case "assistant":
 				pushBlock(lines, block, `● ${String(block.text ?? "")}`, "assistant");
 				break;
+			case "activity":
+				pushBlock(lines, block, `● ${String(block.label ?? "")}${block.detail ? `  ${String(block.detail)}` : ""}`, "activity");
+				break;
 			case "notice":
 				pushBlock(lines, block, block.level === "error" ? `● ${String(block.text ?? "")}` : String(block.text ?? ""), "notice");
 				break;

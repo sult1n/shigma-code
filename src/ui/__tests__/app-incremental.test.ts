@@ -72,6 +72,32 @@ test("App.setState: дельта не пересоздаёт строки неи
 	}
 });
 
+test("App.setState: дельта среднего блока не трогает хвост истории", async () => {
+	const { app, dispose } = await makeApp();
+	try {
+		let state = applyEvent(initialState(), { type: "user_message", id: "u1", text: "hello" });
+		state = applyEvent(state, { type: "thinking_start", id: "th1", at: 1 });
+		state = applyEvent(state, { type: "thinking_delta", id: "th1", delta: "middle thought", at: 1 });
+		state = applyEvent(state, { type: "assistant_start", id: "a1", at: 2 });
+		state = applyEvent(state, { type: "assistant_text", id: "a1", delta: "tail answer" });
+		app.setState(state);
+		const nodesBefore = (app as never as { lineNodes: { box: unknown }[] }).lineNodes;
+		const tailBox = nodesBefore.at(-1)!.box;
+		const tailCount = nodesBefore.length;
+
+		// Меняется только thinking в середине: хвостовые renderables должны
+		// остаться теми же (старый tail-render пересоздавал весь хвост).
+		state = applyEvent(state, { type: "thinking_delta", id: "th1", delta: " + update", at: 2 });
+		app.setState(state);
+		const nodesAfter = (app as never as { lineNodes: { box: unknown }[] }).lineNodes;
+		assert.equal(nodesAfter.at(-1)!.box, tailBox);
+		assert.equal(nodesAfter.length, tailCount);
+	} finally {
+		app.destroy();
+		await dispose();
+	}
+});
+
 test("App.setState: смена session обновляет шапку, но не пересобирает ленту", async () => {
 	const { app, dispose } = await makeApp();
 	try {

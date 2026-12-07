@@ -66,6 +66,9 @@ export type SearchableBlock = {
 	status?: string;
 	expanded?: boolean;
 	level?: string;
+	label?: string;
+	detail?: string;
+	tone?: string;
 };
 
 export type LogLevel = "stderr" | "error" | "warn" | "info" | "log";

@@ -177,6 +177,11 @@ export class TranscriptSearch {
 		if (this.result.query) this.search(this.result.query);
 	}
 
+	/** Обновить данные без пересчёта совпадений (поиск закрыт). */
+	updateBlocks(blocks: readonly SearchableBlock[]): void {
+		this.blocks = blocks;
+	}
+
 	setOptions(options: SearchOptions): void {
 		this.options = { ...this.options, ...options };
 		if (this.result.query) this.search(this.result.query);
@@ -277,8 +282,10 @@ export class SearchBarController {
 	}
 
 	setBlocks(blocks: readonly SearchableBlock[]): void {
-		this.search.setBlocks(blocks);
-		this.emit();
+		if (this.openValue) this.search.setBlocks(blocks);
+		else this.search.updateBlocks(blocks);
+		// Закрытый поиск не должен дёргать панель/ScrollBox на каждый delta.
+		if (this.openValue) this.emit();
 	}
 
 	open(initial = ""): void {

@@ -57,6 +57,15 @@ export type BackendEvent =
 	| { type: "todos_update"; phases: TodoPhase[] }
 	| { type: "subagent_update"; agent: SubagentInfo }
 	| { type: "job_update"; job: JobInfo }
+	| {
+			/** Компактная однострочная активность в ленте (todos/agents/jobs). */
+			type: "activity";
+			id: string;
+			label: string;
+			detail?: string;
+			tone: "running" | "success" | "warn" | "muted";
+			at: number;
+	  }
 	| { type: "shell_result"; id: string; ok: boolean; output: string; durationMs?: number; exitCode?: number }
 	| { type: "queue"; steering: string[]; followUp: string[] }
 	| { type: "command_result"; id?: string; agentInvoked?: boolean; status?: string }
@@ -133,6 +142,10 @@ export type SubagentInfo = {
 	action?: string;
 	tools?: number;
 	startedAt: number;
+	/** Последний шаг/строка из subagent_event для инспектора. */
+	logs?: string[];
+	updatedAt?: number;
+	finishedAt?: number;
 };
 
 export type JobInfo = {
@@ -140,6 +153,14 @@ export type JobInfo = {
 	command: string;
 	status: "running" | "done" | "error";
 	startedAt: number;
+	/** Последняя строка асинхронного вывода, если omp её прислал. */
+	output?: string;
+	/** bash / eval / task — из details.async.type. */
+	type?: string;
+	/** Есть ли RPC-путь отмены (abort_bash). */
+	cancellable?: boolean;
+	updatedAt?: number;
+	finishedAt?: number;
 };
 
 export type ToolBlock = {
@@ -180,7 +201,16 @@ export type MetricsBlock = {
 
 export type NoticeBlock = { kind: "notice"; id: string; level: "info" | "warn" | "error"; text: string };
 
-export type Block = UserBlock | ThinkingBlock | ToolBlock | AssistantBlock | MetricsBlock | NoticeBlock;
+/** Одна строка вида `● Updated todos  2/4 completed`. */
+export type ActivityBlock = {
+	kind: "activity";
+	id: string;
+	label: string;
+	detail?: string;
+	tone: "running" | "success" | "warn" | "muted";
+};
+
+export type Block = UserBlock | ThinkingBlock | ToolBlock | AssistantBlock | MetricsBlock | NoticeBlock | ActivityBlock;
 
 export type UiState = {
 	blocks: Block[];

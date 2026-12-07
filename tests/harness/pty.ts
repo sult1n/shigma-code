@@ -65,6 +65,9 @@ const KEY_SEQUENCES: Record<string, string> = {
 	"ctrl+o": "\x0f",
 	"ctrl+t": "\x14",
 	"alt+p": "\x1bp",
+	"alt+enter": "\x1b[13;3u",
+	"ctrl+enter": "\x1b[13;5u",
+	"alt+up": "\x1b[1;3A",
 	"ctrl+u": "\x15",
 	"ctrl+w": "\x17",
 	"ctrl+a": "\x01",
@@ -200,6 +203,9 @@ export function startPty(options: BootOptions): PtySession {
 			...process.env,
 			TERM: "xterm-256color",
 			COLORTERM: "truecolor",
+			// Включает kitty keyboard protocol в opentui: без этого CSI-u
+			// (`\x1b[13;3u`) теряет модификаторы и Alt/Ctrl+Enter читается как Enter.
+			KITTY_WINDOW_ID: "1",
 			XDG_CONFIG_HOME: configRoot,
 			XDG_STATE_HOME: join(configRoot, "state"),
 			SHIGMA_MOCK_DELAY_SCALE: String(options.delayScale ?? 0.1),

@@ -9,6 +9,8 @@ export interface Backend {
 	sendPrompt(text: string): void;
 	/** В очередь: omp доставит промпт модели сразу после текущего хода. */
 	queuePrompt(text: string): void;
+	/** Steer: вклинить сообщение в текущий ход (после ближайшего tool call). */
+	steerPrompt?(text: string): void;
 	/** Отправить slash-команду как prompt и дождаться локального ответа omp. */
 	runPrompt?(text: string): Promise<Record<string, unknown>>;
 	/** Прерывание текущей генерации. */

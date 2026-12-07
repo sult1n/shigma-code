@@ -15,6 +15,7 @@
 		"start": "node --experimental-ffi --experimental-strip-types src/main.ts",
 		"mock": "node --experimental-ffi --experimental-strip-types src/main.ts --mock",
 		"test": "node --test --test-concurrency=1 \"tests/**/*.test.ts\" \"src/**/__tests__/*.test.ts\"",
+		"bench": "node --experimental-strip-types scripts/bench-render.ts",
 		"typecheck": "tsc --noEmit"
 	},
 	"dependencies": {
