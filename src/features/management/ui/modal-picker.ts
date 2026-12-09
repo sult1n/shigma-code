@@ -8,7 +8,7 @@ import type { PickerItem, ThemeTokens } from "../types.ts";
 import { ModalFrame, type ModalFrameOptions, type RowView } from "./frame.ts";
 import { fuzzyRank } from "../services/fuzzy.ts";
 import { pasteText } from "../../../format/paste.ts";
-import { padEnd, truncate, type Part } from "./styled.ts";
+import { mixHex, padEnd, truncate, type Part } from "./styled.ts";
 
 export type PickerActivation = "keyboard" | "mouse";
 
@@ -367,19 +367,22 @@ export class ModalPicker extends ModalFrame {
 
 		const rows: RowView[] = [];
 		if (this.pickerOptions.showFilter !== false) {
+			// Фильтр — отдельная полоса: светлее --bg, но темнее выбранной
+			// строки (userBg). Иначе `> filter...` сливается с первой строкой.
+			const filterBg = mixHex(this.theme.bg, this.theme.userBg, 0.25);
 			rows.push({
 				parts:
 					this.queryValue.length > 0
 						? [
-								{ text: "> ", fg: this.theme.accent, bold: true },
+								{ text: "> ", fg: this.theme.muted, bold: true },
 								{ text: this.queryValue, fg: this.theme.fg },
 							]
 						: [
-								{ text: "> ", fg: this.theme.accent, bold: true },
+								{ text: "> ", fg: this.theme.muted, bold: true },
 								{ text: "filter...", fg: this.theme.dim },
 							],
 				flat: true,
-				background: this.theme.bg,
+				background: filterBg,
 			});
 		}
 

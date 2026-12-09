@@ -440,7 +440,7 @@ async function main(): Promise<void> {
 		]),
 	});
 	const spacer = new BoxRenderable(renderer, { flexGrow: 1, flexShrink: 1, minHeight: 0, width: "100%", backgroundColor: theme.bg });
-	const sheet = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", flexShrink: 0, backgroundColor: theme.surface });
+	const sheet = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", flexShrink: 0, backgroundColor: theme.bg });
 	const composer = new TextRenderable(renderer, { content: "> ", fg: theme.accent });
 	const notice = new TextRenderable(renderer, { content: "", fg: theme.muted });
 	root.add(header);

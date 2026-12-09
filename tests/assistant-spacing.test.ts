@@ -118,11 +118,19 @@ test("markdown: blanks between paragraphs, code fences, tables and lists", () =>
 	spacerAfter("beta");
 	spacerBefore("const x = 1;");
 	spacerAfter("const x = 1;");
-	spacerBefore("Name");
+	// Таблица — настоящая сетка: перед шапкой идёт верхняя рамка, после
+	// последней строки — нижняя; пустые строки не разрывают таблицу.
+	const tableTop = texts.findIndex((text) => text.startsWith("┌"));
+	assert.ok(tableTop > 0, texts.join("\n"));
+	assert.equal(rendered[tableTop - 1]?.length, 0, "blank before table top border");
+	assert.ok(texts[tableTop + 1]?.includes("Name"), texts.join("\n"));
+	assert.ok(texts[tableTop + 2]?.startsWith("├"), texts.join("\n"));
+	const tableBottom = texts.findIndex((text) => text.startsWith("└"));
+	assert.ok(tableBottom > tableTop, texts.join("\n"));
+	assert.equal(rendered[tableBottom + 1]?.length, 0, "blank after table");
 	const tableRows = texts.map((text, index) => ({ text, index })).filter((entry) => entry.text.includes("│"));
-	assert.equal(tableRows.length, 2, "no blanks inside table rows");
-	assert.equal(tableRows[1]!.index, tableRows[0]!.index + 1, "table rows stay packed");
-	assert.equal(rendered[tableRows[1]!.index + 1]?.length, 0, "blank after table");
+	assert.equal(tableRows.length, 2, "header and one body row");
+	assert.equal(tableRows[1]!.index, tableRows[0]!.index + 2, "header separator stays packed");
 	assert.ok(!texts.includes("---"));
 
 	// list items stay packed together
@@ -145,7 +153,10 @@ test("markdown: consecutive blocks never produce double blank lines", () => {
 	const secondFooterIndex = lines.findIndex((line, index) => index > userIndex && line.text.includes("└ shigma code"));
 
 	assert.ok(footerIndex > 0 && userIndex > footerIndex, lines.map((line) => line.text).join("\n"));
-	assert.equal(userIndex, footerIndex + 2, "one blank between footer and next block");
+	// footer → spacer → верхний padding плашки → строка `> next`.
+	assert.equal(userIndex, footerIndex + 3, "one blank and one plate padding row before the user prompt");
+	assert.equal(lines[userIndex - 1]?.bg, colors.userBg, "user plate top padding");
+	assert.equal(lines[userIndex + 1]?.bg, colors.userBg, "user plate bottom padding");
 	assert.ok(secondFooterIndex > userIndex, lines.map((line) => line.text).join("\n"));
 	assertNoDoubleSpacers(lines);
 });

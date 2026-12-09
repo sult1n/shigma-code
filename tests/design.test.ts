@@ -43,8 +43,10 @@ async function boot(cols: number, rows: number, agentRoot: string): Promise<PtyS
 }
 
 function hasCorner(lines: readonly string[]): boolean {
-	// `└ shigma code` — это футер ответа, а не рамка меню.
-	return lines.some((line) => /[┌┐└┘]/.test(line) && !line.includes("└ shigma code"));
+	// `└ shigma code` — футер, а `┌┬┐` — сетка markdown-таблицы, не меню.
+	return lines.some(
+		(line) => /[┌┐└┘]/.test(line) && !line.includes("└ shigma code") && !/[┬┴┼]/.test(line),
+	);
 }
 
 function bottomInfo(lines: readonly string[]): { first: string; second: string } {

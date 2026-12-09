@@ -23,8 +23,10 @@ test("UI reference: assistant marker, user plate rows, markdown, no raw text", {
 		const userRow = screen.findIndex((line) => line.includes("> What is claudex"));
 		assert.ok(userRow > 0, text);
 		assert.ok((await app.bgCount(userRow, USER_BG)) > 0, "user row background");
-		assert.equal(await app.bgCount(userRow - 1, USER_BG), 0, "no top padding background");
-		assert.equal(await app.bgCount(userRow + 1, USER_BG), 0, "no bottom padding background");
+		assert.ok((await app.bgCount(userRow - 1, USER_BG)) > 0, "one row of top padding background");
+		assert.ok((await app.bgCount(userRow + 1, USER_BG)) > 0, "one row of bottom padding background");
+		assert.equal(await app.bgCount(userRow - 2, USER_BG), 0, "no second top padding row");
+		assert.equal(await app.bgCount(userRow + 2, USER_BG), 0, "no second bottom padding row");
 
 		// Markdown: no raw table separators, fences or inline backticks.
 		assert.ok(!text.includes("|---|"), text);
@@ -33,6 +35,8 @@ test("UI reference: assistant marker, user plate rows, markdown, no raw text", {
 		assert.ok(!text.includes("`"), text);
 		assert.ok(screen.some((line) => line.includes("claudex launches Claude Code")), text);
 		assert.ok(screen.some((line) => line.includes("Tool") && line.includes("What it does")), text);
+		assert.ok(screen.some((line) => line.includes("┌") && line.includes("┬")), "table has a top border");
+		assert.ok(screen.some((line) => line.includes("└") && line.includes("┴")), "table has a bottom border");
 		assert.ok(screen.some((line) => line.includes("└ shigma code")), "footer agent is shigma code");
 		assert.ok(!text.includes("└ build"), text);
 
@@ -52,7 +56,9 @@ test("UI reference: autocomplete footer and borderless style", { timeout: 60_000
 		const screen = await app.waitFor((lines) => lines.some((line) => line.includes("Tab complete · Enter run · Esc hide")));
 		const text = screen.join("\n");
 		assert.ok(screen.some((line) => /\d+\/\d+ ↑ ↓/.test(line)), text);
-		assert.ok(!/[┌┐└┘]/.test(text.replace(/└ shigma code[^\n]*/g, "")), text);
+		// У markdown-таблиц теперь есть сетка; рамок меню по-прежнему нет.
+		const withoutTable = text.split("\n").filter((line) => !/[┬┴┼]/.test(line)).join("\n");
+		assert.ok(!/[┌┐└┘]/.test(withoutTable.replace(/└ shigma code[^\n]*/g, "")), text);
 		assert.ok(!hasCyrillic(text), text);
 	} finally {
 		await app.close();

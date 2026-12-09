@@ -30,6 +30,8 @@ export const BUILTIN_COMMANDS: readonly SlashCommandInfo[] = [
 
 export type CommandIndex = {
 	commands: SlashCommandInfo[];
+	/** Для пустого `/`: только канонические команды, без строк-алиасов. */
+	primary: SlashCommandInfo[];
 	/** Индекс для fuzzy: имя, алиасы и описание. */
 	searchText(command: SlashCommandInfo): string;
 };
@@ -101,7 +103,7 @@ function isBuiltinCommand(command: SlashCommandInfo): boolean {
  * порядке, затем остальные builtins, затем skill/mcp/file-команды по алфавиту.
  * Алиасы (в том числе отдельными записями каталога) идут сразу за canonical.
  */
-function orderCommands(commands: readonly SlashCommandInfo[]): SlashCommandInfo[] {
+function orderCommands(commands: readonly SlashCommandInfo[]): { commands: SlashCommandInfo[]; primary: SlashCommandInfo[] } {
 	const aliasTargets = new Map<string, string>(Object.entries(BUILTIN_ALIAS_TARGETS));
 	for (const command of commands) {
 		for (const alias of command.aliases ?? []) {
@@ -135,21 +137,30 @@ function orderCommands(commands: readonly SlashCommandInfo[]): SlashCommandInfo[
 	});
 
 	const result: SlashCommandInfo[] = [];
+	const primary: SlashCommandInfo[] = [];
 	for (const [key, group] of ordered) {
 		group.sort((a, b) => {
 			if (a.name === key) return -1;
 			if (b.name === key) return 1;
 			return a.name.localeCompare(b.name);
 		});
+		// В пустом `/` показываем одну строку на группу: `/model` + его
+		// алиасы `/models`/`/switch` не должны занимать три места. В макете
+		// видимая точка входа — `/models`.
+		const preferred = key === "model" ? "models" : key;
+		const representative = group.find((command) => command.name === preferred) ?? group.find((command) => command.name === key) ?? group[0];
+		if (representative) primary.push(representative);
 		result.push(...group);
 	}
 	// `/models` — главная видимая точка входа в каталог, ставим её первой.
-	const modelsIndex = result.findIndex((command) => command.name === "models");
-	if (modelsIndex > 0) {
-		const [models] = result.splice(modelsIndex, 1);
-		if (models) result.unshift(models);
+	for (const list of [result, primary]) {
+		const modelsIndex = list.findIndex((command) => command.name === "models");
+		if (modelsIndex > 0) {
+			const [models] = list.splice(modelsIndex, 1);
+			if (models) list.unshift(models);
+		}
 	}
-	return result;
+	return { commands: result, primary };
 }
 
 /** Слить встроенные и серверный каталог; серверные записи побеждают по имени. */
@@ -161,9 +172,10 @@ export function buildCommandIndex(catalog: readonly SlashCommandInfo[] = []): Co
 		if (!name || DEAD_TUI_COMMANDS.has(name)) continue;
 		byName.set(name, normalizeCommand({ ...command, name }));
 	}
-	const commands = orderCommands([...byName.values()]);
+	const ordered = orderCommands([...byName.values()]);
 	return {
-		commands,
+		commands: ordered.commands,
+		primary: ordered.primary,
 		searchText(command) {
 			return [command.name, ...(command.aliases ?? []), command.description ?? "", command.source].filter(Boolean).join(" ");
 		},
@@ -173,7 +185,7 @@ export function buildCommandIndex(catalog: readonly SlashCommandInfo[] = []): Co
 /** Поиск команд по query без ведущего `/`. */
 export function searchCommands(index: CommandIndex, query: string, limit = 30): SlashCommandInfo[] {
 	const clean = query.replace(/^\//, "");
-	if (!clean.trim()) return index.commands.slice(0, limit);
+	if (!clean.trim()) return index.primary.slice(0, limit);
 	const exact = clean.toLowerCase();
 	const ranked = fuzzyRank(index.commands, clean, (command) => index.searchText(command), limit);
 	// Точное имя/алиас всегда выше более длинного fuzzy-совпадения: иначе

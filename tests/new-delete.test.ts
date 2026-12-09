@@ -131,11 +131,35 @@ test("autocomplete: no dead commands, no box corners, footer present", { timeout
 		await app.type("/");
 		const screen = await app.waitForText("Tab complete · Enter run · Esc hide");
 		const text = screen.join("\n");
-		assert.ok(!/[┌┐└┘]/.test(text.replace(/└ shigma code[^\n]*/g, "")), text);
+		const withoutTable = text.split("\n").filter((line) => !/[┬┴┼]/.test(line)).join("\n");
+		assert.ok(!/[┌┐└┘]/.test(withoutTable.replace(/└ shigma code[^\n]*/g, "")), text);
 		assert.ok(!text.includes("changelog"), text);
 		assert.ok(!text.includes("browser"), text);
 		assert.ok(!text.includes("dirs"), text);
 		assert.ok(screen.some((line) => /\d+\/\d+ ↑ ↓/.test(line)), text);
+	} finally {
+		await app.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("/new during an active turn aborts it, resets timers and stays usable", { timeout: 60_000 }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "shigma-new-busy-"));
+	const app = await boot(root);
+	try {
+		await app.waitForText("claudex launches", 20_000);
+		await app.type("long running prompt");
+		await app.key("enter");
+		await app.waitForText("esc to cancel", 20_000);
+		await app.type("/new");
+		await app.key("enter");
+		const screen = await app.waitForText("New session started", 20_000);
+		assert.ok(!screen.some((line) => line.includes("esc to cancel")), "Gen Bar timer is reset");
+		assert.ok(screen.some((line) => line.includes("0 / 128k")), "context reset");
+		await app.type("fresh prompt");
+		await app.key("enter");
+		const after = await app.waitForText("Thinking", 20_000);
+		assert.ok(after.some((line) => line.includes("Thinking")), "composer is not locked after abort");
 	} finally {
 		await app.close();
 		rmSync(root, { recursive: true, force: true });

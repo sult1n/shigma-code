@@ -19,7 +19,7 @@ import { AutocompleteController } from "../features/management/services/autocomp
 import { AutocompletePopup } from "../features/management/ui/autocomplete-popup.ts";
 import type { SlashCommandInfo } from "../features/management/types.ts";
 import type { Theme } from "../themes/index.ts";
-import { opaqueParts, styled } from "./styled.ts";
+import { mixHex, opaqueParts, styled } from "./styled.ts";
 import {
 	buildTranscriptLines,
 	columnToIndex,
@@ -1298,12 +1298,17 @@ export class App {
 			const selected = tab.id === active.id;
 			const node = new TextRenderable(this.renderer, {
 				content: styled([
-					...tab.label.map((part) => ({
-						...part,
-						fg: selected ? t.accent : part.fg,
-						bold: selected || part.text.startsWith("✓"),
-						...(selected ? { underline: true } : {}),
-					})),
+					...tab.label.map((part) => {
+						// Активный таб: белый жирный текст и нижняя accent-полоса.
+						// Цветной остаётся только сам маркер (●/✓), как в макете.
+						const marker = part.text.trimStart().startsWith("●") || part.text.trimStart().startsWith("✓");
+						return {
+							...part,
+							fg: selected ? (marker ? part.fg : t.fg) : part.fg,
+							bold: selected || part.text.startsWith("✓"),
+							...(selected ? { underline: true } : {}),
+						};
+					}),
 					{ text: "   ", fg: t.bg },
 				]),
 				truncate: true,
@@ -1469,16 +1474,19 @@ export class App {
 		}
 		this.ensureQueue();
 		for (const child of this.queueBox.getChildren()) child.destroy();
+		// Полоса очереди — полупрозрачный userBg поверх общего --bg.
+		// Никакого отдельного surface: экран остаётся единым.
+		const stripBg = mixHex(t.bg, t.userBg, 0.48);
 		for (const item of items) {
 			const row = new BoxRenderable(this.renderer, {
 				flexDirection: "row",
 				width: "100%",
 				height: 1,
 				paddingX: 1,
-				backgroundColor: t.surface,
+				backgroundColor: stripBg,
 			});
 			const tag = new TextRenderable(this.renderer, {
-				content: styled([{ text: item.kind === "steering" ? "[steer]" : "[queue]", fg: item.kind === "steering" ? t.inlineCode : t.muted, bold: true }]),
+				content: styled([{ text: item.kind === "steering" ? "[steer]" : "[queue]", fg: item.kind === "steering" ? t.modeEdit : t.muted, bold: true }]),
 				selectable: false,
 			});
 			const chevron = new TextRenderable(this.renderer, {
@@ -1628,31 +1636,50 @@ export class App {
 		}
 		this.infoLine1.content = styled(parts);
 
-		// Строка 2: проект | ветка | MCP | режим и подсказки.
-		const line2: Array<{ text: string; fg: string }> = [];
-		const push2 = (text: string, fg: string) => {
-			if (text) line2.push({ text, fg });
+		// Строка 2: проект | ветка | MCP [| режим] | хоткеи. Обязательные
+		// сегменты не режем посередине: на узком экране сначала убираем режим,
+		// затем ветку — как в макете, где хоткеи всегда остаются целиком.
+		const base2: Array<{ text: string; fg: string }> = [];
+		const pushBase = (text: string, fg: string) => {
+			if (text) base2.push({ text, fg });
 		};
-		const sep2 = () => push2(" | ", t.dim);
 		const project = session.cwd ? session.cwd.replace(/\/+$/, "").split("/").pop() : "";
-		push2(project ?? "", t.muted);
-		if (project) sep2();
-		if (session.branch) {
-			push2(session.branch, t.muted);
-			sep2();
+		pushBase(project ?? "", t.muted);
+		if (project) pushBase(" | ", t.dim);
+		const branch = session.branch;
+		if (branch) {
+			pushBase(branch, t.muted);
+			pushBase(" | ", t.dim);
 		}
-		push2(`MCP: ${session.mcpServers ?? 0} servers`, t.muted);
-		sep2();
+		pushBase(`MCP: ${session.mcpServers ?? 0} servers`, t.muted);
 		if (this.rpcState && this.rpcState.status === "disconnected") {
-			push2(`RPC disconnected${this.rpcState.exitCode !== undefined ? ` (code ${this.rpcState.exitCode})` : ""}`, t.warn);
-			sep2();
-			push2("[R] Restart on same session · [L] Logs", t.dim);
-			sep2();
+			pushBase(" | ", t.dim);
+			pushBase(`RPC disconnected${this.rpcState.exitCode !== undefined ? ` (code ${this.rpcState.exitCode})` : ""}`, t.warn);
+			pushBase(" | ", t.dim);
+			pushBase("[R] Restart on same session · [L] Logs", t.dim);
 		}
 		const mode = this.modeValue;
 		const modeColor = mode === "plan mode" ? t.modePlan : mode === "accept edits on" ? t.modeEdit : t.warn;
-		push2(`>> ${mode}`, modeColor);
-		push2(" (shift+tab) · ctrl+o · ctrl+t", t.dim);
+		const mode2: Array<{ text: string; fg: string }> = [
+			{ text: " | ", fg: t.dim },
+			{ text: `>> ${mode}`, fg: modeColor },
+		];
+		const hints2: Array<{ text: string; fg: string }> = [
+			{ text: " | ", fg: t.dim },
+			{ text: "ctrl+o · ctrl+t · ctrl+f", fg: t.dim },
+		];
+		const width2 = Math.max(20, this.renderer.width - 2);
+		const widthOf = (parts: readonly { text: string }[]) => parts.reduce((sum, part) => sum + part.text.length, 0);
+		let line2 = [...base2, ...mode2, ...hints2];
+		if (widthOf(line2) > width2) line2 = [...base2, ...hints2];
+		if (widthOf(line2) > width2 && branch) {
+			// Без ветки: проект | MCP | хоткеи.
+			line2 = [
+				...(project ? [{ text: project, fg: t.muted }, { text: " | ", fg: t.dim }] : []),
+				{ text: `MCP: ${session.mcpServers ?? 0} servers`, fg: t.muted },
+				...hints2,
+			];
+		}
 		this.infoLine2.content = styled(line2);
 	}
 
@@ -1694,6 +1721,11 @@ export class App {
 		return Math.max(20, this.renderer.width - 6);
 	}
 
+	/** Ширина заливки фона (плашка юзера, queue strips) до правого края. */
+	private fillWidth(): number {
+		return Math.max(20, this.renderer.width - 4);
+	}
+
 	/** Строки одного блока: кэш по blockId, без пересборки остальной ленты. */
 	private computeBlockLines(block: Block): ViewLine[] {
 		return buildTranscriptLines({ ...this.stateValue, blocks: [block] }, this.themeValue.colors, this.contentWidth());
@@ -1701,7 +1733,7 @@ export class App {
 
 	private blockStyledParts(lines: readonly ViewLine[], highlight?: ReadonlyMap<number, SelectionSpan>, start = 0): LinePart[] {
 		const t = this.themeValue.colors;
-		const width = this.contentWidth();
+		const width = this.fillWidth();
 		const parts: LinePart[] = [];
 		for (let index = 0; index < lines.length; index += 1) {
 			const line = lines[index]!;

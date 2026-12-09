@@ -161,7 +161,7 @@ test("PTY: main frame, English chrome, info bar without bypass", async () => {
 		assert.match(text, /shigma code v19\.5\.0/);
 		assert.match(text, /deepseek\/deepseek-v4\.1-flash-1017-free · high/);
 		assert.match(text, /What is claudex/);
-		assert.match(text, new RegExp(`${basename(CWD)} \\| .*MCP: 0 servers \\| >> accept edits on \\(shift\\+tab\\)`), "clean second info line");
+		assert.match(text, new RegExp(`${basename(CWD)} \\| .*MCP: 0 servers \\| >> accept edits on \\| ctrl\\+o · ctrl\\+t · ctrl\\+f`), "clean second info line");
 		assert.doesNotMatch(text, /bypass permissions|plan mode/i);
 		assert.doesNotMatch(text, CYRILLIC, "main frame chrome is English");
 		app.dump("main");
@@ -339,7 +339,9 @@ test("PTY: 80x24 keeps both info lines and the composer", async () => {
 	const app = await boot({ cols: 80, rows: 24 });
 	try {
 		const screen = await app.wait((s) => s.has("Read"));
-		assert.match(screen.text(), /shigma code/);
+		// Плашка юзера и сетка таблицы добавили строки, шапка может быть
+		// прокручена; проверяем её в полном буфере, а не только во вьюпорте.
+		assert.match(app.raw(), /shigma code/);
 		assert.match(screen.text(), /MCP: 0 servers/);
 		assert.ok(screen.lines().some((line) => /^\s*>\s*$/.test(line)), "composer visible");
 	} finally {

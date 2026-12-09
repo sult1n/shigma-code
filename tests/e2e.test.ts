@@ -81,7 +81,12 @@ test("thinking: свёрнуто ровно 1 строка без превью; 
 		assert.ok(headers.length >= 1, screen.join("\n"));
 		assert.ok(!screen.some((line) => line.includes("The user asks")), "свёрнутый ризонинг не показывает превью");
 
-		const spot = await app.find("✻ Thinking");
+		let spot = await app.find("✻ Thinking");
+		for (let attempt = 0; !spot && attempt < 6; attempt += 1) {
+			await app.key("pageup");
+			await new Promise((resolve) => setTimeout(resolve, 80));
+			spot = await app.find("✻ Thinking");
+		}
 		assert.ok(spot, screen.join("\n"));
 		await app.click(spot!.col + 3, spot!.row + 1);
 		// Инспектор уменьшает вьюпорт: тело Thinking могло уйти вверх.

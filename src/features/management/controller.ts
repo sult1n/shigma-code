@@ -61,8 +61,10 @@ export type ManagementControllerOptions = {
 	onAskEvent?: (event: AskEvent) => void;
 	/** Called after a session is opened/created; undefined = new session. */
 	onSessionChanged?: (session: import("./services/session-store.ts").SessionSummary | undefined) => void;
-	/** true, пока идёт генерация/стрим; переключение сессии в это время запрещено. */
+	/** true, пока идёт генерация/стрим. */
 	isGenerating?: () => boolean;
+	/** Безопасно прервать текущий ход и дождаться сброса таймеров. */
+	abortGeneration?: () => Promise<void>;
 	/** Перезапуск RPC после изменения models.yml. */
 	onModelsChanged?: () => Promise<void> | void;
 	/** Перезапуск RPC-воркера с сохранением сессии (см. applyMcpAndRestart). */
@@ -147,7 +149,7 @@ export class ManagementController {
 				this.openSessions();
 				return true;
 			case "tree":
-				this.openTree();
+				void this.options.abortGeneration?.().then(() => this.openTree());
 				return true;
 			case "mcp":
 				this.openMcp();
@@ -157,11 +159,21 @@ export class ManagementController {
 				return true;
 			case "new":
 				return this.run(async () => {
+					await this.options.abortGeneration?.();
+					if (this.options.isGenerating?.()) {
+						this.notice("Current turn did not stop; press Esc and retry");
+						return;
+					}
 					const result = await this.actions.newSession();
 					this.notice(result.cancelled ? "New session cancelled by extension" : "New session");
 				});
 			case "fork":
 				return this.run(async () => {
+					await this.options.abortGeneration?.();
+					if (this.options.isGenerating?.()) {
+						this.notice("Current turn did not stop; press Esc and retry");
+						return;
+					}
 					const result = await this.actions.fork();
 					this.notice(result.cancelled ? "Fork cancelled" : "Session forked");
 				});
@@ -299,6 +311,7 @@ export class ManagementController {
 			sessionsRoot: this.options.sessionsRoot,
 			keepOpen: this.options.settings?.current.keepMenusOpen ?? true,
 			isGenerating: this.options.isGenerating,
+			abortGeneration: this.options.abortGeneration,
 			onSessionChanged: (session) => this.options.onSessionChanged?.(session),
 			onNotice: (message) => this.notice(message),
 			onClose: () => this.clearModal("sessions"),

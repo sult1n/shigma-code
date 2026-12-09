@@ -380,6 +380,7 @@ async function main(): Promise<void> {
 		onAskEvent: (event) => handleAskEvent(event),
 		onSessionChanged: (summary) => void loadSession(summary),
 		isGenerating: () => isBusy(),
+		abortGeneration,
 		onModelsChanged: async () => {
 			await watchdog?.restart();
 		},
@@ -610,8 +611,23 @@ async function main(): Promise<void> {
 		shutdown(0);
 	}
 
+	/** Прервать активный ход и дождаться, пока isBusy() сбросится. */
+	async function abortGeneration(): Promise<void> {
+		if (!isBusy()) return;
+		cancelWork();
+		const deadline = Date.now() + 3_000;
+		while (isBusy() && Date.now() < deadline) {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+	}
+
 	function cancelWork(): void {
 		lastEsc = 0;
+		// Forwarded slash-command мог оставить флаг навсегда: после abort
+		// isBusy() обязан сброситься, иначе смена сессии залочена.
+		forwardingCommand = false;
+		forwardedCommandId = undefined;
+		earlyCommandResult = undefined;
 		endGeneration();
 		// Abort не гарантирует thinking_end от omp: закрываем открытые блоки
 		// сами, иначе тикер Thinking продолжает идти после остановки.
@@ -947,8 +963,10 @@ async function main(): Promise<void> {
 				app.setNotice(`/${name}: not supported`);
 				return;
 			case "new": {
+				// Смена сессии всегда безопасна: сначала abort и сброс таймеров.
+				await abortGeneration();
 				if (isBusy()) {
-					app.setNotice("Wait for the current response or press Esc to cancel");
+					app.setNotice("Current turn did not stop; press Esc and retry");
 					return;
 				}
 				try {

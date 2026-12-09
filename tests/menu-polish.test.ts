@@ -83,7 +83,10 @@ test("menu polish: session filter uses neutral bg while the selected row keeps u
 		const filterRow = screen.findIndex((line) => line.includes("> filter..."));
 		const selectedRow = screen.findIndex((line, index) => index > filterRow && line.includes("▸"));
 		assert.ok(filterRow > 0 && selectedRow > filterRow, text);
-		assert.equal(await app.bgAt(filterRow, 4), BG, `filter row must use the neutral background:\n${text}`);
+		// Полоса фильтра — собственный mix(bg,userBg), отличный и от --bg,
+		// и от выбранной строки.
+		assert.notEqual(await app.bgAt(filterRow, 4), BG, `filter row must be visibly banded:\n${text}`);
+		assert.notEqual(await app.bgAt(filterRow, 4), USER_BG, `filter row must not become the selection:\n${text}`);
 		assert.equal(await app.bgAt(selectedRow, 4), USER_BG, `selected row must keep userBg:\n${text}`);
 		assert.notEqual(await app.bgAt(filterRow, 4), await app.bgAt(selectedRow, 4), text);
 		// Дата не должна ломаться middle-ellipsis из-за неверной ширины body.

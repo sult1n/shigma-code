@@ -31,8 +31,10 @@ export type SessionPickerModalOptions = {
 	onClose?: () => void;
 	/** Не закрывать список после переключения сессии. */
 	keepOpen?: boolean;
-	/** true, пока идёт генерация; переключение/новая сессия не теряют ответ. */
+	/** true, пока идёт генерация. */
 	isGenerating?: () => boolean;
+	/** Прервать текущий ход перед сменой сессии, чтобы не залочить UI. */
+	abortGeneration?: () => Promise<void>;
 };
 
 function previewSession(item: PickerItem): PreviewData | undefined {
@@ -173,9 +175,20 @@ export class SessionPickerModal extends ModalPicker {
 		return false;
 	}
 
+	/** Остановить активный ход; false — он всё ещё не завершился. */
+	private async stopIfBusy(): Promise<boolean> {
+		if (!this.sessionOptions.isGenerating?.()) return true;
+		this.setFooter("stopping current turn…");
+		await this.sessionOptions.abortGeneration?.();
+		for (let attempt = 0; attempt < 100 && this.sessionOptions.isGenerating?.(); attempt += 1) {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+		return !this.sessionOptions.isGenerating?.();
+	}
+
 	private async newSession(): Promise<void> {
-		if (this.sessionOptions.isGenerating?.()) {
-			this.setFooter("Wait for the current response or press Esc to cancel");
+		if (!(await this.stopIfBusy())) {
+			this.setFooter("Current turn did not stop; press Esc and retry");
 			return;
 		}
 		this.busy = true;
@@ -197,6 +210,10 @@ export class SessionPickerModal extends ModalPicker {
 	}
 
 	private async forkSession(): Promise<void> {
+		if (!(await this.stopIfBusy())) {
+			this.setFooter("Current turn did not stop; press Esc and retry");
+			return;
+		}
 		this.busy = true;
 		this.setFooter("forking session…");
 		try {
@@ -226,8 +243,8 @@ export class SessionPickerModal extends ModalPicker {
 		this.confirmingDelete = undefined;
 		if (!summary) return;
 		const wasActive = this.currentFile === summary.path;
-		if (wasActive && this.sessionOptions.isGenerating?.()) {
-			this.setFooter("Wait for the current response or press Esc to cancel");
+		if (wasActive && !(await this.stopIfBusy())) {
+			this.setFooter("Current turn did not stop; press Esc and retry");
 			return;
 		}
 		try {
@@ -259,8 +276,8 @@ export class SessionPickerModal extends ModalPicker {
 
 	private async activateItem(item: PickerItem): Promise<void> {
 		if (this.busy) return;
-		if (this.sessionOptions.isGenerating?.()) {
-			this.setFooter("Wait for the current response or press Esc to cancel");
+		if (!(await this.stopIfBusy())) {
+			this.setFooter("Current turn did not stop; press Esc and retry");
 			return;
 		}
 		if (this.mode === "fallback") {

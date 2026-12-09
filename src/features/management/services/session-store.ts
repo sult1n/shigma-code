@@ -67,10 +67,8 @@ export function canonicalPath(path: string): string {
  * Bucket рабочей директории по правилам omp:
  * `-<relative>` под home, `-tmp-<relative>` под temp, иначе `--<encoded-absolute>--`.
  */
-export function encodeSessionCwd(cwd: string, home = homedir(), tempRoot = tmpdir()): string {
-	const canonical = canonicalPath(cwd);
-	const homeCanonical = canonicalPath(home);
-	const tempCanonical = canonicalPath(tempRoot);
+function encodeSessionCwdWith(cwd: string, homeCanonical: string, tempCanonical: string): string {
+	const canonical = cwd;
 	const under = (base: string): string | undefined => {
 		const rel = relative(base, canonical);
 		if (rel === "") return "";
@@ -85,6 +83,28 @@ export function encodeSessionCwd(cwd: string, home = homedir(), tempRoot = tmpdi
 	if (tempRel !== undefined) return `-tmp-${encodeRelative(tempRel)}`;
 	const absolute = canonical.replace(/^[\\/]+/, "").replace(/[\\/]+$/, "");
 	return `--${absolute.replace(/[\\/:]+/g, "-")}--`;
+}
+
+/** Bucket по каноническому (realpath) пути. */
+export function encodeSessionCwd(cwd: string, home = homedir(), tempRoot = tmpdir()): string {
+	return encodeSessionCwdWith(canonicalPath(cwd), canonicalPath(home), canonicalPath(tempRoot));
+}
+
+/**
+ * Bucket по «сырому» (resolved, но не realpath) пути. omp может писать сессию
+ * в bucket симлинка, а мы искать в bucket realpath — тогда сессия «пропадает».
+ */
+export function encodeSessionCwdRaw(cwd: string, home = homedir(), tempRoot = tmpdir()): string {
+	return encodeSessionCwdWith(resolve(cwd), canonicalPath(home), canonicalPath(tempRoot));
+}
+
+/** Все bucket'ы, в которых omp мог сохранить сессию этого cwd. */
+export function sessionDirCandidates(cwd: string, sessionsRoot = defaultSessionsRoot(), home = homedir()): string[] {
+	const dirs = new Set<string>([
+		join(sessionsRoot, encodeSessionCwd(cwd, home)),
+		join(sessionsRoot, encodeSessionCwdRaw(cwd, home)),
+	]);
+	return [...dirs];
 }
 
 /** Директория сессий для cwd. */
@@ -361,7 +381,17 @@ export function indexSessions(options: SessionIndexOptions = {}): SessionSummary
 	if (options.all || !options.cwd) {
 		files = walkBuckets(root, limit * 4);
 	} else {
-		files = listJsonl(sessionDirForCwd(options.cwd, root));
+		// realpath и исходный путь могут дать разные bucket'ы (симлинки,
+		// относительный cwd). Читаем оба, файлы дедуплицируем по пути.
+		const seen = new Set<string>();
+		files = [];
+		for (const dir of sessionDirCandidates(options.cwd, root)) {
+			for (const file of listJsonl(dir)) {
+				if (seen.has(file)) continue;
+				seen.add(file);
+				files.push(file);
+			}
+		}
 	}
 	const summaries: SessionSummary[] = [];
 	for (const file of files) {

@@ -144,7 +144,8 @@ test("/sessions 1 item: compact body and no gap before composer", { timeout: 90_
 		const filterRow = screen.findIndex((line) => line.includes("> filter..."));
 		const selectedRow = screen.findIndex((line, index) => index > filterRow && line.includes("▸"));
 		assert.ok(filterRow > 0 && selectedRow > filterRow, screen.join("\n"));
-		assert.equal(await app.bgAt(filterRow, 4), 0x111111, `filter row must use neutral bg:\n${screen.join("\n")}`);
+		assert.notEqual(await app.bgAt(filterRow, 4), 0x111111, `filter row must be separately banded:\n${screen.join("\n")}`);
+		assert.notEqual(await app.bgAt(filterRow, 4), 0x3e3e3e, `filter row must not become the selection:\n${screen.join("\n")}`);
 		assert.equal(await app.bgAt(selectedRow, 4), 0x3e3e3e, `selected row must use userBg:\n${screen.join("\n")}`);
 		await assertComposerSurface(app, screen, "↑/↓ select");
 	} finally {

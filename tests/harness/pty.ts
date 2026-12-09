@@ -94,6 +94,10 @@ export type BootOptions = {
 	/** Масштаб задержек mock-сессии (1 = как в приложении). */
 	delayScale?: number;
 	extraEnv?: NodeJS.ProcessEnv;
+	/** Дополнительные argv приложения (например `--continue`). */
+	args?: string[];
+	/** false — запустить настоящий omp вместо --mock. */
+	mock?: boolean;
 };
 
 export type PtySession = {
@@ -193,7 +197,9 @@ export function startPty(options: BootOptions): PtySession {
 	let cols = options.cols;
 	let rows = options.rows;
 	const configRoot = mkdtempSync(join(tmpdir(), "shigma-e2e-"));
-	const appLine = `stty rows ${rows} cols ${cols} 2>/dev/null; node --experimental-ffi --experimental-strip-types src/main.ts --mock --cwd ${options.cwd}`;
+	const mockFlag = options.mock === false ? "" : "--mock ";
+	const extraArgs = options.args?.length ? ` ${options.args.join(" ")}` : "";
+	const appLine = `stty rows ${rows} cols ${cols} 2>/dev/null; node --experimental-ffi --experimental-strip-types src/main.ts ${mockFlag}--cwd ${options.cwd}${extraArgs}`;
 	const child: ChildProcess = spawn("script", ["-qf", "/dev/null", "-c", appLine], {
 		cwd: options.cwd,
 		// Своя process group: close() убивает и `script`, и дочерний node,

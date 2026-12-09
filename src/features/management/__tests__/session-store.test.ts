@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
 	encodeSessionCwd,
+	encodeSessionCwdRaw,
 	indexSessions,
 	openSessionSafely,
 	readSessionMessages,
@@ -199,6 +200,30 @@ test("sessions: readSessionMessages читает длинную историю >
 		assert.equal((history.messages[0] as { role?: string }).role, "user");
 		assert.equal((history.messages[349] as { role?: string }).role, "assistant");
 		assert.ok(history.warnings.some((warning) => warning.includes("malformed")));
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("indexSessions находит сессию из bucket симлинка, а не только realpath", () => {
+	const root = temp("shigma-symlink");
+	try {
+		const real = join(root, "real-project");
+		const link = join(root, "link-project");
+		mkdirSync(real, { recursive: true });
+		symlinkSync(real, link, "dir");
+		const sessionsRoot = join(root, "sessions");
+		// omp запущен из симлинка и пишет в «сырой» bucket.
+		const rawBucket = join(sessionsRoot, encodeSessionCwdRaw(link));
+		mkdirSync(rawBucket, { recursive: true });
+		writeFileSync(
+			join(rawBucket, "s1.jsonl"),
+			sessionLines({ id: "s1", cwd: link, prompt: "symlinked session", model: "demo/model" }),
+		);
+		const found = indexSessions({ sessionsRoot, cwd: link });
+		assert.equal(found.length, 1, "session from the symlink bucket must be visible");
+		assert.equal(found[0]?.id, "s1");
+		assert.equal(found[0]?.messageCount > 0, true);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

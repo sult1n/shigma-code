@@ -506,14 +506,16 @@ function tableCellWidth(cell: string): number {
 	return displayWidth(parseInlineMarkdown(cell).map((token) => token.text).join(""));
 }
 
+function tableBorder(widths: readonly number[], left: string, middle: string, right: string, colors: ThemeColors): LinePart[] {
+	const spans = widths.map((width) => "─".repeat(width + 2)).join(middle);
+	return [{ text: `${left}${spans}${right}`, fg: colors.rule }];
+}
+
 function renderTableRow(cells: readonly string[], widths: readonly number[], colors: ThemeColors, header: boolean): LinePart[] {
-	const parts: LinePart[] = [];
+	const parts: LinePart[] = [{ text: "│", fg: colors.rule }];
 	cells.forEach((cell, index) => {
-		if (index > 0) {
-			parts.push({ text: " ", fg: colors.dim });
-			parts.push({ text: "│", fg: colors.dim });
-			parts.push({ text: " ", fg: colors.dim });
-		}
+		if (index > 0) parts.push({ text: "│", fg: colors.rule });
+		parts.push({ text: " ", fg: colors.rule });
 		const tokens = parseInlineMarkdown(cell);
 		const used = displayWidth(tokens.map((token) => token.text).join(""));
 		for (const token of tokens) {
@@ -525,18 +527,30 @@ function renderTableRow(cells: readonly string[], widths: readonly number[], col
 		}
 		const pad = Math.max(0, (widths[index] ?? used) - used);
 		if (pad > 0) parts.push({ text: " ".repeat(pad), fg: colors.fg, ...(header ? { bold: true } : {}) });
+		parts.push({ text: " ", fg: colors.rule });
 	});
+	parts.push({ text: "│", fg: colors.rule });
 	return parts;
 }
 
-/** Отрисовать таблицу: колонки выровнены, разделитель — dim `│`, шапка жирная. */
+/**
+ * Отрисовать таблицу сеткой, как в макете: внешняя рамка, разделитель шапки
+ * и `│` между колонками. Никаких сырых `|---|` в ленте.
+ */
 export function renderMarkdownTable(rows: readonly (readonly string[])[], colors: ThemeColors): LinePart[][] {
 	const columnCount = Math.max(1, ...rows.map((row) => row.length));
 	const normalized = rows.map((row) => Array.from({ length: columnCount }, (_, index) => row[index] ?? ""));
 	const widths = Array.from({ length: columnCount }, (_, column) =>
 		Math.max(1, ...normalized.map((row) => tableCellWidth(row[column] ?? ""))),
 	);
-	return normalized.map((row, index) => renderTableRow(row, widths, colors, index === 0));
+	const out: LinePart[][] = [];
+	out.push(tableBorder(widths, "┌", "┬", "┐", colors));
+	normalized.forEach((row, index) => {
+		out.push(renderTableRow(row, widths, colors, index === 0));
+		if (index === 0) out.push(tableBorder(widths, "├", "┼", "┤", colors));
+	});
+	out.push(tableBorder(widths, "└", "┴", "┘", colors));
+	return out;
 }
 
 /** Строка — элемент маркированного или нумерованного списка. */
@@ -755,6 +769,18 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 			case "user": {
 				pushSpacer(lines);
 				const bodyWidth = Math.max(1, textWidth - 4);
+				// Плашка юзера: по одной строке фона сверху и снизу, как в макете.
+				const platePad = (): ViewLine => ({
+					parts: [],
+					text: "",
+					gutter: 0,
+					selectable: false,
+					softWrap: false,
+					blockId: block.id,
+					kind: "user",
+					bg: colors.userBg,
+				});
+				lines.push(platePad());
 				const logical = block.text.split("\n");
 				logical.forEach((source, index) => {
 					for (const [segmentIndex, segment] of wrapWordSegments(source, bodyWidth).entries()) {
@@ -775,6 +801,7 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 						});
 					}
 				});
+				lines.push(platePad());
 				break;
 			}
 			case "thinking": {
@@ -848,8 +875,9 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 						pushSpacer(lines);
 						return;
 					}
-					const prefix: LinePart = { text: firstContent ? "● " : "  ", fg: colors.fg };
-					firstContent = false;
+					const border = /^[┌├└]/.test(parts[0]?.text ?? "");
+					const prefix: LinePart = { text: firstContent && !border ? "● " : "  ", fg: colors.fg };
+					if (!border) firstContent = false;
 					addWrapped(lines, [prefix, ...parts], {
 						width: textWidth - 2,
 						gutter: 2,

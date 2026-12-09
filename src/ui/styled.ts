@@ -14,6 +14,27 @@ export function color(hex: string): RGBA {
 	return value;
 }
 
+/**
+ * Смешать два `#rrggbb`-цвета. Терминал не умеет alpha, поэтому
+ * полупрозрачные полосы (queue strips, filter) считаем заранее.
+ */
+export function mixHex(base: string, overlay: string, weight: number): string {
+	const parse = (hex: string): [number, number, number] => {
+		const clean = hex.replace("#", "");
+		const full = clean.length === 3 ? clean.split("").map((char) => char + char).join("") : clean;
+		return [
+			parseInt(full.slice(0, 2), 16) || 0,
+			parseInt(full.slice(2, 4), 16) || 0,
+			parseInt(full.slice(4, 6), 16) || 0,
+		];
+	};
+	const [br, bg, bb] = parse(base);
+	const [or, og, ob] = parse(overlay);
+	const t = Math.max(0, Math.min(1, weight));
+	const channel = (b: number, o: number) => Math.round(b + (o - b) * t).toString(16).padStart(2, "0");
+	return `#${channel(br, or)}${channel(bg, og)}${channel(bb, ob)}`;
+}
+
 /** Пробелы с явным bg: при bg-фоне меню diff-рендер иначе оставляет старые глифы. */
 export function opaqueParts(parts: readonly Part[], background: string): Part[] {
 	const out: Part[] = [];
