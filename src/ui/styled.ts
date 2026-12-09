@@ -1,7 +1,7 @@
 /** Сборка StyledText из частей — единственный способ красить текст в OpenTUI. */
 import { RGBA, StyledText, TextAttributes } from "@opentui/core";
 
-export type Part = { text: string; fg?: string; bg?: string; bold?: boolean };
+export type Part = { text: string; fg?: string; bg?: string; bold?: boolean; underline?: boolean };
 
 /** RGBA.fromHex требует #rrggbb; кэшируем, чтобы не парсить на каждый кадр. */
 const cache = new Map<string, RGBA>();
@@ -35,7 +35,9 @@ export function styled(parts: readonly Part[]): StyledText {
 			text: part.text,
 			fg: part.fg ? color(part.fg) : undefined,
 			bg: part.bg ? color(part.bg) : undefined,
-			attributes: part.bold ? TextAttributes.BOLD : TextAttributes.NONE,
+			attributes:
+				(part.bold ? TextAttributes.BOLD : TextAttributes.NONE) |
+				(part.underline ? TextAttributes.UNDERLINE : TextAttributes.NONE),
 		}));
 	return new StyledText(chunks);
 }

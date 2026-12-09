@@ -2,7 +2,7 @@
  * `extension_ui_request`: select, confirm, input, editor, ask, form, presentation.
  * Все диалоги живут в общей нижней шторке; `ask`/`form` — в AskSheet.
  */
-import type { CliRenderer, KeyEvent } from "@opentui/core";
+import type { CliRenderer, KeyEvent, PasteEvent } from "@opentui/core";
 import type { ExtensionUiRequest, ExtensionUiResponse, PickerItem, ThemeTokens } from "../types.ts";
 import { buildUiResponse, presentationText, type UiDialogResult } from "../services/extension-ui.ts";
 import { AskSheet } from "./ask-sheet.ts";
@@ -159,6 +159,14 @@ export class ExtensionDialogModal {
 		if (this.askSheet) return this.askSheet.handleKey(key);
 		if (this.input) return this.input.handleKey(key);
 		if (this.picker) return this.picker.handleKey(key);
+		return false;
+	}
+
+	handlePaste(event: PasteEvent): boolean {
+		if (this.closed) return false;
+		if (this.askSheet) return this.askSheet.handlePaste(event);
+		if (this.input) return this.input.handlePaste(event);
+		if (this.picker) return this.picker.handlePaste(event);
 		return false;
 	}
 

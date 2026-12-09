@@ -89,3 +89,9 @@ test("shell_result обновляет строку тулза, toggleDock пер
 	state = toggleDock(state);
 	assert.equal(state.dockExpanded, true);
 });
+
+test("dock: task/subagent jobs не попадают в bg job", async () => {
+	const { isRealBackgroundJob } = await import("../src/format/dock.ts");
+	assert.equal(isRealBackgroundJob({ id: "b", command: "npm test", status: "running", startedAt: 1, type: "bash" }), true);
+	assert.equal(isRealBackgroundJob({ id: "t", command: "task", status: "running", startedAt: 1, type: "task" }), false);
+});

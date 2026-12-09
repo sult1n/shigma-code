@@ -2,10 +2,11 @@
  * Compact add-model form over `/models`: provider, id, base URL, key/env,
  * context window and reasoning. Writes through ModelConfigStore.
  */
-import type { CliRenderer, KeyEvent } from "@opentui/core";
+import type { CliRenderer, KeyEvent, PasteEvent } from "@opentui/core";
 import type { AddModelInput } from "../services/model-config.ts";
 import type { ThemeTokens } from "../types.ts";
 import { ModalFrame, type RowView } from "./frame.ts";
+import { pasteText } from "../../../format/paste.ts";
 
 export type ModelFormOptions = {
 	initialProvider?: string;
@@ -97,6 +98,18 @@ export class ModelFormModal extends ModalFrame {
 		return false;
 	}
 
+	handlePaste(event: PasteEvent): boolean {
+		if (this.closed) return false;
+		if (this.busy) return true;
+		const field = FIELDS[this.active]!.key;
+		if (field === "reasoning") return true;
+		const text = pasteText(event.bytes);
+		if (!text) return true;
+		this.values[field] += text;
+		this.render();
+		return true;
+	}
+
 	private input(): AddModelInput {
 		const contextWindow = this.values.contextWindow.trim();
 		return {
@@ -128,6 +141,10 @@ export class ModelFormModal extends ModalFrame {
 		this.closed = true;
 		this.destroy();
 		this.formOptions.onCancel();
+	}
+
+	protected requestClose(): void {
+		this.cancel();
 	}
 
 	protected render(): void {

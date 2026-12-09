@@ -26,7 +26,24 @@ export class TransportProxy implements RpcTransport {
 	}
 
 	send(command: Parameters<RpcTransport["send"]>[0]): void {
-		this.target?.send(command);
+		if (!this.target) {
+			// Не копим команды до таймаута: пока omp перезапускается, RpcActions
+			// должен сразу получить ошибку и показать её в модалке.
+			const id = typeof command.id === "string" ? command.id : undefined;
+			if (id) {
+				const frame: RpcFrame = {
+					type: "response",
+					id,
+					command: String(command.type),
+					success: false,
+					error: { message: "RPC is restarting" },
+					code: "transport_offline",
+				};
+				for (const listener of this.listeners) listener(frame);
+			}
+			return;
+		}
+		this.target.send(command);
 	}
 
 	subscribe(listener: Parameters<RpcTransport["subscribe"]>[0]): () => void {

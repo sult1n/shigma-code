@@ -150,3 +150,23 @@ test("omp retry_fallback_applied: событие доходит до UI", () => 
 	assert.equal(fallback.to, "openai/gpt-4o-mini");
 	assert.equal(fallback.reason, "overloaded");
 });
+
+test("omp async job: startedAt не сбрасывается на каждом update", () => {
+	const { events, dispatch } = fakeBackend();
+	const partial = (text: string) => ({
+		type: "tool_execution_update",
+		toolCallId: "call-1",
+		toolName: "bash",
+		args: { command: "npm test -- --watch" },
+		partialResult: {
+			content: [{ type: "text", text }],
+			details: { async: { state: "running", jobId: "job-1", type: "bash" } },
+		},
+	});
+	dispatch(partial("one"));
+	dispatch(partial("two"));
+	const jobs = events.filter((event) => event.type === "job_update") as Extract<BackendEvent, { type: "job_update" }>[];
+	assert.equal(jobs.length, 2);
+	assert.equal(jobs[0]!.job.startedAt, jobs[1]!.job.startedAt);
+	assert.equal(jobs[1]!.job.output, "two");
+});

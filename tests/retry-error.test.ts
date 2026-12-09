@@ -50,7 +50,7 @@ test("PTY: сообщение во время retry ставится в очер
 
 		await app.type("queued while retrying");
 		await app.key("enter");
-		const screen = await app.waitForText("Queued — will send after this turn", 4_000);
+		const screen = await app.waitForText("[queue] > queued while retrying", 4_000);
 		assert.ok(!screen.some((line) => line.includes("Agent is already processing")), screen.join("\n"));
 	} finally {
 		await app.close();

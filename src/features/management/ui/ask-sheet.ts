@@ -6,7 +6,7 @@
  *  - `method:"ask"` + `questions[]` (extension `ui.askDialog`);
  *  - `method:"form"` + HTML `<form>` (встроенный тул `ask`).
  */
-import type { CliRenderer, KeyEvent, MouseEvent } from "@opentui/core";
+import type { CliRenderer, KeyEvent, MouseEvent, PasteEvent } from "@opentui/core";
 import type {
 	AskAnswer,
 	AskQuestion,
@@ -15,6 +15,7 @@ import type {
 } from "../types.ts";
 import { ModalFrame, type RowView } from "./frame.ts";
 import { padEnd, styled } from "./styled.ts";
+import { pasteText } from "../../../format/paste.ts";
 import {
 	buildFormData,
 	parseAskForm,
@@ -263,6 +264,24 @@ export class AskSheet extends ModalFrame {
 		return true;
 	}
 
+	handlePaste(event: PasteEvent): boolean {
+		if (this.closed || this.responded) return false;
+		const text = pasteText(event.bytes);
+		if (!text) return true;
+		if (this.isReview()) return true;
+		if (this.mode === "custom" || this.mode === "note") {
+			this.buffer += text;
+			this.render();
+			return true;
+		}
+		const question = this.questions[this.index];
+		if (question && question.options.length === 0) {
+			this.draft(question).customText += text;
+			this.render();
+		}
+		return true;
+	}
+
 	destroy(): void {
 		this.closed = true;
 		super.destroy();
@@ -482,6 +501,10 @@ export class AskSheet extends ModalFrame {
 		this.closed = true;
 		this.destroy();
 		this.askOptions.onCancel();
+	}
+
+	protected requestClose(): void {
+		this.cancel();
 	}
 
 	// ── отрисовка ────────────────────────────────────────────────────────────

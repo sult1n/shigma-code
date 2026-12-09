@@ -33,7 +33,12 @@ function runningAgents(agents: readonly SubagentInfo[]): SubagentInfo[] {
 }
 
 function runningJobs(jobs: readonly JobInfo[]): JobInfo[] {
-	return jobs.filter((job) => job.status === "running");
+	return jobs.filter((job) => job.status === "running" && isRealBackgroundJob(job));
+}
+
+/** task/subagent-джобы принадлежат agents, а не вкладке bg job. */
+export function isRealBackgroundJob(job: JobInfo): boolean {
+	return job.type !== "task";
 }
 
 function seconds(ms: number): string {

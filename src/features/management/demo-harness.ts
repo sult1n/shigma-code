@@ -33,6 +33,7 @@ import {
 } from "./index.ts";
 import { styled } from "./ui/styled.ts";
 import { setSheetHost } from "./ui/sheet.ts";
+import { pasteText } from "../../format/paste.ts";
 import { BoxRenderable, TextRenderable } from "@opentui/core";
 
 type Args = {
@@ -525,6 +526,19 @@ async function main(): Promise<void> {
 		renderer.requestRender();
 	};
 	renderInput();
+
+	renderer.keyInput.on("paste", (event) => {
+		event.preventDefault();
+		event.stopPropagation();
+		if (controller.handlePaste(event)) {
+			controller.setInputText(input);
+			return;
+		}
+		input += pasteText(event.bytes);
+		renderInput();
+		controller.setInputText(input);
+		controller.onInputChanged(input);
+	});
 
 	renderer.keyInput.on("keypress", (key: KeyEvent) => {
 		if (process.env.SHIGMA_DEMO_DEBUG) {

@@ -236,6 +236,24 @@ function activityScript(): Step[] {
 				},
 			},
 		},
+		...(process.env.SHIGMA_MOCK_3AGENTS === "1"
+			? [{
+				delay: 30,
+				event: {
+					type: "subagent_update" as const,
+					agent: {
+						id: "a3",
+						name: "ModelUiPath",
+						role: "ui",
+						status: "running" as const,
+						action: "Reading src/features/management/ui/modal-picker.ts",
+						tools: 2,
+						startedAt: Date.now() - 4_000,
+						logs: ["● Read src/features/management/ui/modal-picker.ts", '● Grep "set_model" in src'],
+					},
+				},
+			}]
+			: []),
 		{
 			delay: 40,
 			event: {
@@ -312,6 +330,9 @@ function activityScript(): Step[] {
 		},
 		{ delay: 10_500, event: { type: "subagent_update", agent: { id: "a1", name: "explore", role: "explore", status: "done", action: "finished", tools: 9, startedAt: Date.now() - 24_000, logs: ["✓ subagent audit complete"] } } },
 		{ delay: 11_000, event: { type: "subagent_update", agent: { id: "a2", name: "coder", role: "coder", status: "done", action: "finished", tools: 7, startedAt: Date.now() - 19_000, logs: ["✓ tests updated"] } } },
+		...(process.env.SHIGMA_MOCK_3AGENTS === "1"
+			? [{ delay: 11_200, event: { type: "subagent_update" as const, agent: { id: "a3", name: "ModelUiPath", role: "ui", status: "done" as const, action: "finished", tools: 3, startedAt: Date.now() - 14_000, logs: ["✓ picker checked"] } } }]
+			: []),
 		{ delay: 11_500, event: { type: "job_update", job: { id: "job-1", command: "npm test -- --watch", status: "done", startedAt: Date.now() - 32_000, type: "bash", cancellable: false, output: "all green" } } },
 		{ delay: 12_000, event: { type: "assistant_start", id: "a-audit", at: Date.now() } },
 		{ delay: 12_100, event: { type: "assistant_text", id: "a-audit", delta: "Subagents finished. Queue strips and the tabbed inspector are ready." } },
@@ -643,6 +664,13 @@ export class MockBackend implements Backend {
 		const listeners = new Set<(frame: Record<string, unknown>) => void>();
 		let fresh = false;
 		let mockContextUsed = 1200;
+		let mockThinking = "high";
+		let currentModel = {
+			provider: "demo",
+			id: "demo-model",
+			name: "Demo Model",
+			contextWindow: 128_000,
+		};
 		let compactCounter = 0;
 		const emit = (frame: Record<string, unknown>) => {
 			for (const listener of listeners) listener(frame);
@@ -661,7 +689,7 @@ export class MockBackend implements Backend {
 								provider: "demo",
 								id: "demo-model",
 								name: "Demo Model",
-								current: true,
+								current: currentModel.id === "demo-model",
 								thinking: ["off", "low", "high"],
 								contextWindow: 128000,
 								source: "built-in catalog",
@@ -671,6 +699,7 @@ export class MockBackend implements Backend {
 								provider: "demo",
 								id: "alt-model",
 								name: "Alt Model",
+								current: currentModel.id === "alt-model",
 								thinking: ["off", "medium"],
 								contextWindow: 256000,
 								source: "~/.omp/agent/models.yml",
@@ -683,10 +712,15 @@ export class MockBackend implements Backend {
 					return;
 				case "get_state":
 					reply({
-						model: { provider: "demo", id: "demo-model", name: "Demo Model" },
-						thinkingLevel: "high",
+						model: {
+							provider: currentModel.provider,
+							id: currentModel.id,
+							name: currentModel.name,
+							contextWindow: currentModel.contextWindow,
+						},
+						thinkingLevel: mockThinking,
 						thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"],
-						contextUsage: { tokens: mockContextUsed, contextWindow: 128_000 },
+						contextUsage: { tokens: mockContextUsed, contextWindow: currentModel.contextWindow },
 						autoCompactionEnabled: true,
 						sessionId: fresh ? "mock-new-session" : "mock-demo-session",
 						sessionFile: fresh
@@ -795,8 +829,35 @@ export class MockBackend implements Backend {
 					fresh = false;
 					reply({});
 					return;
-				case "set_thinking_level":
-				case "set_model":
+				case "set_thinking_level": {
+					if (typeof command.level === "string") mockThinking = command.level;
+					reply({});
+					backend.emit({ type: "state_update", state: { thinkingLevel: mockThinking } });
+					return;
+				}
+				case "set_model": {
+					const provider = typeof command.provider === "string" ? command.provider : currentModel.provider;
+					const id = typeof command.modelId === "string" ? command.modelId : currentModel.id;
+					const seekingAlt = provider === "demo" && id === "alt-model";
+					currentModel = {
+						provider,
+						id,
+						name: seekingAlt ? "Alt Model" : id,
+						contextWindow: seekingAlt ? 256_000 : 128_000,
+					};
+					if (typeof command.thinkingLevel === "string") mockThinking = command.thinkingLevel;
+					reply({});
+					backend.emit({
+						type: "state_update",
+						state: {
+							model: `${provider}/${id}`,
+							thinkingLevel: mockThinking,
+							contextUsed: mockContextUsed,
+							contextWindow: currentModel.contextWindow,
+						},
+					});
+					return;
+				}
 				case "fork":
 					reply({});
 					return;

@@ -43,19 +43,9 @@ async function tabLine(app: PtySession, needle: string): Promise<{ row: number; 
  * вкладку, поэтому инспектор остаётся раскрытым.
  */
 async function openTab(app: PtySession, needle: string): Promise<string[]> {
-	let tab = await tabLine(app, needle);
+	const tab = await tabLine(app, needle);
 	await app.click(tab.col + 1, tab.row + 1);
-	let screen = await app.waitFor((lines) => lines.some((line) => line.includes("▾ collapse")), 10_000);
-	// Клик мог попасть в уже активную вкладку и только раскрыть панель;
-	// тогда повторный клик по нужной вкладке переключит её без сворачивания.
-	const row = screen.findIndex((line) => line.includes(needle) && line.includes("▾ collapse"));
-	const line = screen[row] ?? "";
-	if (row >= 0 && !line.slice(0, line.indexOf(needle)).includes("▍")) {
-		tab = { row, col: line.indexOf(needle), line };
-		await app.click(tab.col + 1, tab.row + 1);
-		screen = await app.waitFor((lines) => lines.some((line) => line.includes("▾ collapse")), 10_000);
-	}
-	return screen;
+	return app.waitFor((lines) => lines.some((line) => line.includes("▾ collapse")), 10_000);
 }
 
 async function clickInline(app: PtySession, lineNeedle: string, needle: string, offset = 0): Promise<void> {

@@ -9,6 +9,7 @@ import {
 	type CliRenderer,
 	type KeyEvent,
 	type MouseEvent,
+	type PasteEvent,
 	type Renderable,
 } from "@opentui/core";
 import type { ThemeTokens } from "../types.ts";
@@ -143,7 +144,7 @@ export class ModalFrame {
 			wrapMode: "none",
 			selectable: false,
 		});
-		this.closeText.onMouseDown = () => this.options.onClose?.();
+		this.closeText.onMouseDown = () => this.requestClose();
 		this.titleWrap.add(this.header);
 		this.titleWrap.add(this.subtitleText);
 		this.headerRow.add(this.titleWrap);
@@ -273,11 +274,17 @@ export class ModalFrame {
 		return Math.max(1, this.maxSheetHeight() - chrome);
 	}
 
+	/** Нажатие на `[Esc]` в шапке: подкласс закрывает свою модалку. */
+	protected requestClose(): void {
+		this.options.onClose?.();
+	}
+
 	/**
 	 * Живая смена темы: обновляем статичные узлы рамки и просим подкласс
 	 * перерисовать свои строки текущим `this.theme`.
 	 */
 	setTheme(theme: ThemeTokens): void {
+		if (this.destroyed) return;
 		this.theme = theme;
 		this.root.backgroundColor = theme.bg;
 		this.root.borderColor = theme.accent;
@@ -307,6 +314,7 @@ export class ModalFrame {
 	protected render(): void {}
 
 	setTitle(title: string, subtitle?: string): void {
+		if (this.destroyed) return;
 		this.titleValue = title;
 		this.subtitleValue = subtitle;
 		this.header.content = styled(opaqueParts([{ text: title, fg: this.theme.fg, bold: true }], this.theme.bg));
@@ -318,6 +326,7 @@ export class ModalFrame {
 	}
 
 	setFooter(text: string): void {
+		if (this.destroyed) return;
 		this.footerValue = text;
 		this.footerText.content = text ? styled(opaqueParts([{ text, fg: this.theme.dim }], this.theme.bg)) : "";
 		this.updateFooterRule();
@@ -325,6 +334,7 @@ export class ModalFrame {
 	}
 
 	setFooterRight(text: string): void {
+		if (this.destroyed) return;
 		this.footerRightValue = text;
 		this.footerRightText.content = text
 			? styled(opaqueParts([{ text: `  ${text}`, fg: this.theme.muted }], this.theme.bg))
@@ -333,6 +343,7 @@ export class ModalFrame {
 	}
 
 	setStatus(text: string): void {
+		if (this.destroyed) return;
 		const value = text.trim();
 		this.statusValue = value;
 		this.statusText.content = value ? styled(opaqueParts([{ text: value, fg: this.theme.accent }], this.theme.bg)) : "";
@@ -342,6 +353,7 @@ export class ModalFrame {
 
 	/** Текст правой подписи шапки, например `[Esc skip]`. */
 	setCloseLabel(text: string): void {
+		if (this.destroyed) return;
 		this.closeLabelValue = text;
 		this.closeText.content = styled(opaqueParts([{ text, fg: this.theme.dim }], this.theme.bg));
 		this.requestRender();
@@ -352,6 +364,7 @@ export class ModalFrame {
 	 * менять верхнюю границу (`ask`): высота зависит от вопроса, не от выбора.
 	 */
 	setBodyHeight(height: number | "auto"): void {
+		if (this.destroyed) return;
 		if (!this.sheetMode) return;
 		if (height === "auto") {
 			this.fixedBodyHeight = undefined;
@@ -371,6 +384,7 @@ export class ModalFrame {
 
 	/** Полностью заменить строки списка. */
 	setRows(rows: readonly RowView[]): void {
+		if (this.destroyed) return;
 		for (const child of this.body.getChildren()) child.destroy();
 		for (const row of rows) this.body.add(this.buildRow(row));
 		this.updateSheetHeight();
@@ -379,12 +393,14 @@ export class ModalFrame {
 
 	/** Строки правой split-preview. */
 	setPreviewRows(rows: readonly RowView[]): void {
+		if (this.destroyed) return;
 		for (const child of this.previewBox.getChildren()) child.destroy();
 		for (const row of rows) this.previewBox.add(this.buildRow(row));
 		this.requestRender();
 	}
 
 	setSplit(enabled: boolean): void {
+		if (this.destroyed) return;
 		this.splitWanted = enabled;
 		this.applySplit();
 	}
@@ -501,6 +517,11 @@ export class ModalFrame {
 
 	/** Клавиши по умолчанию обрабатывает наследник; база закрывается по Esc. */
 	handleKey(_key: KeyEvent): boolean {
+		return false;
+	}
+
+	/** Bracketed paste по умолчанию не поглощается (нет поля ввода). */
+	handlePaste(_event: PasteEvent): boolean {
 		return false;
 	}
 

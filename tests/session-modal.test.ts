@@ -46,3 +46,27 @@ test("/sessions can be closed and reopened after switching with keepMenusOpen", 
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test("/sessions 140x48: 20 items fill the sheet body without a blank hole", { timeout: 90_000 }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "shigma-modal-tall-"));
+	for (let index = 0; index < 20; index += 1) {
+		session(root, `s${index}`, `2026-12-${String((index % 9) + 1).padStart(2, "0")}T10:${String(index).padStart(2, "0")}:00.000Z`, `Audit session ${index}`);
+	}
+	const app = startPty({ cols: 140, rows: 48, cwd: CWD, delayScale: 0.1, extraEnv: { PI_CODING_AGENT_DIR: root } });
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("/sessions");
+		await app.key("enter");
+		const screen = await app.waitForText("↑/↓ select", 20_000);
+		const footer = screen.findIndex((line) => line.includes("↑/↓ select"));
+		assert.ok(footer > 2, screen.join("\n"));
+		const ruleRow = footer - 1;
+		assert.match(screen[ruleRow] ?? "", /^─{40,}/, screen.join("\n"));
+		const lastRow = screen[ruleRow - 1] ?? "";
+		assert.ok(lastRow.trim().length > 0, `no blank hole under the last session:\n${screen.join("\n")}`);
+		assert.ok(lastRow.includes("Audit session") || lastRow.includes("/"), lastRow);
+	} finally {
+		await app.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});

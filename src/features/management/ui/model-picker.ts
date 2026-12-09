@@ -2,9 +2,8 @@
  * `/model` и `Alt+P`: поиск по каталогу omp, `@`-роли, `←`/`→` — thinking,
  * индикатор текущей модели.
  */
-import { appendFileSync, mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
-import type { CliRenderer, KeyEvent } from "@opentui/core";
+import { join } from "node:path";
+import type { CliRenderer, KeyEvent, PasteEvent } from "@opentui/core";
 import type {
 	ConfiguredThinkingLevel,
 	ModelPickerResult,
@@ -13,10 +12,12 @@ import type {
 	ThemeTokens,
 } from "../types.ts";
 import type { RpcActions } from "../services/rpc-actions.ts";
+import { ModelConfigStore } from "../services/model-config.ts";
 import { ModalPicker, type PreviewData } from "./modal-picker.ts";
 import type { RowView } from "./frame.ts";
 import type { Part } from "./styled.ts";
 import { formatTokens } from "../../../state/metrics.ts";
+import { pasteText } from "../../../format/paste.ts";
 
 export type ModelPickerActions = Pick<
 	RpcActions,
@@ -47,10 +48,12 @@ export class ModelPickerModal extends ModalPicker {
 	private busy = false;
 	private mode: "list" | "add" = "list";
 	private addField = 0;
+	private addError = "";
 	private form = {
 		provider: "local",
 		id: "qwen3-next-80b",
 		url: "http://127.0.0.1:8080/v1",
+		apiKey: "",
 		context: "128k",
 	};
 
@@ -71,7 +74,7 @@ export class ModelPickerModal extends ModalPicker {
 		this.actions = options.actions;
 		this.modalOptions = options;
 		if (options.initialQuery) this.setQuery(options.initialQuery);
-		this.ready = this.bootstrap();
+		this.ready = this.bootstrap().catch((error: unknown) => this.fail(error));
 	}
 
 	private async bootstrap(): Promise<void> {
@@ -94,6 +97,7 @@ export class ModelPickerModal extends ModalPicker {
 		} catch {
 			// каталог недоступен — оставляем то, что дал picker
 		}
+		if (this.isClosed) return;
 		await this.load(this.query);
 	}
 
@@ -102,12 +106,14 @@ export class ModelPickerModal extends ModalPicker {
 		const token = ++this.loadToken;
 		try {
 			const result = await this.actions.getModelPicker(query || undefined, 100);
-			if (token !== this.loadToken) return;
+			// Пикер могли закрыть, пока летел запрос: setItems на разрушенном
+			// дереве ронял процесс OpenTUI.
+			if (token !== this.loadToken || this.isClosed) return;
 			this.result = result;
 			this.setItems(this.toItems(result), { keepSelection: false });
 			this.setFooter("↑/↓ select · Enter use · ←/→ thinking · @role roles · a add · Esc");
 		} catch (error) {
-			if (token !== this.loadToken) return;
+			if (token !== this.loadToken || this.isClosed) return;
 			this.fail(error);
 		}
 	}
@@ -142,6 +148,7 @@ export class ModelPickerModal extends ModalPicker {
 		if (key.name === "a" && !key.ctrl && !key.meta && !key.option) {
 			this.mode = "add";
 			this.addField = 0;
+			this.addError = "";
 			this.render();
 			return true;
 		}
@@ -165,13 +172,16 @@ export class ModelPickerModal extends ModalPicker {
 		if (item.current) {
 			void this.actions
 				.setThinkingLevel(next)
-				.then(() => this.modalOptions.onChanged?.(row, next))
+				.then(() => {
+					if (!this.isClosed) this.modalOptions.onChanged?.(row, next);
+				})
 				.catch((error: unknown) => this.fail(error));
 		}
 		return true;
 	}
 
 	protected render(): void {
+		if (this.isClosed) return;
 		if (this.mode === "add") {
 			this.renderAdd();
 			return;
@@ -208,23 +218,25 @@ export class ModelPickerModal extends ModalPicker {
 	}
 
 	private renderAdd(): void {
-		const labels = ["Provider", "Model ID", "Base URL", "Context"];
-		const values = [this.form.provider, this.form.id, this.form.url, this.form.context];
+		const labels = ["Provider", "Model ID", "Base URL", "API key / env", "Context"];
+		const values = [this.form.provider, this.form.id, this.form.url, this.form.apiKey, this.form.context];
 		const width = Math.max(8, this.innerWidth);
 		const rows: RowView[] = [];
+		// Одна строка на поле: 5 полей + Save должны помещаться в body даже
+		// на 80x24 (шторка не выше 48% экрана).
 		labels.forEach((label, index) => {
 			const active = index === this.addField;
 			rows.push({
 				parts: [
-					{ text: label.padEnd(11), fg: this.theme.muted },
+					{ text: active ? "▸ " : "  ", fg: this.theme.accent, bold: active },
+					{ text: label.padEnd(14), fg: active ? this.theme.fg : this.theme.muted, bold: active },
 					{ text: values[index] ?? "", fg: this.theme.fg, bold: active },
-					{ text: active ? "▏" : "", fg: this.theme.accent },
+					...(active ? [{ text: "▏", fg: this.theme.accent }] : []),
 				],
 				flat: true,
 			});
-			rows.push({ parts: [{ text: "─".repeat(width), fg: active ? this.theme.accent : this.theme.rule }], flat: true });
 		});
-		rows.push({ parts: [{ text: "", fg: this.theme.dim }], flat: true });
+		rows.push({ parts: [{ text: "─".repeat(width), fg: this.theme.rule }], flat: true });
 		rows.push({
 			parts: [
 				{ text: "Save Model", fg: this.theme.accent, bold: true },
@@ -233,7 +245,7 @@ export class ModelPickerModal extends ModalPicker {
 			flat: true,
 		});
 		this.setTitle("Add Model (models.yml)", "save & restart RPC");
-		this.setFooter("Enter next/save · Esc back");
+		this.setFooter(this.addError ? `Error: ${this.addError}` : "Enter next/save · Esc back");
 		this.setFooterRight(this.addPath());
 		this.setRows(rows);
 		this.setSplit(true);
@@ -245,6 +257,18 @@ export class ModelPickerModal extends ModalPicker {
 		this.setBodyHeight(Math.max(1, Math.min(this.maxBodyHeight, Math.max(rows.length, preview.length))));
 	}
 
+	/** В режиме добавления вставка идёт в активное поле формы, не в фильтр. */
+	handlePaste(event: PasteEvent): boolean {
+		if (this.isClosed) return false;
+		if (this.mode !== "add") return super.handlePaste(event);
+		const text = pasteText(event.bytes);
+		if (!text) return true;
+		const keys = ["provider", "id", "url", "apiKey", "context"] as const;
+		this.form[keys[this.addField]!] += text;
+		this.render();
+		return true;
+	}
+
 	private handleAddKey(key: KeyEvent): boolean {
 		if (key.name === "escape") {
 			this.mode = "list";
@@ -252,7 +276,7 @@ export class ModelPickerModal extends ModalPicker {
 			this.render();
 			return true;
 		}
-		const keys = ["provider", "id", "url", "context"] as const;
+		const keys = ["provider", "id", "url", "apiKey", "context"] as const;
 		const field = keys[this.addField]!;
 		if (key.name === "up") {
 			this.addField = Math.max(0, this.addField - 1);
@@ -288,38 +312,50 @@ export class ModelPickerModal extends ModalPicker {
 	}
 
 	private saveModel(): void {
-		const provider = this.form.provider.trim() || "custom";
-		const id = this.form.id.trim() || "custom-model";
-		const url = this.form.url.trim() || "http://127.0.0.1:8080/v1";
-		const context = this.contextWindow();
+		const provider = this.form.provider.trim();
+		const id = this.form.id.trim();
+		const url = this.form.url.trim();
+		const apiKey = this.form.apiKey.trim();
+		const contextRaw = this.form.context.trim();
+		const context = contextRaw ? this.contextWindow() : undefined;
 		const path = this.addPath();
 		try {
-			mkdirSync(dirname(path), { recursive: true });
-			appendFileSync(
-				path,
-				`providers:\n  ${provider}:\n    baseUrl: ${url}\n    models:\n      - id: ${id}\n        contextWindow: ${this.form.context.trim() || "128k"}\n`,
-				"utf8",
-			);
+			// Единая запись models.yml: merge в providers:, api/apiKey для нового
+			// провайдера, без второго корневого providers: (см. ModelConfigStore).
+			new ModelConfigStore(path).add({
+				provider,
+				id,
+				...(url ? { baseUrl: url } : {}),
+				...(apiKey ? { apiKey } : {}),
+				...(context !== undefined ? { contextWindow: context } : {}),
+			});
 			const row: ModelPickerRow = {
 				provider,
 				id,
 				name: id,
 				thinking: ["off", "low", "medium", "high"],
-				contextWindow: context,
+				...(context !== undefined ? { contextWindow: context } : {}),
 				source: path,
-				endpoint: url,
+				...(url ? { endpoint: url } : {}),
 			};
 			this.result = { ...this.result, rows: [...this.result.rows, row], total: this.result.total + 1 };
 			this.setItems(this.toItems(this.result), { keepSelection: false });
 			this.mode = "list";
+			this.addError = "";
+			this.setTitle("Models", "omp catalog");
 			this.setFooterRight("Alt+P");
 			this.setFooter(`Added ${provider}/${id} to models.yml`);
 			this.render();
 			void Promise.resolve(this.modalOptions.onModelsChanged?.())
-				.then(() => this.setFooter(`Added ${provider}/${id} · RPC restarted`))
-				.catch((error: unknown) => this.setFooter(`Added ${provider}/${id} · restart failed: ${error instanceof Error ? error.message : String(error)}`));
+				.then(() => {
+					if (!this.isClosed) this.setFooter(`Added ${provider}/${id} · RPC restarted`);
+				})
+				.catch((error: unknown) => {
+					if (!this.isClosed) this.setFooter(`Added ${provider}/${id} · restart failed: ${error instanceof Error ? error.message : String(error)}`);
+				});
 		} catch (error) {
-			this.setFooter(`Failed to write models.yml: ${error instanceof Error ? error.message : String(error)}`);
+			this.addError = error instanceof Error ? error.message : String(error);
+			this.render();
 		}
 	}
 
@@ -332,6 +368,8 @@ export class ModelPickerModal extends ModalPicker {
 		try {
 			const thinking = this.pendingThinking.get(modelKey(row)) ?? item.thinkingLevel ?? row.thinkingLevel;
 			await this.actions.setModel(row.provider, row.id, thinking, row.role);
+			if (this.isClosed) return;
+			this.markCurrent(row, thinking);
 			this.modalOptions.onChanged?.(row, thinking);
 			if (this.modalOptions.keepOpen) {
 				this.busy = false;
@@ -347,7 +385,20 @@ export class ModelPickerModal extends ModalPicker {
 		}
 	}
 
+	private markCurrent(row: ModelPickerRow, thinking: ConfiguredThinkingLevel | undefined): void {
+		this.result = {
+			...this.result,
+			rows: this.result.rows.map((entry) => {
+				const same =
+					entry.provider === row.provider && entry.id === row.id && (entry.role ?? "") === (row.role ?? "");
+				return { ...entry, current: same, ...(same && thinking ? { thinkingLevel: thinking } : {}) };
+			}),
+		};
+		this.setItems(this.toItems(this.result), { keepSelection: true });
+	}
+
 	private fail(error: unknown): void {
+		if (this.isClosed) return;
 		const message = error instanceof Error ? error.message : String(error);
 		this.setFooter(`Error: ${message}`);
 		this.modalOptions.onError?.(message);

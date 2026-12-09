@@ -2,9 +2,10 @@
  * Однострочный/многострочный ввод для меток дерева, custom instructions и
  * `extension_ui_request` методов `input`/`editor`.
  */
-import type { CliRenderer, KeyEvent } from "@opentui/core";
+import type { CliRenderer, KeyEvent, PasteEvent } from "@opentui/core";
 import type { ThemeTokens } from "../types.ts";
 import { ModalFrame, type RowView } from "./frame.ts";
+import { pasteText } from "../../../format/paste.ts";
 
 export type InputModalOptions = {
 	title: string;
@@ -77,6 +78,15 @@ export class InputModal extends ModalFrame {
 		return false;
 	}
 
+	handlePaste(event: PasteEvent): boolean {
+		if (this.closed) return false;
+		const text = pasteText(event.bytes, { multiline: this.inputOptions.multiline });
+		if (!text) return true;
+		this.value += text;
+		this.render();
+		return true;
+	}
+
 	submit(): void {
 		if (this.closed) return;
 		const value = this.value;
@@ -90,6 +100,10 @@ export class InputModal extends ModalFrame {
 		this.closed = true;
 		this.destroy();
 		this.inputOptions.onCancel();
+	}
+
+	protected requestClose(): void {
+		this.cancel();
 	}
 
 	protected render(): void {

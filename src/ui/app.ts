@@ -14,6 +14,7 @@ import {
 } from "@opentui/core";
 import type { Block, UiState } from "../state/types.ts";
 import { contextBar, contextBarTone, contextPercent, formatTokens } from "../state/metrics.ts";
+import { isRealBackgroundJob } from "../format/dock.ts";
 import { AutocompleteController } from "../features/management/services/autocomplete.ts";
 import { AutocompletePopup } from "../features/management/ui/autocomplete-popup.ts";
 import type { SlashCommandInfo } from "../features/management/types.ts";
@@ -1235,7 +1236,8 @@ export class App {
 		const runningAgents = state.subagents.filter((agent) => agent.status === "running");
 		const todos = state.todos.flatMap((phase) => phase.tasks);
 		const doneTodos = todos.filter((task) => task.status === "completed").length;
-		const runningJobs = state.jobs.filter((job) => job.status === "running");
+		// task/subagent-джобы живут во вкладке agents, не в bg job.
+		const runningJobs = state.jobs.filter((job) => job.status === "running" && isRealBackgroundJob(job));
 		const tabs: Array<{ id: "agents" | "todos" | "jobs"; label: LinePart[] }> = [];
 		if (runningAgents.length > 0) {
 			const oldest = Math.min(...runningAgents.map((agent) => agent.startedAt));
@@ -1296,12 +1298,11 @@ export class App {
 			const selected = tab.id === active.id;
 			const node = new TextRenderable(this.renderer, {
 				content: styled([
-					{ text: selected ? "▍" : " ", fg: selected ? t.accent : t.bg, bold: selected },
-					{ text: " ", fg: t.bg },
 					...tab.label.map((part) => ({
 						...part,
-						fg: selected ? t.fg : part.fg,
+						fg: selected ? t.accent : part.fg,
 						bold: selected || part.text.startsWith("✓"),
+						...(selected ? { underline: true } : {}),
 					})),
 					{ text: "   ", fg: t.bg },
 				]),
@@ -1346,15 +1347,17 @@ export class App {
 			});
 			const selected = agents.find((agent) => agent.id === this.selectedAgentId) ?? agents[0];
 			if (selected) this.selectedAgentId = selected.id;
+			const selectedIndex = Math.max(0, agents.findIndex((agent) => agent.id === selected?.id));
 			const split = width >= 100;
 			const leftWidth = split ? Math.max(24, Math.floor(width * 0.56)) : Math.max(20, width - 2);
 			const rightWidth = split ? Math.max(10, width - leftWidth - 5) : 0;
 			const logs = selected?.logs ?? (selected?.action ? [selected.action] : []);
-			const rowCount = split ? Math.max(agents.length, logs.length) : agents.length;
+			const rowCount = split ? Math.max(agents.length, selectedIndex + logs.length) : agents.length;
 			for (let index = 0; index < rowCount; index += 1) {
 				const agent = agents[index];
 				if (!agent) {
-					if (split && logs[index]) lines.push({ parts: [{ text: " ".repeat(leftWidth), fg: t.bg }, { text: " │ ", fg: t.rule }, { text: App.clip(logs[index]!, rightWidth), fg: t.dim }] });
+					const log = split && index >= selectedIndex ? logs[index - selectedIndex] : undefined;
+					if (log) lines.push({ parts: [{ text: " ".repeat(leftWidth), fg: t.bg }, { text: " │ ", fg: t.rule }, { text: App.clip(log, rightWidth), fg: t.dim }] });
 					continue;
 				}
 				const running = agent.status === "running";
@@ -1375,7 +1378,9 @@ export class App {
 				const parts: LinePart[] = [
 					...leftParts,
 					{ text: padding, fg: t.bg },
-					...(split ? [{ text: " │ ", fg: t.rule } as LinePart, { text: App.clip(logs[index] ?? "", rightWidth), fg: t.dim } as LinePart] : []),
+					...(split
+						? [{ text: " │ ", fg: t.rule } as LinePart, { text: App.clip(index >= selectedIndex ? logs[index - selectedIndex] ?? "" : "", rightWidth), fg: t.dim } as LinePart]
+						: []),
 				];
 				lines.push({ parts, click: () => {
 					this.selectedAgentId = agent.id;
@@ -1391,7 +1396,7 @@ export class App {
 			}
 		} else if (active.id === "jobs") {
 			for (const job of state.jobs) {
-				if (job.status !== "running") continue;
+				if (job.status !== "running" || !isRealBackgroundJob(job)) continue;
 				const age = App.seconds(job.startedAt, job.finishedAt ?? job.updatedAt);
 				lines.push({
 					parts: [
@@ -1414,9 +1419,9 @@ export class App {
 		this.inspectorPanel = new BoxRenderable(this.renderer, {
 			flexDirection: "column",
 			width: "100%",
-			height: panelRows + 1,
+			height: panelRows + 2,
 			flexShrink: 0,
-			border: ["top"],
+			border: ["top", "bottom"],
 			borderColor: t.rule,
 			paddingX: 1,
 			backgroundColor: t.bg,
@@ -1439,7 +1444,7 @@ export class App {
 			this.inspectorPanel.add(row);
 		}
 		this.inspectorBox.add(this.inspectorPanel);
-		this.inspectorRows = 2 + panelRows + 1;
+		this.inspectorRows = 2 + panelRows + 2;
 		this.inspectorBox.height = this.inspectorRows;
 		this.renderer.requestRender?.();
 	}

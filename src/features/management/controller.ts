@@ -4,7 +4,7 @@
  *   // в keypress: if (management.handleKey(key)) return;
  *   // в слэш-командах: if (await management.handleSlashCommand(name, arg)) return;
  */
-import type { CliRenderer, KeyEvent } from "@opentui/core";
+import type { CliRenderer, KeyEvent, PasteEvent } from "@opentui/core";
 import type {
 	ExtensionUiRequest,
 	ExtensionUiResponse,
@@ -72,6 +72,7 @@ export type ManagementControllerOptions = {
 type AnyModal = {
 	dismiss(): void;
 	handleKey(key: KeyEvent): boolean;
+	handlePaste?(event: PasteEvent): boolean;
 	setTheme?(theme: ThemeTokens): void;
 };
 
@@ -227,6 +228,20 @@ export class ManagementController {
 				}
 				return false;
 			}
+		}
+		return false;
+	}
+
+	/** Роутинг bracketed paste: ввод модалок не связан с textarea композера. */
+	handlePaste(event: PasteEvent): boolean {
+		if (this.disposed) return false;
+		if (this.extension) {
+			this.extension.handlePaste(event);
+			return true;
+		}
+		if (this.modal) {
+			this.modal.handlePaste?.(event);
+			return true;
 		}
 		return false;
 	}

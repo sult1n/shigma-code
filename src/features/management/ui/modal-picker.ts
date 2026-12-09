@@ -3,10 +3,11 @@
  * Ctrl+P/N, Enter, Esc, клик мышью. Без внешней коробки; на широком экране
  * умеет показывать правую split-preview.
  */
-import type { KeyEvent } from "@opentui/core";
+import type { KeyEvent, PasteEvent } from "@opentui/core";
 import type { PickerItem, ThemeTokens } from "../types.ts";
 import { ModalFrame, type ModalFrameOptions, type RowView } from "./frame.ts";
 import { fuzzyRank } from "../services/fuzzy.ts";
+import { pasteText } from "../../../format/paste.ts";
 import { padEnd, truncate, type Part } from "./styled.ts";
 
 export type PickerActivation = "keyboard" | "mouse";
@@ -188,6 +189,10 @@ export class ModalPicker extends ModalFrame {
 		this.destroy();
 	}
 
+	protected requestClose(): void {
+		this.close();
+	}
+
 	/** Закрыть без `onCancel` (успешное действие). */
 	dismiss(): void {
 		if (this.closed) return;
@@ -248,6 +253,15 @@ export class ModalPicker extends ModalFrame {
 		return false;
 	}
 
+	/** Вставка в фильтр: терминал присылает её одним bracketed-paste событием. */
+	handlePaste(event: PasteEvent): boolean {
+		if (this.closed) return false;
+		const text = pasteText(event.bytes);
+		if (!text) return true;
+		this.setQuery(this.queryValue + text);
+		return true;
+	}
+
 	move(delta: number): void {
 		this.ensureFiltered();
 		if (this.filteredValue.length === 0) return;
@@ -271,7 +285,7 @@ export class ModalPicker extends ModalFrame {
 	}
 
 	protected computePageSize(): number {
-		return Math.max(1, Math.min(this.pickerOptions.maxVisible ?? 12, this.innerHeight - 2));
+		return Math.max(1, Math.min(this.pickerOptions.maxVisible ?? Number.MAX_SAFE_INTEGER, this.innerHeight - 2));
 	}
 
 	protected ensureFiltered(): void {
@@ -340,7 +354,8 @@ export class ModalPicker extends ModalFrame {
 		const previewMax = this.split ? this.maxPreviewLines() : 0;
 		const contentRows = Math.max(this.filteredValue.length + filterRows, previewMax);
 		const bodyHeight = Math.max(1, Math.min(this.maxBodyHeight, contentRows));
-		this.pageSize = Math.max(1, Math.min(this.pickerOptions.maxVisible ?? 12, bodyHeight - filterRows));
+		// Заполняем всю фактическую высоту body, без дыры под 12-й строкой.
+		this.pageSize = Math.max(1, Math.min(this.pickerOptions.maxVisible ?? Number.MAX_SAFE_INTEGER, bodyHeight - filterRows));
 		this.clampScroll();
 		if (this.selectedValue >= this.filteredValue.length && this.filteredValue.length > 0) {
 			this.selectedValue = this.filteredValue.length - 1;

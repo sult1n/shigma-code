@@ -36,6 +36,7 @@ import {
 	validateThinkingLevel,
 } from "./features/management/ui/thinking-picker.ts";
 import { BELL } from "./format/osc52.ts";
+import { isRealBackgroundJob } from "./format/dock.ts";
 import { estimateStreamTokens, type GenerationRetry, type GenerationStatus } from "./ui/generation-status.ts";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -378,7 +379,7 @@ async function main(): Promise<void> {
 		},
 		onAskEvent: (event) => handleAskEvent(event),
 		onSessionChanged: (summary) => void loadSession(summary),
-		isGenerating: () => streaming || shellRunning,
+		isGenerating: () => isBusy(),
 		onModelsChanged: async () => {
 			await watchdog?.restart();
 		},
@@ -553,6 +554,10 @@ async function main(): Promise<void> {
 	let generationRetry: GenerationRetry | undefined;
 	let shellOnly = false;
 
+	function isBusy(): boolean {
+		return generationActive || streaming || shellRunning || compacting || forwardingCommand;
+	}
+
 	function beginGeneration(action = "Thinking"): void {
 		generationActive = true;
 		generationStartedAt = Date.now();
@@ -606,6 +611,7 @@ async function main(): Promise<void> {
 	}
 
 	function cancelWork(): void {
+		lastEsc = 0;
 		endGeneration();
 		// Abort не гарантирует thinking_end от omp: закрываем открытые блоки
 		// сами, иначе тикер Thinking продолжает идти после остановки.
@@ -681,7 +687,6 @@ async function main(): Promise<void> {
 			logger.log("turn", behavior === "steer" ? "turn_steered" : "turn_queued", { chars: parsed.text.length });
 			if (behavior === "steer" && backend.steerPrompt) backend.steerPrompt(parsed.text);
 			else backend.queuePrompt(parsed.text);
-			app.setNotice(behavior === "steer" ? "Steered — applied after the current tool call" : "Queued — will send after this turn");
 			return;
 		}
 		lastTurnStartedAt = Date.now();
@@ -703,7 +708,6 @@ async function main(): Promise<void> {
 				if (result?.removed === false) return;
 			if (backend.steerPrompt) backend.steerPrompt(text);
 			else backend.queuePrompt(text);
-			app.setNotice("Steered — applied after the current tool call");
 		} catch (error: unknown) {
 			app.setNotice(`Steer: ${error instanceof Error ? error.message : String(error)}`);
 		}
@@ -711,7 +715,11 @@ async function main(): Promise<void> {
 
 	async function removeQueued(kind: "steering" | "followUp", text: string): Promise<boolean> {
 		try {
-			await actions.request({ type: "remove_queued_message", message: text, queue: kind });
+			const result = await actions.request<{ removed?: boolean }>({ type: "remove_queued_message", message: text, queue: kind });
+			if (result?.removed === false) {
+				app.setNotice("Queue: message already delivered");
+				return false;
+			}
 			return true;
 		} catch (error: unknown) {
 			const message = error instanceof Error ? error.message : String(error);
@@ -732,7 +740,11 @@ async function main(): Promise<void> {
 
 	async function promoteQueued(text: string): Promise<void> {
 		try {
-			await actions.request({ type: "promote_queued_message", message: text });
+			const result = await actions.request<{ promoted?: boolean }>({ type: "promote_queued_message", message: text });
+			if (result?.promoted === false) {
+				app.setNotice("Queue: message already delivered");
+				return;
+			}
 			app.setNotice("Queue: promoted to steer");
 		} catch (error: unknown) {
 			app.setNotice(`Queue: ${error instanceof Error ? error.message : String(error)}`);
@@ -898,6 +910,10 @@ async function main(): Promise<void> {
 				return;
 			case "prompts":
 			case "rewind":
+				if (isBusy()) {
+					app.setNotice("Wait for the current response or press Esc to cancel");
+					return;
+				}
 				app.openPrompts(state.blocks);
 				return;
 			case "thinking":
@@ -931,7 +947,7 @@ async function main(): Promise<void> {
 				app.setNotice(`/${name}: not supported`);
 				return;
 			case "new": {
-				if (streaming || shellRunning) {
+				if (isBusy()) {
 					app.setNotice("Wait for the current response or press Esc to cancel");
 					return;
 				}
@@ -948,7 +964,7 @@ async function main(): Promise<void> {
 				return;
 			}
 			case "compact": {
-				if (streaming || shellRunning || compacting) {
+				if (isBusy()) {
 					app.setNotice("Wait for the current response or press Esc to cancel");
 					return;
 				}
@@ -1123,6 +1139,22 @@ async function main(): Promise<void> {
 		if (text) void convertQueuedToSteer(text);
 	});
 
+	renderer.keyInput.on("paste", (event) => {
+		// Bracketed paste: модалки держат собственный ввод, поэтому textarea
+		// под ними не должна получать текст. Остальные случаи — штатный paste.
+		if (modelPicker) {
+			event.preventDefault();
+			event.stopPropagation();
+			modelPicker.handlePaste(event);
+			return;
+		}
+		if (management.activeModal || management.activeExtension) {
+			event.preventDefault();
+			event.stopPropagation();
+			management.handlePaste(event);
+		}
+	});
+
 	renderer.keyInput.on("keypress", (key) => {
 		const pressed = key.name.toLowerCase();
 		// Открытый /prompts перехватывает ввод целиком.
@@ -1226,28 +1258,52 @@ async function main(): Promise<void> {
 			return;
 		}
 		if (pressed === "escape") {
-			// Esc НИКОГДА не выходит из приложения.
-			if (app.handlePromptsKey("escape", false)) return;
-			if (app.closeOverlays()) return;
-			if (app.hasSelection()) {
-				app.clearSelection();
+			// Key repeat не должен съедать/дублировать отмену.
+			if (key.repeated) {
+				key.preventDefault();
+				key.stopPropagation();
 				return;
 			}
-			if (streaming || shellRunning || compacting) {
+			key.preventDefault();
+			key.stopPropagation();
+			// Жёсткий приоритет: оверлей → выделение → отмена хода → инпут →
+			// только на пустом простое возможен Esc+Esc для /prompts.
+			if (app.handlePromptsKey("escape", false)) {
+				lastEsc = 0;
+				return;
+			}
+			if (app.closeOverlays()) {
+				lastEsc = 0;
+				return;
+			}
+			if (app.hasSelection()) {
+				app.clearSelection();
+				lastEsc = 0;
+				return;
+			}
+			if (isBusy()) {
 				cancelWork();
+				lastEsc = 0;
 				return;
 			}
 			if (state.steering.length > 0 || state.followUp.length > 0) {
 				void backend
 					.restoreQueue?.()
 					.catch((error: unknown) => watchdogLog.push("error", `restore queue: ${error instanceof Error ? error.message : String(error)}`));
+				lastEsc = 0;
 				return;
 			}
-			// Esc+Esc на пустом инпуте — список промптов для отката.
-			const now = Date.now();
-			if (app.getInput().trim().length === 0 && now - lastEsc < 1500) {
-				app.openPrompts(state.blocks);
+			if (app.getInput().trim().length > 0) {
 				lastEsc = 0;
+				return;
+			}
+			const now = Date.now();
+			// Один физический Esc иногда приходит дважды за 0–5 ms: не считаем
+			// такой дубль вторым нажатием.
+			if (lastEsc !== 0 && now - lastEsc < 60) return;
+			if (lastEsc !== 0 && now - lastEsc <= 450) {
+				lastEsc = 0;
+				app.openPrompts(state.blocks);
 				return;
 			}
 			lastEsc = now;
@@ -1484,9 +1540,10 @@ async function main(): Promise<void> {
 				at: Date.now(),
 			});
 		}
-		if (state.jobs.length > 0) {
-			const running = state.jobs.filter((job) => job.status === "running");
-			const job = running[0] ?? state.jobs[state.jobs.length - 1]!;
+		const realJobs = state.jobs.filter(isRealBackgroundJob);
+		if (realJobs.length > 0) {
+			const running = realJobs.filter((job) => job.status === "running");
+			const job = running[0] ?? realJobs[realJobs.length - 1]!;
 			const end = job.finishedAt ?? job.updatedAt;
 			const age = Math.round(((end ?? Date.now()) - job.startedAt) / 1000);
 			state = applyEvent(state, {
@@ -1532,8 +1589,10 @@ async function main(): Promise<void> {
 			// Фаза живой строки: мышление → текст → инструмент.
 			switch (event.type) {
 				case "turn_started":
-					// Новый ход после retry/очереди: если Gen Bar уже скрыт,
-					// показываем его снова, иначе он молча пропадёт.
+					// Новый turn_start всегда начинает новый отсчёт Gen Bar.
+					generationStartedAt = Date.now();
+					generationTokens = 0;
+					generationRetry = undefined;
 					if (!generationActive && (streaming || state.followUp.length > 0 || state.steering.length > 0)) {
 						streaming = true;
 						lastTurnStartedAt = Date.now();
@@ -1558,6 +1617,7 @@ async function main(): Promise<void> {
 				case "retry_end":
 					generationRetry = undefined;
 					if (event.success) {
+						generationAction = "Thinking";
 						updateGeneration();
 					} else {
 						// Повторы исчерпаны: не оставляем застывший Thinking.
@@ -1567,6 +1627,7 @@ async function main(): Promise<void> {
 					break;
 				case "retry_fallback": {
 					generationRetry = undefined;
+					generationAction = "Thinking";
 					const from = event.from ?? "?";
 					const to = event.to ?? "?";
 					app.setNotice(`Retry fallback: ${from} → ${to}`);

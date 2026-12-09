@@ -230,6 +230,7 @@ export class OmpRpcBackend implements Backend {
 
 	abort(): void {
 		this.abortRequested = true;
+		this.turnStartedAt = undefined;
 		this.send({ type: "abort", id: this.nextId("abort") });
 	}
 
@@ -358,8 +359,15 @@ export class OmpRpcBackend implements Backend {
 	}
 
 	private send(frame: Frame): void {
-		if (!this.child?.stdin.writable) return;
-		this.child.stdin.write(`${JSON.stringify(frame)}\n`);
+		const stdin = this.child?.stdin;
+		if (!stdin || !stdin.writable || stdin.destroyed) return;
+		try {
+			stdin.write(`${JSON.stringify(frame)}\n`);
+		} catch (error) {
+			// omp мог умереть между проверкой writable и write: EPIPE не должен
+			// вылетать из обработчика stdout и ронять TUI.
+			this.options.log?.(`omp stdin write failed: ${error instanceof Error ? error.message : String(error)}`);
+		}
 	}
 
 	private emit(event: BackendEvent): void {
@@ -481,7 +489,7 @@ export class OmpRpcBackend implements Backend {
 							id: asyncJob.jobId,
 							command: jobCommand(frame),
 							status: "running",
-							startedAt: Date.now(),
+							startedAt: this.jobStartedAt(asyncJob.jobId),
 							type: typeof asyncJob.type === "string" ? asyncJob.type : undefined,
 							cancellable: asyncJob.type === "bash",
 							...(last ? { output: last } : {}),
@@ -519,7 +527,7 @@ export class OmpRpcBackend implements Backend {
 							id: asyncJob.jobId,
 							command: jobCommand(frame),
 							status,
-							startedAt: Date.now(),
+							startedAt: this.jobStartedAt(asyncJob.jobId),
 							type: typeof asyncJob.type === "string" ? asyncJob.type : undefined,
 							cancellable: status === "running" && asyncJob.type === "bash",
 							...(output ?? lastLine ? { output: output ?? lastLine } : {}),
@@ -529,8 +537,9 @@ export class OmpRpcBackend implements Backend {
 				return;
 			}
 			case "turn_start":
-				// Новый ход (в т.ч. после retry или queued follow-up):
-				// даём main шанс перезапустить Gen Bar, если он уже был скрыт.
+				// Новый ход (в т.ч. после retry/queued follow-up): сбрасываем
+				// duration, иначе футер может показать накопленные 1100s.
+				this.turnStartedAt = Date.now();
 				this.emit({ type: "turn_started", at: Date.now() });
 				return;
 			case "auto_retry_start": {
@@ -667,6 +676,7 @@ export class OmpRpcBackend implements Backend {
 	private readonly rewindPending = new Map<string, (text: string | undefined) => void>();
 	private readonly queuePending = new Map<string, (value: { steering: string[]; followUp: string[] } | undefined) => void>();
 	private readonly subagents = new Map<string, Frame>();
+	private readonly jobStarts = new Map<string, number>();
 
 	/** Имя для футера: активный субагент, иначе основной агент. */
 	private activeAgentName(): string {
@@ -838,7 +848,9 @@ export class OmpRpcBackend implements Backend {
 	private applyState(data: Frame): void {
 		if (typeof data.sessionFile === "string") this.sessionFile = data.sessionFile;
 		const model = (data.model ?? {}) as Frame;
-		this.modelId = typeof model.id === "string" ? model.id : this.modelId;
+		const modelId = typeof model.id === "string" ? model.id : undefined;
+		const provider = typeof model.provider === "string" ? model.provider : undefined;
+		if (modelId) this.modelId = provider && !modelId.includes("/") ? `${provider}/${modelId}` : modelId;
 		this.thinkingLevel = typeof data.thinkingLevel === "string" ? data.thinkingLevel : this.thinkingLevel;
 		const context = (data.contextUsage ?? {}) as Frame;
 		if (typeof context.tokens === "number") this.contextUsed = context.tokens;
@@ -934,6 +946,15 @@ export class OmpRpcBackend implements Backend {
 		this.send({ type: "get_state", id: this.nextId("state") });
 	}
 
+	/** Стабильный startedAt для job: omp присылает обновления без стартового времени. */
+	private jobStartedAt(id: string): number {
+		const existing = this.jobStarts.get(id);
+		if (existing !== undefined) return existing;
+		const now = Date.now();
+		this.jobStarts.set(id, now);
+		return now;
+	}
+
 	/** Краткое описание аргументов тула для лога субагента. */
 	private static summarizeArgs(args: unknown): string {
 		if (!args || typeof args !== "object") return "";
@@ -995,10 +1016,11 @@ export class OmpRpcBackend implements Backend {
 
 		if (kind === "subagent_lifecycle") {
 			statusRaw = firstString(payload.status) ?? statusRaw;
-			action = typeof payload.description === "string" ? payload.description : action;
+			// description — это статический промпт задания, не текущий шаг.
+			// Оставляем action из progress/event, иначе UI покажет «Complete assignment…».
 		} else if (kind === "subagent_progress") {
 			statusRaw = String(progress.status ?? "running");
-			action = firstString(progress.lastIntent, progress.currentTool, progress.stage, payload.task, payload.assignment) ?? action;
+			action = firstString(progress.lastIntent, progress.currentTool, progress.stage) ?? action ?? "working";
 			tools = firstNumber(progress.toolCount, progress.requests) ?? tools;
 			const output = Array.isArray(progress.recentOutput) ? progress.recentOutput.map(String).filter(Boolean).reverse() : [];
 			const recentTools = Array.isArray(progress.recentTools) ? progress.recentTools : [];
@@ -1154,6 +1176,12 @@ export class OmpRpcBackend implements Backend {
 		}
 		if (command === "get_available_commands") {
 			this.emitCommands(data.commands);
+			return;
+		}
+		if (command === "set_model") {
+			// omp не рассылает state_update на set_model: без get_state инфобар,
+			// контекст и thinking остаются от прежней модели до следующего хода.
+			this.send({ type: "get_state", id: this.nextId("state") });
 			return;
 		}
 		if (command === "cycle_thinking_level" || command === "set_thinking_level") {
