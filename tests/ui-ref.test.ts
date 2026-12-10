@@ -23,10 +23,8 @@ test("UI reference: assistant marker, user plate rows, markdown, no raw text", {
 		const userRow = screen.findIndex((line) => line.includes("> What is claudex"));
 		assert.ok(userRow > 0, text);
 		assert.ok((await app.bgCount(userRow, USER_BG)) > 0, "user row background");
-		assert.ok((await app.bgCount(userRow - 1, USER_BG)) > 0, "one row of top padding background");
-		assert.ok((await app.bgCount(userRow + 1, USER_BG)) > 0, "one row of bottom padding background");
-		assert.equal(await app.bgCount(userRow - 2, USER_BG), 0, "no second top padding row");
-		assert.equal(await app.bgCount(userRow + 2, USER_BG), 0, "no second bottom padding row");
+		assert.equal(await app.bgCount(userRow - 1, USER_BG), 0, "plate height equals text: no top padding");
+		assert.equal(await app.bgCount(userRow + 1, USER_BG), 0, "plate height equals text: no bottom padding");
 
 		// Markdown: no raw table separators, fences or inline backticks.
 		assert.ok(!text.includes("|---|"), text);

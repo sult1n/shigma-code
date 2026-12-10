@@ -769,18 +769,7 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 			case "user": {
 				pushSpacer(lines);
 				const bodyWidth = Math.max(1, textWidth - 4);
-				// Плашка юзера: по одной строке фона сверху и снизу, как в макете.
-				const platePad = (): ViewLine => ({
-					parts: [],
-					text: "",
-					gutter: 0,
-					selectable: false,
-					softWrap: false,
-					blockId: block.id,
-					kind: "user",
-					bg: colors.userBg,
-				});
-				lines.push(platePad());
+				// Серая плашка ровно по высоте текста: без пустых строк сверху/снизу.
 				const logical = block.text.split("\n");
 				logical.forEach((source, index) => {
 					for (const [segmentIndex, segment] of wrapWordSegments(source, bodyWidth).entries()) {
@@ -801,7 +790,6 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 						});
 					}
 				});
-				lines.push(platePad());
 				break;
 			}
 			case "thinking": {

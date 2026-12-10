@@ -153,10 +153,9 @@ test("markdown: consecutive blocks never produce double blank lines", () => {
 	const secondFooterIndex = lines.findIndex((line, index) => index > userIndex && line.text.includes("└ shigma code"));
 
 	assert.ok(footerIndex > 0 && userIndex > footerIndex, lines.map((line) => line.text).join("\n"));
-	// footer → spacer → верхний padding плашки → строка `> next`.
-	assert.equal(userIndex, footerIndex + 3, "one blank and one plate padding row before the user prompt");
-	assert.equal(lines[userIndex - 1]?.bg, colors.userBg, "user plate top padding");
-	assert.equal(lines[userIndex + 1]?.bg, colors.userBg, "user plate bottom padding");
+	// footer → spacer → строка `> next` (плашка ровно по тексту).
+	assert.equal(userIndex, footerIndex + 2, "one blank between footer and user prompt");
+	assert.notEqual(lines[userIndex - 1]?.bg, colors.userBg, "no top padding background");
 	assert.ok(secondFooterIndex > userIndex, lines.map((line) => line.text).join("\n"));
 	assertNoDoubleSpacers(lines);
 });

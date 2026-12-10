@@ -67,32 +67,29 @@ test("user: плашка ровно по тексту, `> ` на первой с
 	);
 	const user = lines.filter((line) => line.kind === "user");
 
-	// 1 строка padding + 2 строки текста + 1 строка padding.
-	assert.equal(user.length, 4);
-	assert.equal(user[0]?.text, "");
-	assert.equal(user[0]?.bg, colors.userBg);
-	assert.equal(user[3]?.text, "");
-	assert.equal(user[3]?.bg, colors.userBg);
+	// Плашка ровно по тексту: 2 строки, без padding-строк.
+	assert.equal(user.length, 2);
 
-	assert.equal(user[1]?.text, "> hello");
+	assert.equal(user[0]?.text, "> hello");
+	assert.equal(user[0]?.bg, colors.userBg);
+	assert.equal(user[0]?.gutter, 2);
+	assert.equal(user[0]?.parts[0]?.text, "> ");
+
+	assert.equal(user[1]?.text, "  second");
 	assert.equal(user[1]?.bg, colors.userBg);
 	assert.equal(user[1]?.gutter, 2);
-	assert.equal(user[1]?.parts[0]?.text, "> ");
-
-	assert.equal(user[2]?.text, "  second");
-	assert.equal(user[2]?.bg, colors.userBg);
-	assert.equal(user[2]?.gutter, 2);
+	assert.ok(user.every((line) => line.text !== ""), "no blank user plate rows");
 });
 
 test("user: одна строка промпта — ровно одна строка плашки", () => {
 	const lines = buildTranscriptLines(state([{ kind: "user", id: "u1", text: "hello" }]), colors, 80);
 	const user = lines.filter((line) => line.kind === "user");
 
-	assert.equal(user.length, 3);
-	assert.equal(user[1]?.text, "> hello");
-	assert.equal(user[1]?.bg, colors.userBg);
-	assert.equal(user[1]?.gutter, 2);
-	assert.equal(user[1]?.parts[0]?.text, "> ");
+	assert.equal(user.length, 1);
+	assert.equal(user[0]?.text, "> hello");
+	assert.equal(user[0]?.bg, colors.userBg);
+	assert.equal(user[0]?.gutter, 2);
+	assert.equal(user[0]?.parts[0]?.text, "> ");
 });
 
 test("inline code: бэктики убраны, часть окрашена inlineCode", () => {
