@@ -168,6 +168,8 @@ export type ToolBlock = {
 	id: string;
 	name: string;
 	args: unknown;
+	/** Момент появления вызова: для `(running 65s)` у task/wait. */
+	startedAt?: number;
 	status: "pending" | "ok" | "error";
 	output: string;
 	details?: unknown;

@@ -8,7 +8,7 @@
 import type { Block, ThinkingBlock, UiState } from "../state/types.ts";
 import type { ThemeColors } from "../themes/index.ts";
 import { formatContext, formatDuration, formatRate, tokensPerSecond } from "../state/metrics.ts";
-import { parseOmpDiff, summarizeTool, contentRows } from "../format/tools.ts";
+import { contentRows, formatToolDuration, parseOmpDiff, summarizeTool } from "../format/tools.ts";
 
 export type LinePart = { text: string; fg: string; bg?: string; bold?: boolean };
 
@@ -760,9 +760,29 @@ export function formatThinkingHeader(block: ThinkingBlock, colors: ThemeColors, 
  * Собрать визуальные строки ленты. `width` — ширина текстовой области
  * (терминал минус отступы/скроллбар).
  */
-export function buildTranscriptLines(state: UiState, colors: ThemeColors, width: number, now = Date.now()): ViewLine[] {
+export type TranscriptFlags = {
+	/** В ленте уже есть строка tool `todo` — activity-дубль не нужен. */
+	hasTodoTool?: boolean;
+	/** Есть живой activity-блок Task — сырой `task`-тул не рисуем. */
+	hasTaskActivity?: boolean;
+};
+
+export function buildTranscriptLines(
+	state: UiState,
+	colors: ThemeColors,
+	width: number,
+	now = Date.now(),
+	flags: TranscriptFlags = {},
+): ViewLine[] {
 	const lines: ViewLine[] = [];
 	const textWidth = Math.max(16, width);
+	const hasTodoTool =
+		flags.hasTodoTool ??
+		state.blocks.some(
+			(block) => block.kind === "tool" && ["todo", "todo_write", "todowrite"].includes(block.name.toLowerCase()),
+		);
+	const hasTaskActivity =
+		flags.hasTaskActivity ?? state.blocks.some((block) => block.kind === "activity" && block.id === "activity-agents");
 
 	for (const block of state.blocks) {
 		switch (block.kind) {
@@ -818,9 +838,23 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 				break;
 			}
 			case "tool": {
+				// task-тул возвращает «Spawned agent ... read proc://» мгновенно, а
+				// живой статус агента ведёт activity-блок. Не дублируем строку.
+				if (hasTaskActivity && ["task", "task_write", "subagent"].includes(block.name.toLowerCase())) break;
 				pushSpacer(lines);
-				const summary = summarizeTool(block.name, block.args, block.details, block.status);
-				const dot = block.status === "error" ? colors.warn : block.status === "pending" ? colors.accent : colors.success;
+				const summary = summarizeTool(block.name, block.args, block.details, block.status, {
+					now,
+					startedAt: block.startedAt,
+				});
+				const todoTool = ["todo", "todo_write", "todowrite"].includes(block.name.toLowerCase());
+				const todoMatch = todoTool ? /^\((\d+)\/(\d+)/.exec(summary.detail ?? "") : null;
+				const todoIncomplete = Boolean(todoMatch && Number(todoMatch[1]) < Number(todoMatch[2]));
+				const dot =
+					block.status === "error"
+						? colors.warn
+						: todoIncomplete || block.status === "pending"
+							? colors.accent
+							: colors.success;
 				const exclude = (block.args as Record<string, unknown> | undefined)?.excludeFromContext === true;
 				lines.push({
 					parts: [
@@ -883,6 +917,9 @@ export function buildTranscriptLines(state: UiState, colors: ThemeColors, width:
 				break;
 			}
 			case "activity": {
+				// Если сам тул `todo` уже нарисован строкой с раскрытием, activity-
+				// дубль не нужен.
+				if (block.id === "activity-todos" && hasTodoTool) break;
 				pushSpacer(lines);
 				const dot =
 					block.tone === "running"
@@ -955,6 +992,59 @@ function toolDetailLines(block: Extract<Block, { kind: "tool" }>, colors: ThemeC
 
 	const details = (block.details ?? {}) as Record<string, unknown>;
 	const name = block.name.toLowerCase();
+
+	if (name === "todo" || name === "todo_write" || name === "todowrite") {
+		const phases = Array.isArray(details.phases) ? details.phases : Array.isArray(details.todoPhases) ? details.todoPhases : [];
+		for (const phase of phases) {
+			const record = phase && typeof phase === "object" ? (phase as Record<string, unknown>) : {};
+			const phaseName = typeof record.name === "string" ? record.name : "";
+			if (phaseName) row(undefined, "", phaseName, colors.muted);
+			const tasks = Array.isArray(record.tasks) ? record.tasks : [];
+			for (const task of tasks) {
+				const entry = task && typeof task === "object" ? (task as Record<string, unknown>) : {};
+				const status = String(entry.status ?? "pending");
+				const mark = status === "completed" ? "✓" : status === "in_progress" ? "●" : status === "abandoned" ? "–" : "○";
+				const fg = status === "completed" ? colors.success : status === "in_progress" ? colors.accent : colors.muted;
+				row(undefined, `${mark} `, String(entry.content ?? ""), fg);
+			}
+		}
+		if (out.length === 0) row(undefined, "", "(no todo details)", colors.muted);
+		return out;
+	}
+
+	if (name === "task" || name === "task_write" || name === "subagent") {
+		const progress = Array.isArray(details.progress) ? details.progress : [];
+		for (const entry of progress) {
+			const record = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : {};
+			const id = String(record.id ?? record.agentId ?? record.agent ?? "agent");
+			const status = String(record.status ?? "");
+			const duration = formatToolDuration(typeof record.durationMs === "number" ? record.durationMs : undefined);
+			const task = typeof record.task === "string" ? record.task : "";
+			const fg = status === "completed" ? colors.success : status === "failed" ? colors.warn : colors.accent;
+			row(undefined, "● ", `${id}${status ? ` ${status}` : ""}${duration ? ` · ${duration}` : ""}`, fg);
+			if (task) row(undefined, "  ", task, colors.muted);
+		}
+		if (out.length === 0) row(undefined, "", "(no subagent progress)", colors.muted);
+		return out;
+	}
+
+	if (name === "wait") {
+		const jobs = Array.isArray(details.jobs) ? details.jobs : [];
+		for (const entry of jobs) {
+			const record = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : {};
+			const id = String(record.agentId ?? record.label ?? record.jobId ?? "job");
+			const status = String(record.status ?? "");
+			const duration = formatToolDuration(typeof record.durationMs === "number" ? record.durationMs : undefined);
+			row(undefined, "● ", `${id}${status ? ` ${status}` : ""}${duration ? ` · ${duration}` : ""}`, status === "failed" ? colors.warn : colors.muted);
+		}
+		const agents = Array.isArray(details.agents) ? details.agents : [];
+		for (const entry of agents) {
+			const record = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : {};
+			row(undefined, "● ", `${String(record.id ?? "agent")} running`, colors.accent);
+		}
+		if (out.length === 0) row(undefined, "", "(no waiting jobs)", colors.muted);
+		return out;
+	}
 	const args = (block.args ?? {}) as Record<string, unknown>;
 
 	if (name === "ask" || name === "ask_user_question") {

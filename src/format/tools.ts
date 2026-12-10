@@ -11,6 +11,13 @@ export type ToolSummary = {
 	detail?: string;
 };
 
+export type ToolSummaryMeta = {
+	/** Момент отрисовки: для `(running 65s)` у незавершённого task. */
+	now?: number;
+	/** Когда tool-блок появился в ленте. */
+	startedAt?: number;
+};
+
 const MAX = 120;
 
 function oneLine(text: string): string {
@@ -182,8 +189,109 @@ function compactTokens(value: number): string {
 	return `${(value / 1_000_000).toFixed(1)}M`;
 }
 
+/** Компактная длительность для task/wait: `4.0s`, `30.4s`, `70s`. */
+export function formatToolDuration(ms: number | undefined): string | undefined {
+	if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return undefined;
+	if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+	return `${Math.round(ms / 1000)}s`;
+}
+
+function firstNumber(...values: unknown[]): number | undefined {
+	for (const value of values) {
+		const number = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : Number.NaN;
+		if (Number.isFinite(number)) return number;
+	}
+	return undefined;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+	return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+function asArray(value: unknown): unknown[] | undefined {
+	return Array.isArray(value) ? value : undefined;
+}
+
+type TodoLike = { name?: string; content?: string; status?: string; tasks?: TodoLike[]; items?: unknown[] };
+
+function todoPhases(args: Record<string, unknown>, details?: unknown): TodoLike[] {
+	const record = asRecord(details) ?? {};
+	const phases = asArray(record.phases) ?? asArray(record.todoPhases) ?? asArray(args.list) ?? asArray(args.phases);
+	if (!phases) return [];
+	return phases
+		.map((phase) => asRecord(phase))
+		.filter((phase): phase is Record<string, unknown> => Boolean(phase))
+		.map((phase) => ({
+			name: typeof phase.name === "string" ? phase.name : undefined,
+			tasks: (asArray(phase.tasks) ?? asArray(phase.items) ?? [])
+				.map((task) => asRecord(task))
+				.filter((task): task is Record<string, unknown> => Boolean(task))
+				.map((task) => ({
+					content: typeof task.content === "string" ? task.content : typeof task.task === "string" ? task.task : undefined,
+					status: typeof task.status === "string" ? task.status : undefined,
+				})),
+		}));
+}
+
+function todoSummary(args: Record<string, unknown>, details: unknown, status?: string): ToolSummary {
+	const phases = todoPhases(args, details);
+	const tasks = phases.flatMap((phase) => phase.tasks ?? []);
+	const done = tasks.filter((task) => task.status === "completed").length;
+	const current = tasks.find((task) => task.status === "in_progress")?.content;
+	const phase =
+		phases.find((entry) => (entry.tasks ?? []).some((task) => task.status === "in_progress"))?.name ??
+		phases[0]?.name;
+	if (status === "pending" && tasks.length === 0) return { label: "Updating todos", kind: "other" };
+	const total = tasks.length;
+	const where = current ? clip(current, 32) : phase;
+	if (total === 0) return { label: "Updated todos", kind: "other", detail: "(0 tasks)" };
+	return {
+		label: "Updated todos",
+		kind: "other",
+		detail: `(${done}/${total}${where ? ` · ${where}` : ""})`,
+	};
+}
+
+function taskSummary(args: Record<string, unknown>, details: unknown, status: string | undefined, meta: ToolSummaryMeta): ToolSummary {
+	const record = asRecord(details) ?? {};
+	const progress = (asArray(record.progress) ?? []).map((entry) => asRecord(entry)).filter((entry): entry is Record<string, unknown> => Boolean(entry));
+	const first = progress[0] ?? asRecord((asArray(record.results) ?? [])[0]) ?? {};
+	const name =
+		str(first, "id", "agentId", "agent") ??
+		str(args, "agentId", "agent", "name", "task") ??
+		"agent";
+	const rawStatus = String(first.status ?? (asRecord((asArray(record.results) ?? [])[0]))?.status ?? "");
+	const failed = rawStatus === "failed" || rawStatus === "error" || status === "error";
+	const aborted = rawStatus === "aborted";
+	const completed = rawStatus === "completed" || rawStatus === "done" || rawStatus === "success";
+	const running = !failed && !aborted && !completed && (status === "pending" || progress.length === 0 || ["running", "active", "started", "pending"].includes(rawStatus));
+	const duration =
+		firstNumber(first.durationMs) ??
+		firstNumber(record.totalDurationMs) ??
+		(meta.startedAt !== undefined ? Math.max(0, (meta.now ?? Date.now()) - meta.startedAt) : undefined);
+	const elapsed = formatToolDuration(duration);
+	const state = running ? (elapsed ? `running ${elapsed}` : "running") : `${aborted ? "aborted" : failed ? "failed" : "done"}${elapsed ? ` · ${elapsed}` : ""}`;
+	return { label: `Task ${clip(name, 48)}`, kind: "other", detail: `(${state})` };
+}
+
+function waitSummary(details: unknown): ToolSummary {
+	const record = asRecord(details) ?? {};
+	const jobs = (asArray(record.jobs) ?? []).map((entry) => asRecord(entry)).filter((entry): entry is Record<string, unknown> => Boolean(entry));
+	const first = jobs[0];
+	const name = first ? (str(first, "agentId", "label", "jobId") ?? "job") : undefined;
+	const duration = first ? formatToolDuration(firstNumber(first.durationMs)) : undefined;
+	if (jobs.length > 1) return { label: `Waiting for ${jobs.length} jobs`, kind: "other", detail: duration ? `(${duration})` : undefined };
+	return { label: name ? `Waiting for ${clip(name, 48)}` : "Waiting for jobs", kind: "other", detail: duration ? `(${duration})` : undefined };
+}
+
 /** `● Read ~/.zshrc (lines 110–118)` */
-export function summarizeTool(name: string, args: unknown, details?: unknown, status?: string): ToolSummary {
+export function summarizeTool(
+	name: string,
+	args: unknown,
+	details?: unknown,
+	status?: string,
+	meta: ToolSummaryMeta = {},
+): ToolSummary {
 	const a = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
 	const tool = name.toLowerCase();
 
@@ -201,6 +309,18 @@ export function summarizeTool(name: string, args: unknown, details?: unknown, st
 		const answerText = askAnswerSummary(record);
 		const prefix = questions.length > 1 ? `Asked ${questions.length} questions` : `Asked ${title}`;
 		return { label: clip(`${prefix} → ${answerText || "no answer"}`), kind: "other" };
+	}
+
+	if (tool === "todo" || tool === "todo_write" || tool === "todowrite") {
+		return todoSummary(a, details, status);
+	}
+
+	if (tool === "task" || tool === "task_write" || tool === "subagent") {
+		return taskSummary(a, details, status, meta);
+	}
+
+	if (tool === "wait") {
+		return waitSummary(details);
 	}
 
 	if (tool === "read" || tool === "cat") {
@@ -251,7 +371,8 @@ export function summarizeTool(name: string, args: unknown, details?: unknown, st
 	}
 
 	const payload = str(a, "path", "file_path", "command", "query", "pattern");
-	const label = payload ? `${name} ${clip(shortenHome(payload))}` : name;
+	const display = name ? `${name.charAt(0).toUpperCase()}${name.slice(1)}` : "Tool";
+	const label = payload ? `${display} ${clip(shortenHome(payload))}` : display;
 	return { label, kind: "other" };
 }
 

@@ -11,6 +11,7 @@ import { ThinkTagParser, truncateToolOutput } from "../features/resilience/index
 import type { RpcWatchdog } from "../features/resilience/index.ts";
 import type { Backend } from "./types.ts";
 import { RpcChunkDecoder } from "./rpc-chunk.ts";
+import { summarizeTool } from "../format/tools.ts";
 
 type Frame = Record<string, unknown>;
 
@@ -516,6 +517,12 @@ export class OmpRpcBackend implements Backend {
 					details: result.details,
 					durationMs: typeof frame.durationMs === "number" ? frame.durationMs : undefined,
 				});
+				// `todo` в omp 19.5: result.details.phases — сразу обновляем вкладку.
+				const toolName = String(frame.toolName ?? "").toLowerCase();
+				if ((toolName === "todo" || toolName === "todo_write") && frame.isError !== true) {
+					const phases = details.op === "view" ? undefined : details.phases;
+					if (Array.isArray(phases)) this.emit({ type: "todos_update", phases: phases as never });
+				}
 				if (asyncJob && typeof asyncJob.jobId === "string") {
 					const state = String(asyncJob.state ?? "running");
 					const status = state === "completed" ? "done" : state === "failed" ? "error" : state === "cancelled" ? "done" : "running";
@@ -621,8 +628,20 @@ export class OmpRpcBackend implements Backend {
 			case "auto_compaction_end":
 				this.endCompaction("auto", frame);
 				return;
-			case "todo_reminder":
+			case "todo_reminder": {
+				// TodoReminderEvent.todos — плоский TodoItem[]; оборачиваем в фазу.
+				if (Array.isArray(frame.todos)) {
+					this.emit({ type: "todos_update", phases: [{ name: "Todos", tasks: frame.todos as never }] });
+				} else if (Array.isArray(frame.todoPhases)) {
+					this.emit({ type: "todos_update", phases: frame.todoPhases as never });
+				} else {
+					this.send({ type: "get_state", id: this.nextId("state") });
+				}
+				return;
+			}
 			case "todo_auto_clear":
+				this.emit({ type: "todos_update", phases: [] });
+				return;
 			case "todos_update":
 				if (Array.isArray(frame.todoPhases)) {
 					this.emit({ type: "todos_update", phases: frame.todoPhases as never });
@@ -955,15 +974,31 @@ export class OmpRpcBackend implements Backend {
 		return now;
 	}
 
-	/** Краткое описание аргументов тула для лога субагента. */
-	private static summarizeArgs(args: unknown): string {
-		if (!args || typeof args !== "object") return "";
-		const record = args as Record<string, unknown>;
-		for (const key of ["path", "file_path", "command", "pattern", "query", "url", "name"]) {
-			const value = record[key];
-			if (typeof value === "string" && value.trim()) return value.length > 60 ? `${value.slice(0, 59)}…` : value;
-		}
-		return "";
+	/**
+	 * `recentTools[].args` в omp — уже сжатая строка, а `argsKey` говорит,
+	 * какой это аргумент (`path`, `command`, `pattern`, ...). Собираем объект,
+	 * чтобы прогнать шаг через общий formatToolSummary.
+	 */
+	private static compactToolArgs(tool: string, raw: unknown, argsKey?: string): unknown {
+		if (raw && typeof raw === "object") return raw;
+		if (typeof raw !== "string" || !raw.trim()) return undefined;
+		const key =
+			argsKey ||
+			(["read", "edit", "write", "multiedit"].includes(tool.toLowerCase())
+				? "path"
+				: ["bash", "shell", "exec"].includes(tool.toLowerCase())
+					? "command"
+					: ["grep", "rg", "glob", "find"].includes(tool.toLowerCase())
+						? "pattern"
+						: "path");
+		return { [key]: raw };
+	}
+
+	/** `● Read src/backend/rpc.ts` вместо голого `● read`. */
+	private static subagentStepLine(tool: string, rawArgs: unknown, argsKey: string | undefined, failed = false): string {
+		const args = OmpRpcBackend.compactToolArgs(tool, rawArgs, argsKey);
+		const summary = summarizeTool(tool, args, undefined, failed ? "error" : "ok");
+		return `● ${summary.label}${summary.detail ? ` ${summary.detail}` : ""}${failed ? " · failed" : ""}`;
 	}
 
 	/** Одна строка лога из subagent_event. */
@@ -971,23 +1006,19 @@ export class OmpRpcBackend implements Backend {
 		const type = String(event.type ?? "");
 		if (type === "tool_execution_start") {
 			const name = String(event.toolName ?? "tool");
-			const args = OmpRpcBackend.summarizeArgs(event.args);
-			return `● ${name}${args ? ` ${args}` : ""}`;
+			return OmpRpcBackend.subagentStepLine(name, event.args, undefined);
 		}
 		if (type === "tool_execution_end") {
+			if (event.isError !== true) return undefined;
 			const name = String(event.toolName ?? "tool");
-			const result = (event.result ?? {}) as Frame;
-			const content = Array.isArray(result.content) ? result.content : [];
-			const text = content.map((part) => (part && typeof part === "object" ? String((part as Frame).text ?? "") : "")).join("\n").trim();
-			const first = text.split("\n").find((line) => line.trim());
-			return `● ${name}${event.isError === true ? " failed" : " done"}${first ? ` · ${first.length > 70 ? `${first.slice(0, 69)}…` : first}` : ""}`;
+			return OmpRpcBackend.subagentStepLine(name, event.args, undefined, true);
 		}
 		if (type === "message_update") {
 			const update = (event.assistantMessageEvent ?? {}) as Frame;
 			const kind = String(update.type ?? "");
 			if (kind === "toolcall_end") {
 				const call = (update.toolCall ?? {}) as Frame;
-				return `● ${String(call.name ?? "tool")} ${OmpRpcBackend.summarizeArgs(call.arguments)}`.trimEnd();
+				return OmpRpcBackend.subagentStepLine(String(call.name ?? "tool"), call.arguments, undefined).trimEnd();
 			}
 			return undefined;
 		}
@@ -1020,7 +1051,17 @@ export class OmpRpcBackend implements Backend {
 			// Оставляем action из progress/event, иначе UI покажет «Complete assignment…».
 		} else if (kind === "subagent_progress") {
 			statusRaw = String(progress.status ?? "running");
-			action = firstString(progress.lastIntent, progress.currentTool, progress.stage) ?? action ?? "working";
+			// currentTool + currentToolArgs + currentToolArgsKey — точный текущий
+			// шаг; lastIntent оставляем запасным вариантом.
+			const currentTool = firstString(progress.currentTool);
+			const currentLine = currentTool
+				? OmpRpcBackend.subagentStepLine(
+						currentTool,
+						progress.currentToolArgs,
+						firstString(progress.currentToolArgsKey),
+					).replace(/^● /, "")
+				: undefined;
+			action = firstString(currentLine, progress.lastIntent, progress.currentToolIntent, progress.stage, currentTool) ?? action ?? "working";
 			tools = firstNumber(progress.toolCount, progress.requests) ?? tools;
 			const output = Array.isArray(progress.recentOutput) ? progress.recentOutput.map(String).filter(Boolean).reverse() : [];
 			const recentTools = Array.isArray(progress.recentTools) ? progress.recentTools : [];
@@ -1029,8 +1070,12 @@ export class OmpRpcBackend implements Backend {
 					const record = (entry ?? {}) as Frame;
 					const name = firstString(record.tool, record.name);
 					if (!name) return undefined;
-					const args = OmpRpcBackend.summarizeArgs(record.args);
-					return `● ${name}${args ? ` ${args}` : ""}`;
+					return OmpRpcBackend.subagentStepLine(
+						name,
+						record.args,
+						firstString(record.argsKey),
+						record.isError === true,
+					);
 				})
 				.filter((line): line is string => Boolean(line))
 				.reverse();
@@ -1056,7 +1101,9 @@ export class OmpRpcBackend implements Backend {
 				: typeof progress.durationMs === "number"
 					? Date.now() - Math.max(0, progress.durationMs)
 					: Date.now();
-		const name = String(payload.agent ?? progress.agent ?? previous.name ?? id);
+		// В omp `progress.id` / `payload.id` — идентификатор агента
+		// (DemoScout2), а `agent` — тип (`task`). Показываем идентификатор.
+		const name = String(firstString(progress.id, payload.id, previous.name, payload.agent, progress.agent, id) ?? id);
 		const merged = {
 			...previous,
 			...payload,

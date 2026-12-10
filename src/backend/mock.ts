@@ -355,6 +355,108 @@ function activityScript(): Step[] {
 	return steps;
 }
 
+
+/** Сценарий для живой проверки todo + task + wait без реальной модели. */
+function todoTaskScript(): Step[] {
+	const startedAt = Date.now() - 65_000;
+	const phases = [
+		{
+			name: "Демо 2",
+			tasks: [
+				{ content: "Inspect rpc-types.ts", status: "pending" },
+				{ content: "Wire subagent progress", status: "pending" },
+				{ content: "Verify wait output", status: "pending" },
+			],
+		},
+	];
+	return [
+		{
+			delay: 0,
+			event: {
+				type: "state_update",
+				state: {
+					model: "deepseek/deepseek-v4.1-flash-1017-free",
+					thinkingLevel: "high",
+					contextUsed: 4_200,
+					contextWindow: 128_000,
+					mcpServers: 0,
+					cwd: process.cwd(),
+				},
+			},
+		},
+		{
+			delay: 0,
+			event: {
+				type: "state_update",
+				state: {
+					model: "deepseek/deepseek-v4.1-flash-1017-free",
+					thinkingLevel: "high",
+					contextUsed: 4_200,
+					contextWindow: 128_000,
+					mcpServers: 0,
+					cwd: process.cwd(),
+				},
+			},
+		},
+		{
+			delay: 20,
+			event: { type: "tool_call", id: "todo-1", name: "todo", args: { op: "init", list: phases } },
+		},
+		{
+			delay: 60,
+			event: {
+				type: "tool_result",
+				id: "todo-1",
+				ok: true,
+				output: "Todos updated.",
+				details: { op: "init", phases },
+			},
+		},
+		{ delay: 70, event: { type: "todos_update", phases: phases as never } },
+		{
+			delay: 100,
+			event: {
+				type: "subagent_update",
+				agent: {
+					id: "DemoScout2",
+					name: "DemoScout2",
+					role: "task",
+					status: "running",
+					action: "Read src/backend/rpc.ts (lines 1–120)",
+					tools: 2,
+					startedAt,
+					logs: ["● Read src/backend/rpc.ts (lines 1–120)", '● Grep "subagent_progress" in src/backend/rpc.ts'],
+				},
+			},
+		},
+		{
+			delay: 130,
+			event: { type: "tool_call", id: "task-1", name: "task", args: { agent: "DemoScout2", task: "Audit rpc" } },
+		},
+		{
+			delay: 180,
+			event: {
+				type: "tool_result",
+				id: "task-1",
+				ok: true,
+				output: "Spawned agent `DemoScout2`...",
+				details: { progress: [{ id: "DemoScout2", status: "running", durationMs: 60_000, task: "Audit rpc" }] },
+			},
+		},
+		{ delay: 230, event: { type: "tool_call", id: "wait-1", name: "wait", args: {} } },
+		{
+			delay: 900,
+			event: {
+				type: "tool_result",
+				id: "wait-1",
+				ok: true,
+				output: "## Still Running (1)\n- DemoScout2 — Audit rpc",
+				details: { op: "wait", jobs: [{ agentId: "DemoScout2", label: "Audit rpc", status: "running", durationMs: 30_400 }] },
+			},
+		},
+	];
+}
+
 export const LONG_THINKING_TEXT =
 	"The user asks about greeting and presentation and implementation details that should wrap across several lines without breaking any individual word such as greeting or presentation or implementation into meaningless fragments.";
 
@@ -558,9 +660,11 @@ export class MockBackend implements Backend {
 		const steps =
 			text.trim() === "retry-fail"
 				? retryFailureScript()
-				: process.env.SHIGMA_MOCK_ACTIVITY === "1" && text.trim()
-					? activityScript()
-					: script();
+				: process.env.SHIGMA_MOCK_TODO_TASK === "1"
+					? todoTaskScript()
+					: process.env.SHIGMA_MOCK_ACTIVITY === "1" && text.trim()
+						? activityScript()
+						: script();
 		if (text.trim() && steps[0]) {
 			steps[0] = { delay: 0, event: { type: "user_message", id: `u${++this.turnCounter}`, text: text.trim() } };
 			// Startup-демо (`sendPrompt("")`) не считается активным ходом:

@@ -260,3 +260,56 @@ test("user: перенос по словам, а не посреди слова"
 		assert.ok(displayWidth(line.text) <= 74, line.text);
 	}
 });
+
+test("todo/task не дублируются с activity-строками", () => {
+	const phases = [{ name: "Демо 2", tasks: [
+		{ content: "Inspect", status: "pending" },
+		{ content: "Wire", status: "pending" },
+		{ content: "Verify", status: "pending" },
+	] }];
+	const todoTool = {
+		kind: "tool" as const,
+		id: "todo-1",
+		name: "todo",
+		args: { op: "init" },
+		status: "ok" as const,
+		output: "Todos updated.",
+		details: { op: "init", phases },
+		expanded: false,
+	};
+	const todoActivity = {
+		kind: "activity" as const,
+		id: "activity-todos",
+		label: "Updated todos",
+		detail: "(0/3 · Демо 2)",
+		tone: "running" as const,
+	};
+	const onlyTodo = buildTranscriptLines(state([todoTool, todoActivity]), colors, 100).filter((line) => line.text.includes("Updated todos"));
+	assert.equal(onlyTodo.length, 1, onlyTodo.map((line) => line.text).join("\n"));
+	assert.equal(onlyTodo[0]?.text, "● Updated todos  (0/3 · Демо 2)");
+
+	const taskTool = {
+		kind: "tool" as const,
+		id: "task-1",
+		name: "task",
+		args: { agent: "DemoScout2" },
+		status: "ok" as const,
+		output: "Spawned agent `DemoScout2`... read proc://DemoScout2",
+		details: { progress: [{ id: "DemoScout2", status: "running", durationMs: 65_000 }] },
+		expanded: false,
+	};
+	const taskActivity = {
+		kind: "activity" as const,
+		id: "activity-agents",
+		label: "Task DemoScout2",
+		detail: "(running 65s)",
+		tone: "running" as const,
+	};
+	const text = buildTranscriptLines(state([taskTool, taskActivity]), colors, 100).map((line) => line.text).join("\n");
+	assert.equal((text.match(/Task DemoScout2/g) ?? []).length, 1, text);
+	assert.ok(!text.includes("proc://"), text);
+
+	const expanded = buildTranscriptLines(state([{ ...todoTool, expanded: true }]), colors, 120).map((line) => line.text).join("\n");
+	assert.ok(expanded.includes("○ Inspect"), expanded);
+	assert.ok(expanded.includes("○ Wire"), expanded);
+});

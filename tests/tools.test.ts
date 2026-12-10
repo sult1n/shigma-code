@@ -40,7 +40,7 @@ test("Grep/Glob", () => {
 });
 
 test("неизвестный инструмент не теряет смысл", () => {
-	assert.equal(summarizeTool("mcp__docs__search", { query: "x" }).label, "mcp__docs__search x");
+	assert.equal(summarizeTool("mcp__docs__search", { query: "x" }).label, "Mcp__docs__search x");
 });
 
 test("toolCommands разворачиваются в человеческие вызовы", () => {
@@ -84,4 +84,52 @@ test("Write без diff показывает содержимое как доб�
 	assert.equal(summary.label, "Wrote /tmp/a.txt (+3 -0)");
 	assert.equal(contentRows("alpha\nbeta\n").length, 2);
 	assert.deepEqual(contentRows("alpha\nbeta\n")[1], { kind: "context", line: 2, text: "beta" });
+});
+
+test("Todo: одна строка с прогрессом и фазой", () => {
+	const summary = summarizeTool(
+		"todo",
+		{ op: "init" },
+		{ op: "init", phases: [{ name: "Демо 2", tasks: [
+			{ content: "Inspect", status: "pending" },
+			{ content: "Wire", status: "pending" },
+			{ content: "Verify", status: "pending" },
+		] }] },
+		"ok",
+	);
+	assert.equal(summary.label, "Updated todos");
+	assert.equal(summary.detail, "(0/3 · Демо 2)");
+	// `todo_write` — алиас того же тула.
+	assert.equal(summarizeTool("todo_write", {}, { phases: [] }, "pending").label, "Updating todos");
+});
+
+test("Task: имя агента и живой/завершённый статус", () => {
+	const running = summarizeTool(
+		"task",
+		{ agent: "DemoScout2" },
+		{ progress: [{ id: "DemoScout2", status: "running", durationMs: 65_000 }] },
+		"pending",
+		{ now: 70_000 },
+	);
+	assert.equal(running.label, "Task DemoScout2");
+	assert.equal(running.detail, "(running 65s)");
+	const done = summarizeTool(
+		"task",
+		{ agent: "DemoScout2" },
+		{ progress: [{ id: "DemoScout2", status: "completed", durationMs: 70_000 }] },
+		"ok",
+	);
+	assert.equal(done.label, "Task DemoScout2");
+	assert.equal(done.detail, "(done · 70s)");
+});
+
+test("Wait: имя джоба и длительность", () => {
+	const summary = summarizeTool(
+		"wait",
+		{},
+		{ op: "wait", jobs: [{ agentId: "DemoScout2", status: "completed", durationMs: 30_400 }] },
+		"ok",
+	);
+	assert.equal(summary.label, "Waiting for DemoScout2");
+	assert.equal(summary.detail, "(30.4s)");
 });

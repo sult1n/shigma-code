@@ -170,3 +170,85 @@ test("omp async job: startedAt не сбрасывается на каждом u
 	assert.equal(jobs[0]!.job.startedAt, jobs[1]!.job.startedAt);
 	assert.equal(jobs[1]!.job.output, "two");
 });
+
+test("omp subagent_progress: recentTools с argsKey даёт реальный путь, а не `● read`", () => {
+	const { events, dispatch } = fakeBackend();
+	dispatch({
+		type: "subagent_progress",
+		payload: {
+			progress: {
+				id: "DemoScout2",
+				agent: "task",
+				status: "running",
+				currentTool: "read",
+				currentToolArgs: "src/backend/rpc.ts",
+				currentToolArgsKey: "path",
+				recentTools: [
+					{ tool: "read", args: "src/backend/rpc.ts", argsKey: "path" },
+					{ tool: "grep", args: "set_model", argsKey: "pattern" },
+				],
+				toolCount: 2,
+				durationMs: 65_000,
+			},
+		},
+	});
+	const update = events.find((event) => event.type === "subagent_update") as Extract<BackendEvent, { type: "subagent_update" }>;
+	assert.ok(update);
+	assert.equal(update.agent.id, "DemoScout2");
+	assert.equal(update.agent.name, "DemoScout2", "id, not the generic agent type");
+	assert.ok(update.agent.action?.includes("Read src/backend/rpc.ts"), update.agent.action);
+	assert.ok(update.agent.logs?.some((line) => line === "● Read src/backend/rpc.ts"), JSON.stringify(update.agent.logs));
+	assert.ok(update.agent.logs?.some((line) => line === "● Searched 'set_model'"), JSON.stringify(update.agent.logs));
+	assert.ok(!update.agent.logs?.includes("● read"), JSON.stringify(update.agent.logs));
+});
+
+test("omp subagent_event: tool_execution_start форматирует path/offset через общий форматтер", () => {
+	const { events, dispatch } = fakeBackend();
+	dispatch({
+		type: "subagent_event",
+		payload: {
+			id: "DemoScout2",
+			event: { type: "tool_execution_start", toolName: "read", args: { path: "src/state/reducer.ts", offset: 10, limit: 5 } },
+		},
+	});
+	const update = events.find((event) => event.type === "subagent_update") as Extract<BackendEvent, { type: "subagent_update" }>;
+	assert.ok(update?.agent.logs?.includes("● Read src/state/reducer.ts (lines 10–14)"), JSON.stringify(update?.agent.logs));
+});
+
+test("omp todo_execution_end: details.phases сразу обновляют state.todos", () => {
+	const { events, dispatch } = fakeBackend();
+	dispatch({
+		type: "tool_execution_end",
+		toolCallId: "todo-1",
+		toolName: "todo",
+		result: {
+			details: {
+				op: "init",
+				phases: [{ name: "Демо 2", tasks: [
+					{ content: "Inspect", status: "pending" },
+					{ content: "Wire", status: "pending" },
+					{ content: "Verify", status: "pending" },
+				] }],
+			},
+		},
+	});
+	const update = events.find((event) => event.type === "todos_update") as Extract<BackendEvent, { type: "todos_update" }>;
+	assert.ok(update);
+	assert.equal(update.phases[0]?.name, "Демо 2");
+	assert.equal(update.phases[0]?.tasks.length, 3);
+	assert.equal(update.phases[0]?.tasks[0]?.status, "pending");
+});
+
+test("omp todo_reminder: плоский todos оборачивается в фазу, todo_auto_clear очищает", () => {
+	const { events, dispatch } = fakeBackend();
+	dispatch({ type: "todo_reminder", todos: [{ content: "a", status: "pending" }], attempt: 1, maxAttempts: 2 });
+	const update = events.find((event) => event.type === "todos_update") as Extract<BackendEvent, { type: "todos_update" }>;
+	assert.ok(update);
+	assert.equal(update.phases[0]?.name, "Todos");
+	assert.equal(update.phases[0]?.tasks[0]?.content, "a");
+	events.length = 0;
+	dispatch({ type: "todo_auto_clear" });
+	const cleared = events.find((event) => event.type === "todos_update") as Extract<BackendEvent, { type: "todos_update" }>;
+	assert.ok(cleared);
+	assert.deepEqual(cleared.phases, []);
+});

@@ -158,6 +158,8 @@ export class App {
 	private promptText!: TextRenderable;
 	private statusBar!: BoxRenderable;
 	private noticeText = "";
+	private noticeLevel: "info" | "error" = "info";
+	private noticeTimer?: ReturnType<typeof setTimeout>;
 	private promptsBox?: BoxRenderable;
 	private promptItems: { id: string; text: string }[] = [];
 	private promptIndex = 0;
@@ -943,7 +945,7 @@ export class App {
 		this.renderQueue();
 		this.renderNewOutputRow();
 		if (this.generation) this.renderGeneration(Date.now());
-		if (this.noticeText) this.setNotice(this.noticeText);
+		if (this.noticeText) this.renderNotice();
 		if (this.promptsBox) {
 			this.promptsBox.borderColor = t.accent;
 			this.promptsBox.backgroundColor = t.bg;
@@ -1027,10 +1029,31 @@ export class App {
 		this.renderer.requestRender?.();
 	}
 
-	setNotice(text: string): void {
+	/**
+	 * Статус над композером: информационный — muted и исчезает через 3s,
+	 * ошибка — warn и живёт 5s. Таймер перезапускается на каждом сообщении.
+	 */
+	setNotice(text: string, level?: "info" | "error"): void {
+		if (this.noticeTimer) clearTimeout(this.noticeTimer);
+		this.noticeTimer = undefined;
 		this.noticeText = text;
+		this.noticeLevel =
+			level ??
+			(/(^|\b)(error|failed|failure|cannot|unable|denied|timeout)(\b|:)/i.test(text) ? "error" : "info");
+		this.renderNotice();
+		if (!text) return;
+		this.noticeTimer = setTimeout(() => {
+			this.noticeTimer = undefined;
+			if (this.noticeText !== text) return;
+			this.noticeText = "";
+			this.renderNotice();
+		}, this.noticeLevel === "error" ? 5_000 : 3_000);
+		this.noticeTimer.unref?.();
+	}
+
+	private renderNotice(): void {
 		for (const child of this.noticeRow.getChildren()) child.destroy();
-		if (!text) {
+		if (!this.noticeText) {
 			this.noticeRow.height = 0;
 			this.renderer.requestRender?.();
 			return;
@@ -1038,7 +1061,9 @@ export class App {
 		this.noticeRow.height = 1;
 		this.noticeRow.add(
 			new TextRenderable(this.renderer, {
-				content: styled([{ text, fg: this.themeValue.colors.accent }]),
+				content: styled([
+					{ text: this.noticeText, fg: this.noticeLevel === "error" ? this.themeValue.colors.warn : this.themeValue.colors.muted },
+				]),
 				truncate: true,
 				selectable: false,
 			}),
@@ -1137,6 +1162,7 @@ export class App {
 		this.renderer.off("resize", this.onResize);
 		if (this.ticker) clearInterval(this.ticker);
 		if (this.inspectorTimer) clearTimeout(this.inspectorTimer);
+		if (this.noticeTimer) clearTimeout(this.noticeTimer);
 		setSheetHost(undefined);
 	}
 
@@ -1304,9 +1330,10 @@ export class App {
 						const marker = part.text.trimStart().startsWith("●") || part.text.trimStart().startsWith("✓");
 						return {
 							...part,
-							fg: selected ? (marker ? part.fg : t.fg) : part.fg,
+							// Никакого underline: он наезжал на линию панели. Активный таб
+							// выделяется цветом/жирностью, маркер сохраняет свой цвет.
+							fg: selected ? (marker ? part.fg : t.accent) : part.fg,
 							bold: selected || part.text.startsWith("✓"),
-							...(selected ? { underline: true } : {}),
 						};
 					}),
 					{ text: "   ", fg: t.bg },
@@ -1368,7 +1395,9 @@ export class App {
 				const running = agent.status === "running";
 				const dot = agent.status === "error" ? t.warn : running ? t.accent : t.success;
 				const age = App.seconds(agent.startedAt, running ? undefined : agent.finishedAt ?? agent.updatedAt);
-				const role = agent.role ?? agent.name;
+				// В omp role — тип агента (`task`), а name/id — конкретный запуск
+				// (DemoScout2). Показываем идентификатор запуска.
+				const role = agent.name || agent.role || "agent";
 				const tools = agent.tools ?? 0;
 				const step = App.clip(agent.action ?? "working", Math.max(8, leftWidth - role.length - `${tools} tools · ${age}`.length - 8));
 				const leftParts: LinePart[] = [
@@ -1424,9 +1453,9 @@ export class App {
 		this.inspectorPanel = new BoxRenderable(this.renderer, {
 			flexDirection: "column",
 			width: "100%",
-			height: panelRows + 2,
+			height: panelRows + 1,
 			flexShrink: 0,
-			border: ["top", "bottom"],
+			border: ["top"],
 			borderColor: t.rule,
 			paddingX: 1,
 			backgroundColor: t.bg,
@@ -1449,6 +1478,15 @@ export class App {
 			this.inspectorPanel.add(row);
 		}
 		this.inspectorBox.add(this.inspectorPanel);
+		// Явная линия на всю ширину между панелью и Gen Bar.
+		this.inspectorBox.add(
+			new TextRenderable(this.renderer, {
+				content: styled([{ text: "─".repeat(width), fg: t.rule }]),
+				wrapMode: "none",
+				truncate: true,
+				selectable: false,
+			}),
+		);
 		this.inspectorRows = 2 + panelRows + 2;
 		this.inspectorBox.height = this.inspectorRows;
 		this.renderer.requestRender?.();
@@ -1728,7 +1766,21 @@ export class App {
 
 	/** Строки одного блока: кэш по blockId, без пересборки остальной ленты. */
 	private computeBlockLines(block: Block): ViewLine[] {
-		return buildTranscriptLines({ ...this.stateValue, blocks: [block] }, this.themeValue.colors, this.contentWidth());
+		// Блоки строятся по одному, поэтому флаги «в ленте есть todo/task»
+		// считаем по полному state, а не по переданному массиву из одного блока.
+		const hasTodoTool = this.stateValue.blocks.some(
+			(entry) => entry.kind === "tool" && ["todo", "todo_write", "todowrite"].includes(entry.name.toLowerCase()),
+		);
+		const hasTaskActivity = this.stateValue.blocks.some(
+			(entry) => entry.kind === "activity" && entry.id === "activity-agents",
+		);
+		return buildTranscriptLines(
+			{ ...this.stateValue, blocks: [block] },
+			this.themeValue.colors,
+			this.contentWidth(),
+			Date.now(),
+			{ hasTodoTool, hasTaskActivity },
+		);
 	}
 
 	private blockStyledParts(lines: readonly ViewLine[], highlight?: ReadonlyMap<number, SelectionSpan>, start = 0): LinePart[] {

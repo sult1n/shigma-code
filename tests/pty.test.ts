@@ -359,7 +359,15 @@ test("PTY: tabbed inspector, shell, prompt history and scroll indicators", async
 		assert.ok(collapsed.lines().some((line) => /✓ 2\/4 todos/.test(line)), collapsed.text());
 		assert.ok(collapsed.lines().some((line) => /● 1 bg job/.test(line)), collapsed.text());
 
+		// Вкладка jobs кликается сразу, пока фоновый джоб ещё running.
+		await app.clickText("bg job", 2);
+		const jobs = await app.wait((s) => s.has("bun test --watch") && s.has("▾ collapse"));
+		assert.ok(jobs.has("[kill]"), jobs.text());
 		await app.key("ctrl+d");
+		await app.wait((s) => s.has("▸ inspect"));
+
+		// Возвращаемся на вкладку agents из свёрнутого состояния.
+		await app.clickText("agent", 2);
 		const expanded = await app.wait(
 			(s) => s.has("explore") && s.lines().some((line) => line.includes("│")) && s.has("▾ collapse"),
 		);
@@ -367,13 +375,6 @@ test("PTY: tabbed inspector, shell, prompt history and scroll indicators", async
 
 		await app.key("ctrl+d");
 		await app.wait((s) => s.has("▸ inspect") && !s.has("explore"));
-
-		// Вкладка jobs кликается из свёрнутого состояния и раскрывает панель.
-		await app.clickText("bg job", 2);
-		const jobs = await app.wait((s) => s.has("bun test --watch") && s.has("▾ collapse"));
-		assert.ok(jobs.has("[kill]"), jobs.text());
-		await app.key("ctrl+d");
-		await app.wait((s) => s.has("▸ inspect"));
 
 		await app.write("!echo hello\r");
 		await app.wait((s) => s.has("● ! echo hello"));

@@ -147,6 +147,7 @@ export function applyEvent(state: UiState, event: BackendEvent): UiState {
 						id: event.id,
 						name: event.name,
 						args: event.args,
+						startedAt: Date.now(),
 						status: "pending",
 						output: "",
 						expanded: state.defaultToolsExpanded,

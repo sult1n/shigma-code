@@ -1526,35 +1526,54 @@ async function main(): Promise<void> {
 		return one.length > limit ? `${one.slice(0, limit - 1)}…` : one;
 	}
 
+	/** Компактная длительность activity-строки: `8.4s`, `65s`. */
+	function activitySeconds(ms: number): string {
+		return ms < 10_000 ? `${Math.max(0, ms / 1000).toFixed(1)}s` : `${Math.round(Math.max(0, ms) / 1000)}s`;
+	}
+
 	/** Компактные строки `● Updated todos / Task / Background bash` в ленте. */
 	function syncActivity(): void {
 		const todos = state.todos.flatMap((phase) => phase.tasks);
 		if (todos.length > 0) {
 			const done = todos.filter((task) => task.status === "completed").length;
 			const current = todos.find((task) => task.status === "in_progress")?.content;
+			const phase = state.todos[0]?.name;
 			state = applyEvent(state, {
 				type: "activity",
 				id: "activity-todos",
 				label: "Updated todos",
-				detail: `${done}/${todos.length} completed${current ? ` · ${shortLine(current, 32)}` : ""}`,
+				detail: `(${done}/${todos.length}${current ? ` · ${shortLine(current, 32)}` : phase ? ` · ${shortLine(phase, 32)}` : ""})`,
 				tone: done === todos.length ? "success" : "running",
 				at: Date.now(),
 			});
 		}
 		if (state.subagents.length > 0) {
 			const running = state.subagents.filter((agent) => agent.status === "running");
+			const primary = running[0] ?? state.subagents.find((agent) => agent.status === "error") ?? state.subagents[0]!;
+			const display = primary.name || primary.id;
 			const oldest = Math.min(...state.subagents.map((agent) => agent.startedAt));
 			const finished = Math.max(...state.subagents.map((agent) => agent.finishedAt ?? agent.updatedAt ?? Date.now()));
+			const label =
+				running.length === 1
+					? `Task ${display}`
+					: running.length > 1
+						? `Task ${running.length} agents`
+						: state.subagents.length === 1
+							? `Task ${display}`
+							: `Task ${state.subagents.length} agents`;
+			const failed = !running.length && state.subagents.some((agent) => agent.status === "error");
 			const detail =
 				running.length > 0
-					? `${running.length}/${state.subagents.length} agents running (${Math.round((Date.now() - oldest) / 1000)}s)`
-					: `${state.subagents.length}/${state.subagents.length} completed (${Math.round((finished - oldest) / 1000)}s)`;
+					? running.length === 1
+						? `(running ${activitySeconds(Date.now() - oldest)})`
+						: `(${running.length} running · ${activitySeconds(Date.now() - oldest)})`
+					: `(${failed ? "failed" : "done"} · ${activitySeconds(finished - oldest)})`;
 			state = applyEvent(state, {
 				type: "activity",
 				id: "activity-agents",
-				label: "Task",
+				label,
 				detail,
-				tone: running.length > 0 ? "running" : "success",
+				tone: running.length > 0 ? "running" : failed ? "warn" : "success",
 				at: Date.now(),
 			});
 		}
@@ -1940,7 +1959,9 @@ async function main(): Promise<void> {
 	backend.start();
 	app.setState(state);
 	void applyStartupOptions();
-	if (backend.name === "mock") backend.sendPrompt("");
+	if (backend.name === "mock" && process.env.SHIGMA_MOCK_TODO_TASK !== "1" && !args.continueSession && !args.resume) {
+		backend.sendPrompt("");
+	}
 	if (args.print) {
 		lastTurnStartedAt = Date.now();
 		streaming = true;

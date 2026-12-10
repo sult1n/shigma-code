@@ -82,3 +82,22 @@ test("theme: переключение перекрашивает весь экр
 		await app.close();
 	}
 });
+
+test("notices: info muted и исчезает через ~3s", { timeout: 60_000 }, async () => {
+	const app = startPty({ cols: 120, rows: 36, cwd: CWD, delayScale: 0.1 });
+	try {
+		await app.waitForText("MCP:");
+		await app.type("/theme claude-dark");
+		await app.key("enter");
+		const screen = await app.waitForText("Theme: claude-dark", 20_000);
+		const row = screen.findIndex((line) => line.includes("Theme: claude-dark"));
+		assert.ok(row >= 0, screen.join("\n"));
+		// claude-dark muted = #8b8b87, accent = #e07557 (не должен быть оранжевым).
+		assert.equal(await app.fgAt(row, 2), 0x8b8b87, "info notice must be muted");
+		await new Promise((resolve) => setTimeout(resolve, 3_400));
+		const after = await app.lines();
+		assert.ok(!after.some((line) => line.includes("Theme: claude-dark")), "info notice auto-hides");
+	} finally {
+		await app.close();
+	}
+});
