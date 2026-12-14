@@ -95,3 +95,17 @@ test("dock: task/subagent jobs не попадают в bg job", async () => {
 	assert.equal(isRealBackgroundJob({ id: "b", command: "npm test", status: "running", startedAt: 1, type: "bash" }), true);
 	assert.equal(isRealBackgroundJob({ id: "t", command: "task", status: "running", startedAt: 1, type: "task" }), false);
 });
+
+test("bg jobs: субагент с agentId не считается фоновой bash-джобой", () => {
+	let state = applyEvent(base(), {
+		type: "job_update",
+		job: { id: "bg_19", command: "timeout 240", status: "running", startedAt: Date.now() - 2_000, type: "bash", cancellable: true },
+	});
+	state = applyEvent(state, {
+		type: "job_update",
+		job: { id: "a1", command: "Audit rpc", status: "running", startedAt: Date.now() - 1_000, agentId: "a1" },
+	});
+	const line = dockLine(state, Date.now()).segments.join(" · ");
+	assert.match(line, /⚙ 1 bg job: timeout 240/);
+	assert.ok(!line.includes("2 bg jobs"), line);
+});

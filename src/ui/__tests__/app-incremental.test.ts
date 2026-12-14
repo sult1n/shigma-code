@@ -72,6 +72,29 @@ test("App.setState: дельта не пересоздаёт строки неи
 	}
 });
 
+test("App.setState: новый блок в конце не пересоздаёт историю", async () => {
+	const { app, dispose } = await makeApp();
+	try {
+		let state = baseState();
+		app.setState(state);
+		const internals = app as never as { lineNodes: { box: unknown }[]; blockRenders: unknown[] };
+		const firstBox = internals.lineNodes[0]!.box;
+		const blockCount = internals.blockRenders.length;
+
+		state = applyEvent(state, { type: "assistant_start", id: "a3", at: 3 });
+		app.setState(state);
+		assert.equal(internals.blockRenders.length, blockCount + 1);
+		assert.equal(internals.lineNodes[0]!.box, firstBox, "старые BlockRender не пересозданы");
+
+		state = applyEvent(state, { type: "assistant_text", id: "a3", delta: "third answer" });
+		app.setState(state);
+		assert.equal(internals.lineNodes[0]!.box, firstBox, "стриминг нового блока не трогает историю");
+	} finally {
+		app.destroy();
+		await dispose();
+	}
+});
+
 test("App.setState: дельта среднего блока не трогает хвост истории", async () => {
 	const { app, dispose } = await makeApp();
 	try {
@@ -132,7 +155,7 @@ test("App.setState: большая раскрытая история вирту�
 			dockExpanded: false,
 		});
 		const internals = app as never as {
-			blockRenders: unknown[];
+			blockRenders: { trimmed?: boolean }[];
 			content: { getChildren(): unknown[] };
 			lineNodes: unknown[];
 		};
@@ -142,6 +165,12 @@ test("App.setState: большая раскрытая история вирту�
 			internals.content.getChildren().length < internals.blockRenders.length,
 			"offscreen blocks must not stay mounted in the Yoga scene",
 		);
+		// Offscreen-текст выгружается из native-сцены, иначе RSS растёт до OOM.
+		assert.ok(
+			internals.blockRenders.filter((render) => render.trimmed).length > 90,
+			"offscreen text must be trimmed",
+		);
+		assert.notEqual(internals.blockRenders[0]!.trimmed, true, "видимый блок остаётся с текстом");
 	} finally {
 		app.destroy();
 		await dispose();

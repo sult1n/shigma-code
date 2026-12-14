@@ -14,6 +14,13 @@ test("theme: переключение перекрашивает весь экр
 	const app = startPty({ cols: 120, rows: 36, cwd: CWD, delayScale: 0.05 });
 	try {
 		await app.waitForText("MCP:");
+		await app.waitForText("context", 20_000);
+		// Ход завершён в свёрнутую серию шагов; раскрываем её для проверки цветов.
+		await app.key("ctrl+o");
+		for (let attempt = 0; attempt < 6; attempt += 1) {
+			if ((await app.lines()).some((line) => line.includes("● Read"))) break;
+			await app.key("pageup");
+		}
 		await app.waitForText("Read", 20_000);
 
 		for (const theme of THEMES) {

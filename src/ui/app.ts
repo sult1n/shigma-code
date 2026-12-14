@@ -13,7 +13,7 @@ import {
 	type Renderable,
 } from "@opentui/core";
 import type { Block, UiState } from "../state/types.ts";
-import { contextBar, contextBarTone, contextPercent, formatTokens } from "../state/metrics.ts";
+import { contextBar, contextBarTone, contextPercent, formatCwd, formatTokens } from "../state/metrics.ts";
 import { isRealBackgroundJob } from "../format/dock.ts";
 import { AutocompleteController } from "../features/management/services/autocomplete.ts";
 import { AutocompletePopup } from "../features/management/ui/autocomplete-popup.ts";
@@ -47,6 +47,7 @@ export type AppHandlers = {
 	onQuit(): void;
 	onToggleThinking(id: string): void;
 	onToggleTool(id: string): void;
+	onToggleTurnGroup(id: string): void;
 	onToggleThinkingVisibility(): void;
 	onToggleAll(): void;
 	onCycleMode(): void;
@@ -90,7 +91,16 @@ export function desiredComposerRows(text: string, width: number, maxRows: number
 }
 
 type LineNode = { box: BoxRenderable; text: TextRenderable; line: ViewLine; offset: number };
-type BlockRender = { id: string; box: BoxRenderable; text: TextRenderable; start: number; count: number; lines: ViewLine[] };
+type BlockRender = {
+	id: string;
+	box: BoxRenderable;
+	text: TextRenderable;
+	start: number;
+	count: number;
+	lines: ViewLine[];
+	/** Offscreen-блок: текст выгружен из native-сцены, чтобы не копить RSS. */
+	trimmed?: boolean;
+};
 
 /** Индекс первого изменившегося блока; -1 — блоки не менялись. */
 function firstChangedBlock(previous: readonly Block[], next: readonly Block[]): number {
@@ -223,6 +233,8 @@ export class App {
 			flexDirection: "column",
 			width: "100%",
 			height: "100%",
+			minHeight: 0,
+			flexShrink: 1,
 			backgroundColor: theme.colors.bg,
 		});
 
@@ -243,8 +255,8 @@ export class App {
 		this.content = new BoxRenderable(renderer, {
 			flexDirection: "column",
 			width: "100%",
-			// Единый левый/правый отступ всей ленты: маркеры начинаются с col 2.
-			paddingX: 2,
+			// Единый левый отступ всей ленты: корневые маркеры начинаются с col 1.
+			paddingX: 1,
 			backgroundColor: theme.colors.bg,
 		});
 		this.topSpacer = new BoxRenderable(renderer, {
@@ -308,6 +320,7 @@ export class App {
 			keyBindings: [
 				// Enter обрабатывает main: так видны Alt/Ctrl для steer.
 				{ name: "return", shift: true, action: "newline" },
+				{ name: "enter", shift: true, action: "newline" },
 				{ name: "j", ctrl: true, action: "newline" },
 				{ name: "home", action: "line-home" },
 				{ name: "end", action: "line-end" },
@@ -482,12 +495,20 @@ export class App {
 
 	/** Прокрутить ленту к блоку (Enter в /prompts). */
 	scrollToBlock(id: string): void {
+		// Ищем визуальную строку по blockId: блок может быть шагом внутри
+		// развёрнутой группы хода, а не top-level элементом state.blocks.
+		const lineIndex = this.lineViews.findIndex((line) => line.blockId === id);
 		const index = this.stateValue.blocks.findIndex((block) => block.id === id);
-		if (index < 0) return;
-		const target = this.blockRenders[index];
+		if (lineIndex < 0 && index < 0) return;
+		const target = this.blockRenders.find((render) => render.id === id);
 		this.follow = false;
 		this.pendingOutput = false;
-		this.scroll.scrollTop = target ? Math.max(0, target.start - 2) : Math.max(0, Math.round((index / Math.max(1, this.stateValue.blocks.length - 1)) * this.scroll.scrollHeight));
+		this.scroll.scrollTop =
+			lineIndex >= 0
+				? Math.max(0, lineIndex - 2)
+				: target
+					? Math.max(0, target.start - 2)
+					: Math.max(0, Math.round((index / Math.max(1, this.stateValue.blocks.length - 1)) * this.scroll.scrollHeight));
 		this.applyWindow(true);
 		this.renderNewOutputRow();
 		this.renderer.requestRender?.();
@@ -785,7 +806,12 @@ export class App {
 		const desired = this.composerLineCount(this.getInput(), width, cap);
 		if (Number(this.textarea.height) !== desired) this.textarea.height = desired;
 		const composerHeight = desired + 1;
-		if (Number(this.composer.height) !== composerHeight) this.composer.height = composerHeight;
+		if (Number(this.composer.height) !== composerHeight) {
+			this.composer.height = composerHeight;
+			// Высота ввода участвует в бюджете инспектора и низе ленты.
+			if (this.inspectorAttached) this.scheduleInspector();
+			this.applyWindow(true);
+		}
 		this.popup?.setComposerRows(this.bottomRows());
 		this.renderer.requestRender?.();
 	}
@@ -864,6 +890,8 @@ export class App {
 			this.renderComposerRule();
 			this.renderInspector();
 			this.renderQueue();
+			// Убрали `/`/`@` из инпута — попап обязан исчезнуть вместе с триггером.
+			if (!isOpen) this.popup?.update(null);
 		}
 		if (isOpen) {
 			this.popup?.setComposerRows(this.bottomRows());
@@ -973,6 +1001,10 @@ export class App {
 		if (firstChanged === 0 || state.blocks.length < previous.blocks.length) {
 			this.renderTranscript();
 			full = true;
+		} else if (firstChanged === previous.blocks.length && state.blocks.length > previous.blocks.length) {
+			// Дописывание в конец: не пересобираем всю ленту (на длинной
+			// истории каждый tool-блок стоил full rebuild и раздувал RSS).
+			this.appendTranscriptBlocks(firstChanged);
 		} else if (firstChanged > 0 && lastChanged >= firstChanged) {
 			this.renderTranscriptRange(firstChanged, lastChanged, previous.blocks.length);
 		}
@@ -1117,6 +1149,18 @@ export class App {
 
 	markSteerSubmit(): void {
 		this.nextSubmitSteer = true;
+	}
+
+	isComposerFocused(): boolean {
+		return this.textarea.focused;
+	}
+
+	/** Shift+Enter / Ctrl+J: перевод строки в позиции курсора, без submit. */
+	insertNewline(): void {
+		if (!this.textarea.newLine()) this.textarea.insertText("\n");
+		this.syncComposerHeight();
+		this.updateAutocomplete();
+		this.renderer.requestRender?.();
 	}
 
 	/** Последний submit, если он был только что: для Alt/Ctrl+Enter после textarea. */
@@ -1399,7 +1443,11 @@ export class App {
 				// (DemoScout2). Показываем идентификатор запуска.
 				const role = agent.name || agent.role || "agent";
 				const tools = agent.tools ?? 0;
-				const step = App.clip(agent.action ?? "working", Math.max(8, leftWidth - role.length - `${tools} tools · ${age}`.length - 8));
+				// Точный бюджет шага: иначе длинный action съедает padding и
+				// вертикальный разделитель уезжает на первой строке.
+				const prefixWidth = 4 + role.length + 2;
+				const suffixWidth = 3 + `${tools} tools · ${age}`.length;
+				const step = App.clip(agent.action ?? "working", Math.max(1, leftWidth - prefixWidth - suffixWidth));
 				const leftParts: LinePart[] = [
 					{ text: agent.id === selected?.id ? "▸ " : "  ", fg: t.accent },
 					{ text: "● ", fg: dot },
@@ -1447,9 +1495,23 @@ export class App {
 		if (lines.length === 0) lines.push({ parts: [{ text: "No activity", fg: t.dim }] });
 
 		const visible = 8;
-		const maxScroll = Math.max(0, lines.length - visible);
+		// Панель не должна выдавливать composer/инфобар: на маленьком экране
+		// ужимаем её, оставляя строку транскрипта и 2 строки инфобара.
+		const fixedBottomRows =
+			1 +
+			Math.max(1, Number(this.composer.height) || 2) +
+			2 +
+			Math.max(0, Number(this.queueBox.height) || 0) +
+			(this.generationRow.height > 0 ? 1 : 0) +
+			(this.noticeRow.height > 0 ? 1 : 0) +
+			(this.newOutputRow.height > 0 ? 1 : 0);
+		const maxPanelRows = Math.max(
+			1,
+			Math.min(visible, this.renderer.height - fixedBottomRows - 5),
+		);
+		const maxScroll = Math.max(0, lines.length - maxPanelRows);
 		this.inspectorScroll = Math.min(this.inspectorScroll, maxScroll);
-		const panelRows = Math.min(visible, lines.length);
+		const panelRows = Math.min(maxPanelRows, lines.length);
 		this.inspectorPanel = new BoxRenderable(this.renderer, {
 			flexDirection: "column",
 			width: "100%",
@@ -1674,49 +1736,52 @@ export class App {
 		}
 		this.infoLine1.content = styled(parts);
 
-		// Строка 2: проект | ветка | MCP [| режим] | хоткеи. Обязательные
-		// сегменты не режем посередине: на узком экране сначала убираем режим,
-		// затем ветку — как в макете, где хоткеи всегда остаются целиком.
-		const base2: Array<{ text: string; fg: string }> = [];
-		const pushBase = (text: string, fg: string) => {
-			if (text) base2.push({ text, fg });
-		};
-		const project = session.cwd ? session.cwd.replace(/\/+$/, "").split("/").pop() : "";
-		pushBase(project ?? "", t.muted);
-		if (project) pushBase(" | ", t.dim);
+		// Строка 2: полный путь | ветка | MCP [| режим] | хоткеи. Путь — не
+		// basename: на узком экране усекаем его середину, конечная папка
+		// остаётся. Обязательные сегменты не режем: сначала убираем режим,
+		// затем ветку — хоткеи всегда остаются целиком.
+		const cwd = session.cwd ?? this.info.cwd;
 		const branch = session.branch;
-		if (branch) {
-			pushBase(branch, t.muted);
-			pushBase(" | ", t.dim);
-		}
-		pushBase(`MCP: ${session.mcpServers ?? 0} servers`, t.muted);
-		if (this.rpcState && this.rpcState.status === "disconnected") {
-			pushBase(" | ", t.dim);
-			pushBase(`RPC disconnected${this.rpcState.exitCode !== undefined ? ` (code ${this.rpcState.exitCode})` : ""}`, t.warn);
-			pushBase(" | ", t.dim);
-			pushBase("[R] Restart on same session · [L] Logs", t.dim);
-		}
+		const mcpText = `MCP: ${session.mcpServers ?? 0} servers`;
 		const mode = this.modeValue;
 		const modeColor = mode === "plan mode" ? t.modePlan : mode === "accept edits on" ? t.modeEdit : t.warn;
-		const mode2: Array<{ text: string; fg: string }> = [
-			{ text: " | ", fg: t.dim },
-			{ text: `>> ${mode}`, fg: modeColor },
-		];
 		const hints2: Array<{ text: string; fg: string }> = [
 			{ text: " | ", fg: t.dim },
-			{ text: "ctrl+o · ctrl+t · ctrl+f", fg: t.dim },
+			{ text: "ctrl+o ctrl+t ctrl+f ctrl+h", fg: t.dim },
 		];
 		const width2 = Math.max(20, this.renderer.width - 2);
 		const widthOf = (parts: readonly { text: string }[]) => parts.reduce((sum, part) => sum + part.text.length, 0);
-		let line2 = [...base2, ...mode2, ...hints2];
-		if (widthOf(line2) > width2) line2 = [...base2, ...hints2];
-		if (widthOf(line2) > width2 && branch) {
-			// Без ветки: проект | MCP | хоткеи.
-			line2 = [
-				...(project ? [{ text: project, fg: t.muted }, { text: " | ", fg: t.dim }] : []),
-				{ text: `MCP: ${session.mcpServers ?? 0} servers`, fg: t.muted },
-				...hints2,
+		const buildLine2 = (
+			pathWidth: number | undefined,
+			options: { branch: boolean; mcp: boolean; mode: boolean },
+		): Array<{ text: string; fg: string }> => {
+			const parts: Array<{ text: string; fg: string }> = [
+				{ text: formatCwd(cwd, pathWidth === undefined ? {} : { width: pathWidth }), fg: t.muted },
 			];
+			if (options.branch && branch) parts.push({ text: " | ", fg: t.dim }, { text: branch, fg: t.muted });
+			if (options.mcp) parts.push({ text: " | ", fg: t.dim }, { text: mcpText, fg: t.muted });
+			if (this.rpcState && this.rpcState.status === "disconnected") {
+				parts.push(
+					{ text: " | ", fg: t.dim },
+					{ text: `RPC disconnected${this.rpcState.exitCode !== undefined ? ` (code ${this.rpcState.exitCode})` : ""}`, fg: t.warn },
+					{ text: " | ", fg: t.dim },
+					{ text: "[R] Restart on same session · [L] Logs", fg: t.dim },
+				);
+			}
+			if (options.mode) parts.push({ text: " | ", fg: t.dim }, { text: `>> ${mode}`, fg: modeColor });
+			parts.push(...hints2);
+			return parts;
+		};
+		let line2 = buildLine2(undefined, { branch: true, mcp: true, mode: true });
+		if (widthOf(line2) > width2) line2 = buildLine2(undefined, { branch: true, mcp: true, mode: false });
+		if (widthOf(line2) > width2 && branch) line2 = buildLine2(undefined, { branch: false, mcp: true, mode: false });
+		if (widthOf(line2) > width2) {
+			// Совсем узко: MCP уступает место пути и хоткеям, путь усекается
+			// посередине, конечная папка остаётся.
+			line2 = buildLine2(undefined, { branch: false, mcp: false, mode: false });
+		}
+		if (widthOf(line2) > width2) {
+			line2 = buildLine2(Math.max(6, width2 - widthOf(hints2)), { branch: false, mcp: false, mode: false });
 		}
 		this.infoLine2.content = styled(line2);
 	}
@@ -1761,7 +1826,7 @@ export class App {
 
 	/** Ширина заливки фона (плашка юзера, queue strips) до правого края. */
 	private fillWidth(): number {
-		return Math.max(20, this.renderer.width - 4);
+		return Math.max(20, this.renderer.width - 2);
 	}
 
 	/** Строки одного блока: кэш по blockId, без пересборки остальной ленты. */
@@ -1774,13 +1839,20 @@ export class App {
 		const hasTaskActivity = this.stateValue.blocks.some(
 			(entry) => entry.kind === "activity" && entry.id === "activity-agents",
 		);
-		return buildTranscriptLines(
+		const index = this.stateValue.blocks.findIndex((entry) => entry.id === block.id);
+		const previous = index > 0 ? this.stateValue.blocks[index - 1] : undefined;
+		const afterAssistantFooter = previous?.kind === "assistant" && previous.metrics !== undefined;
+		const lines = buildTranscriptLines(
 			{ ...this.stateValue, blocks: [block] },
 			this.themeValue.colors,
 			this.contentWidth(),
 			Date.now(),
-			{ hasTodoTool, hasTaskActivity },
+			{ hasTodoTool, hasTaskActivity, afterAssistantFooter },
 		);
+		// Блоки рисуются отдельными нодами: ведущий spacer каждой ноды
+		// складывался с хвостовым spacer предыдущей в две пустые строки.
+		if (lines[0]?.kind === "spacer") lines.shift();
+		return lines;
 	}
 
 	private blockStyledParts(lines: readonly ViewLine[], highlight?: ReadonlyMap<number, SelectionSpan>, start = 0): LinePart[] {
@@ -1802,7 +1874,7 @@ export class App {
 	}
 
 	/** Один TextRenderable на блок вместо Box+Text на каждую строку. */
-	private createBlockNode(block: Block, lines: ViewLine[]): BlockRender {
+	private createBlockNode(block: Block, lines: ViewLine[], trimmed = false): BlockRender {
 		const t = this.themeValue.colors;
 		const box = new BoxRenderable(this.renderer, {
 			flexDirection: "row",
@@ -1813,7 +1885,10 @@ export class App {
 		});
 		box.selectable = false;
 		const text = new TextRenderable(this.renderer, {
-			content: styled(this.blockStyledParts(lines)),
+			// На длинной истории offscreen-блоки создаются пустыми: текст
+			// подгрузит applyWindow, когда блок попадёт в окно. Иначе каждый
+			// full rebuild держит в native-сцене всю историю сразу.
+			content: trimmed ? "" : styled(this.blockStyledParts(lines)),
 			fg: t.fg,
 			wrapMode: "none",
 			truncate: false,
@@ -1824,12 +1899,13 @@ export class App {
 		box.onMouseDown = (event: MouseEvent) => this.beginSelection(event);
 		box.onMouseDrag = (event: MouseEvent) => this.updateSelection(event);
 		box.onMouseUp = (event: MouseEvent) => this.endSelection(event);
-		return { id: block.id, box, text, start: 0, count: lines.length, lines };
+		return { id: block.id, box, text, start: 0, count: lines.length, lines, ...(trimmed ? { trimmed } : {}) };
 	}
 
 	private updateBlockNode(render: BlockRender, lines: ViewLine[]): void {
 		render.lines = lines;
 		render.count = lines.length;
+		render.trimmed = false;
 		render.box.height = Math.max(1, lines.length);
 		render.box.backgroundColor = this.themeValue.colors.bg;
 		render.text.height = Math.max(1, lines.length);
@@ -1864,16 +1940,32 @@ export class App {
 		// На обычной истории виртуализация не нужна: держим все блоки, чтобы
 		// выделение/поиск/прыжки работали без оконных эвристик.
 		if (this.lineViews.length <= 1500) {
-			if (!force && this.windowKey === "all") return;
+			// Короткая история прижата к низу: между последним футером и
+			// линией композера не должно быть пустых экранов.
+			const liveViewport = Number(this.scroll.viewport?.height) || 0;
+			const viewportHeight = liveViewport > 0 ? liveViewport : Math.max(0, this.renderer.height - 5);
+			const spacerMounted = this.content.getChildren().includes(this.topSpacer);
+			const measured = Number(this.content.height) || 0;
+			const baseHeight =
+				measured > 0
+					? Math.max(0, measured - (spacerMounted ? this.topSpacer.height : 0))
+					: this.lineViews.length + Math.max(4, Number(this.headerNode?.height) || 0) + 2;
+			const desiredTop = Math.max(0, viewportHeight - baseHeight);
+			if (!force && this.windowKey === "all" && this.topSpacer.height === desiredTop) return;
 			this.windowKey = "all";
 			this.windowStart = 0;
 			this.windowEnd = this.blockRenders.length;
-			this.topSpacer.height = 0;
+			this.topSpacer.height = desiredTop;
 			this.bottomSpacer.height = 0;
 			for (const child of this.content.getChildren()) {
 				if (child !== this.headerNode) this.content.remove(child);
 			}
-			for (const render of this.blockRenders) this.content.add(render.box);
+			if (this.topSpacer.height > 0) this.content.add(this.topSpacer);
+			for (const render of this.blockRenders) {
+				// Окно снова вмещает всю историю: возвращаем выгруженный текст.
+				if (render.trimmed) this.updateBlockNode(render, render.lines);
+				this.content.add(render.box);
+			}
 			if (this.selection.active) this.applySelectionHighlight(true);
 			this.renderer.requestRender?.();
 			return;
@@ -1893,6 +1985,18 @@ export class App {
 		this.windowKey = key;
 		this.windowStart = first;
 		this.windowEnd = last;
+		// Native-сцена держит текст каждого TextRenderable даже вне вьюпорта.
+		// На длинной истории это гигабайты RSS: offscreen-блоки выгружаем,
+		// при возврате в окно текст восстанавливается из render.lines.
+		for (let index = 0; index < this.blockRenders.length; index += 1) {
+			const render = this.blockRenders[index]!;
+			if (index >= first && index < last) {
+				if (render.trimmed) this.updateBlockNode(render, render.lines);
+			} else if (!render.trimmed) {
+				render.text.content = "";
+				render.trimmed = true;
+			}
+		}
 		for (const child of this.content.getChildren()) {
 			if (child !== this.headerNode) this.content.remove(child);
 		}
@@ -1918,10 +2022,38 @@ export class App {
 		this.content.add(this.headerNode);
 		this.blockLines.clear();
 		this.blockRenders = [];
-		for (const block of this.stateValue.blocks) {
+		const rendered = this.stateValue.blocks.map((block) => {
 			const lines = this.computeBlockLines(block);
 			this.blockLines.set(block.id, lines);
-			this.blockRenders.push(this.createBlockNode(block, lines));
+			return { block, lines };
+		});
+		const windowed = rendered.reduce((sum, entry) => sum + entry.lines.length, 0) > 1500;
+		for (const { block, lines } of rendered) {
+			this.blockRenders.push(this.createBlockNode(block, lines, windowed));
+		}
+		this.rebuildLineIndex();
+		this.applyWindow(true);
+		this.applySelectionHighlight();
+		if (this.follow) this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
+		else this.scroll.scrollTop = keep;
+		this.applyWindow(true);
+	}
+
+	/** Дописать новые блоки, сохранив уже созданные Box/Text старых. */
+	private appendTranscriptBlocks(from: number): void {
+		const keep = this.scroll.scrollTop;
+		const added: Array<{ block: Block; lines: ViewLine[] }> = [];
+		let addedLines = 0;
+		for (let index = from; index < this.stateValue.blocks.length; index += 1) {
+			const block = this.stateValue.blocks[index]!;
+			const lines = this.computeBlockLines(block);
+			this.blockLines.set(block.id, lines);
+			added.push({ block, lines });
+			addedLines += lines.length;
+		}
+		const windowed = this.lineViews.length + addedLines > 1500;
+		for (const entry of added) {
+			this.blockRenders.push(this.createBlockNode(entry.block, entry.lines, windowed));
 		}
 		this.rebuildLineIndex();
 		this.applyWindow(true);
@@ -2079,6 +2211,7 @@ export class App {
 			this.applySelectionHighlight();
 			if (line?.click?.kind === "thinking") this.handlers.onToggleThinking(line.click.id);
 			else if (line?.click?.kind === "tool") this.handlers.onToggleTool(line.click.id);
+			else if (line?.click?.kind === "turnGroup") this.handlers.onToggleTurnGroup(line.click.id);
 		}
 		this.dragging = false;
 		this.downPoint = undefined;

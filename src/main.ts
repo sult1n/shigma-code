@@ -14,7 +14,22 @@ import { MockBackend } from "./backend/mock.ts";
 import { OmpRpcBackend } from "./backend/rpc.ts";
 import { TransportProxy } from "./backend/transport-proxy.ts";
 import type { Backend } from "./backend/types.ts";
-import { applyEvent, finishOpenBlocks, initialState, toggleAll, toggleDock, toggleThinking, toggleThinkingVisibility, toggleTool } from "./state/reducer.ts";
+import {
+	applyEvent,
+	finishOpenBlocks,
+	initialState,
+	pruneFinishedJobs,
+	settleRunningJobs,
+	syncLatestMetricsContext,
+	toggleAll,
+	toggleDock,
+	toggleThinking,
+	toggleThinkingVisibility,
+	toggleTool,
+	toggleTurnGroups,
+	toggleTurnGroup,
+} from "./state/reducer.ts";
+import { collapseCompletedTurns, expandTurnGroups, flattenTurnGroups } from "./state/turn-groups.ts";
 import { PromptHistory } from "./state/history.ts";
 import { parseInput } from "./format/dock.ts";
 import { COMMAND_HELP, builtinCatalog } from "./format/commands.ts";
@@ -227,7 +242,7 @@ async function main(): Promise<void> {
 	backendRef = backend;
 	transportRef = transportProxy;
 
-	let state: UiState = initialState();
+	let state: UiState = { ...initialState(), collapseLongTurns: configStore.config.collapseLongTurns };
 	// Реальная git-ветка рабочей директории: если не репозиторий — сегмента не будет.
 	const branch = readGitBranch(args.cwd);
 	let modeIndex = 0;
@@ -235,6 +250,9 @@ async function main(): Promise<void> {
 	const renderer = await createCliRenderer({
 		screenMode: "alternate-screen",
 		useMouse: true,
+		// Kitty keyboard protocol нужен для Shift+Enter по CSI-u
+		// (`\x1b[13;2u`) и modifyOtherKeys (`\x1b[27;2;13~`).
+		useKittyKeyboard: {},
 		autoFocus: false,
 		backgroundColor: theme.colors.bg,
 		exitOnCtrlC: false,
@@ -270,22 +288,27 @@ async function main(): Promise<void> {
 			onQuit: () => shutdown(0),
 			onToggleThinking: (id) => {
 				state = toggleThinking(state, id);
-				search.setBlocks(state.blocks);
+				syncSearch();
 			app.setState(state);
 			},
 			onToggleTool: (id) => {
 				state = toggleTool(state, id);
-				search.setBlocks(state.blocks);
-			app.setState(state);
+				syncSearch();
+				app.setState(state);
+			},
+			onToggleTurnGroup: (id) => {
+				// Состав шагов для поиска не меняется, курсор Ctrl+F сохраняется.
+				state = toggleTurnGroup(state, id);
+				app.setState(state);
 			},
 			onToggleThinkingVisibility: () => {
 				state = toggleThinkingVisibility(state);
-				search.setBlocks(state.blocks);
+				syncSearch();
 			app.setState(state);
 			},
 			onToggleAll: () => {
 				state = toggleAll(state);
-				search.setBlocks(state.blocks);
+				syncSearch();
 			app.setState(state);
 			},
 			onCycleMode: () => {
@@ -308,7 +331,7 @@ async function main(): Promise<void> {
 			onJump: (blockId) => app.scrollToBlock(blockId),
 			onToggleDock: () => {
 				state = toggleDock(state);
-				search.setBlocks(state.blocks);
+				syncSearch();
 			app.setState(state);
 			},
 			onKillJob: (jobId) => {
@@ -321,7 +344,7 @@ async function main(): Promise<void> {
 					),
 				};
 				syncActivity();
-				search.setBlocks(state.blocks);
+				syncSearch();
 			app.setState(state);
 			},
 			onEditQueued: (kind, text) => void editQueued(kind, text),
@@ -348,14 +371,31 @@ async function main(): Promise<void> {
 	});
 
 	const settings = new SettingsStore(
-		{ keepMenusOpen: configStore.config.keepMenusOpen },
 		{
-			load: () => ({ keepMenusOpen: configStore.config.keepMenusOpen }),
+			keepMenusOpen: configStore.config.keepMenusOpen,
+			collapseLongTurns: configStore.config.collapseLongTurns,
+		},
+		{
+			load: () => ({
+				keepMenusOpen: configStore.config.keepMenusOpen,
+				collapseLongTurns: configStore.config.collapseLongTurns,
+			}),
 			save: (value) => {
-				configStore.set({ keepMenusOpen: value.keepMenusOpen });
+				configStore.set({
+					keepMenusOpen: value.keepMenusOpen,
+					collapseLongTurns: value.collapseLongTurns,
+				});
 			},
 		},
 	);
+
+	settings.subscribe((value, changed) => {
+		if (!("collapseLongTurns" in changed)) return;
+		state = { ...state, collapseLongTurns: value.collapseLongTurns };
+		state = value.collapseLongTurns ? collapseCompletedTurns(state) : expandTurnGroups(state);
+		syncSearch();
+		app.setState(state);
+	});
 
 	let reconnectMcp: (() => Promise<McpReconnectResult>) | undefined;
 
@@ -447,8 +487,13 @@ async function main(): Promise<void> {
 	/** Replace the feed with the selected session history. */
 	async function loadSession(summary?: SessionSummary): Promise<void> {
 		const previousSession = state.session;
-		state = { ...initialState(), session: { ...previousSession, ...(summary ? { cwd: summary.cwd } : {}) } };
-		search.setBlocks(state.blocks);
+		const collapseLongTurns = state.collapseLongTurns;
+		state = {
+			...initialState(),
+			collapseLongTurns,
+			session: { ...previousSession, ...(summary ? { cwd: summary.cwd } : {}) },
+		};
+		syncSearch();
 		app.setState(state);
 		app.scrollToEnd();
 		app.setNotice(summary ? "Loading session…" : "Opening new session…");
@@ -519,8 +564,13 @@ async function main(): Promise<void> {
 			...(summary ? {} : { contextUsed: 0 }),
 		};
 		const blocks = blocksFromHistory(messages, { contextWindow: session.contextWindow });
-		state = { ...initialState(), session, blocks };
-		search.setBlocks(state.blocks);
+		state = collapseCompletedTurns({
+			...initialState(),
+			collapseLongTurns,
+			session,
+			blocks,
+		});
+		syncSearch();
 		app.setState(state);
 		app.scrollToEnd();
 		const title = summary ? summary.title || summary.preview || summary.id.slice(0, 8) : "New session started";
@@ -528,14 +578,33 @@ async function main(): Promise<void> {
 	}
 
 	const searchBar = new SearchBar(renderer, theme.colors);
-	const search = new SearchBarController(state.blocks, {
+	const search = new SearchBarController(flattenTurnGroups(state.blocks), {
 		onChange: (value) => {
 			searchBar.setState(value);
 			const current = search.search.current;
-			if (value.open && current) app.scrollToBlock(current.blockId);
+			if (value.open && current) revealBlock(current.blockId);
 			app.requestRender();
 		},
 	});
+
+	/** Поиск видит и шаги внутри свёрнутых групп. */
+	function syncSearch(): void {
+		search.setBlocks(flattenTurnGroups(state.blocks));
+	}
+
+	/** Прыжок к совпадению: развернуть группу хода, если матч внутри неё. */
+	function revealBlock(blockId: string): void {
+		const group = state.blocks.find(
+			(block) => block.kind === "turnGroup" && block.steps.some((step) => step.id === blockId),
+		);
+		if (group?.kind === "turnGroup" && !group.expanded) {
+			// Набор шагов для поиска не меняется: раскрытие группы не должно
+			// сбрасывать текущее совпадение и курсор Enter/Shift+Enter.
+			state = toggleTurnGroup(state, group.id);
+			app.setState(state);
+		}
+		app.scrollToBlock(blockId);
+	}
 
 	const history = new PromptHistory({ path: join(dirname(configStore.path), "history.json") });
 	let lastTurnStartedAt: number | undefined;
@@ -632,7 +701,7 @@ async function main(): Promise<void> {
 		// Abort не гарантирует thinking_end от omp: закрываем открытые блоки
 		// сами, иначе тикер Thinking продолжает идти после остановки.
 		state = finishOpenBlocks(state, Date.now());
-		search.setBlocks(state.blocks);
+		syncSearch();
 		app.setState(state);
 		logger.log("turn", "abort requested", { compacting, shellRunning, streaming });
 		if (compacting) {
@@ -856,9 +925,10 @@ async function main(): Promise<void> {
 				// Чистим ленту и контекст, но сохраняем модель/сессию/инфобар.
 				try {
 					const previous = state.session;
+					const collapseLongTurns = state.collapseLongTurns;
 					const result = await actions.clearContext();
-					state = { ...initialState(), session: { ...previous } };
-					search.setBlocks(state.blocks);
+					state = { ...initialState(), collapseLongTurns, session: { ...previous } };
+					syncSearch();
 					app.setState(state);
 					try {
 						const snapshot = await actions.getState();
@@ -1024,7 +1094,7 @@ async function main(): Promise<void> {
 						const output = localCommandOutput(result);
 						if (output) {
 							state = applyEvent(state, { type: "notice", level: "info", text: output });
-							search.setBlocks(state.blocks);
+							syncSearch();
 							app.setState(state);
 						}
 						finishForwarded({ agentInvoked: false });
@@ -1146,6 +1216,18 @@ async function main(): Promise<void> {
 
 	renderer.keyInput.prependListener("keypress", (key) => {
 		const name = key.name.toLowerCase();
+		// Shift+Enter / Ctrl+J — перевод строки. Перехватываем до textarea:
+		// так одинаково работают Kitty `\x1b[13;2u`, modifyOtherKeys
+		// `\x1b[27;2;13~` и обычный shift+return без submit.
+		if (
+			app.isComposerFocused() &&
+			((key.shift && !key.meta && !key.option && !key.ctrl && (name === "return" || name === "enter" || name === "linefeed")) ||
+				(key.ctrl && !key.shift && !key.meta && !key.option && name === "j"))
+		) {
+			key.preventDefault();
+			app.insertNewline();
+			return;
+		}
 		if (!((key.meta || key.option || key.ctrl) && (name === "return" || name === "enter"))) return;
 		if (app.getInput().trim()) {
 			key.preventDefault();
@@ -1174,6 +1256,8 @@ async function main(): Promise<void> {
 	});
 
 	renderer.keyInput.on("keypress", (key) => {
+		// prependListener уже обработал клавишу (Shift+Enter/Ctrl+J, steer).
+		if (key.defaultPrevented) return;
 		const pressed = key.name.toLowerCase();
 		// Открытый /prompts перехватывает ввод целиком.
 		if (app.handlePromptsKey(pressed, Boolean(key.ctrl))) return;
@@ -1350,19 +1434,25 @@ async function main(): Promise<void> {
 		}
 		if (key.ctrl && pressed === "d") {
 			state = toggleDock(state);
-			search.setBlocks(state.blocks);
+			syncSearch();
 			app.setState(state);
 			return;
 		}
 		if (key.ctrl && pressed === "t") {
 			state = toggleThinkingVisibility(state);
-			search.setBlocks(state.blocks);
+			syncSearch();
 			app.setState(state);
 			return;
 		}
 		if (key.ctrl && pressed === "o") {
 			state = toggleAll(state);
-			search.setBlocks(state.blocks);
+			syncSearch();
+			app.setState(state);
+			return;
+		}
+		if (key.ctrl && pressed === "h") {
+			// Ctrl+H: свернуть/раскрыть серии шагов, не трогая Thinking/tools по отдельности.
+			state = toggleTurnGroups(state);
 			app.setState(state);
 			return;
 		}
@@ -1410,7 +1500,7 @@ async function main(): Promise<void> {
 						(block.name.toLowerCase() === "ask" || block.name.toLowerCase() === "ask_user_question"),
 				);
 			if (pending) {
-				search.setBlocks(state.blocks);
+				syncSearch();
 				return;
 			}
 			state = applyEvent(state, {
@@ -1431,7 +1521,7 @@ async function main(): Promise<void> {
 						: { cancelled: true };
 			state = applyEvent(state, { type: "tool_result", id: syntheticId, ok: true, output: "", details });
 		}
-		search.setBlocks(state.blocks);
+		syncSearch();
 		app.setState(state);
 	}
 
@@ -1587,10 +1677,13 @@ async function main(): Promise<void> {
 				type: "activity",
 				id: "activity-jobs",
 				label: "Background bash",
-				detail: `${shortLine(job.command)} (${age}s)${running.length > 0 ? "" : " done"}`,
-				tone: running.length > 0 ? "running" : "success",
+				detail: `${shortLine(job.command)} (${age}s)`,
+				tone: running.length > 0 ? "running" : job.status === "error" ? "warn" : "success",
 				at: Date.now(),
 			});
+			// Финальная зелёная строка остаётся блоком ленты, но завершённая
+			// джоба уходит из jobs: вкладка `● N bg job` не должна висеть.
+			state = pruneFinishedJobs(state);
 		}
 	}
 
@@ -1611,6 +1704,17 @@ async function main(): Promise<void> {
 				return;
 			}
 			state = applyEvent(state, event);
+			if (event.type === "state_update") {
+				state = syncLatestMetricsContext(state, event.state.contextUsed, event.state.contextWindow);
+			}
+
+			// Свежий get_state после agent_end: фоновых джоб больше нет —
+			// закрываем строку Background bash зелёной и вкладку bg job.
+			if (event.type === "state_update" && event.state.pendingAsyncWork === false) {
+				state = settleRunningJobs(state, Date.now());
+				syncActivity();
+				state = pruneFinishedJobs(state);
+			}
 
 			if (event.type === "commands_update") {
 				const dynamic = event.commands.map((command) => ({
@@ -1766,13 +1870,23 @@ async function main(): Promise<void> {
 							output: summary,
 							details,
 						});
-						search.setBlocks(state.blocks);
+						syncSearch();
 						app.setState(state);
 					})();
 					break;
 				}
 				case "turn_metrics":
 					streaming = false;
+					// Единый источник правды для футера и инфобара: контекст
+					// последнего ответа/хода из метрик turn_end.
+					state = {
+						...state,
+						session: {
+							...state.session,
+							contextUsed: event.contextUsed,
+							...(event.contextLimit > 0 ? { contextWindow: event.contextLimit } : {}),
+						},
+					};
 					state = finishOpenBlocks(state, Date.now());
 					endGeneration();
 					break;
@@ -1794,7 +1908,7 @@ async function main(): Promise<void> {
 			) {
 				syncActivity();
 			}
-			search.setBlocks(state.blocks);
+			syncSearch();
 			app.setState(state);
 			if (generationActive) updateGeneration();
 		};
@@ -1927,12 +2041,21 @@ async function main(): Promise<void> {
 		rpc: (backend as OmpRpcBackend).debugStats?.() ?? null,
 		resources: process.getActiveResourcesInfo?.() ?? [],
 	});
-	// Телеметрия раз в 10 секунд только во время долгого хода: если процесс
-	// убьёт OOM/SIGKILL, последняя запись покажет рост памяти и активные таймеры.
+	// Телеметрия раз в 10 секунд: во время долгого хода пишем рост памяти и
+	// активные ресурсы, а guard срабатывает всегда — OOM-killer убивает весь
+	// контейнер раньше, чем V8 успевает упереться в heapUsed.
 	const telemetryTimer = setInterval(() => {
-		if (!(generationActive || streaming || shellRunning || compacting)) return;
 		try {
 			const memory = process.memoryUsage();
+			const rssLimitMb = Number(process.env.SHIGMA_RSS_LIMIT_MB ?? "2800");
+			if (Number.isFinite(rssLimitMb) && rssLimitMb > 0 && memory.rss >= rssLimitMb * 1024 * 1024) {
+				fatal(
+					"memoryGuard",
+					new Error(`rss ${Math.round(memory.rss / 1024 / 1024)} MB exceeded SHIGMA_RSS_LIMIT_MB=${rssLimitMb}`),
+				);
+				return;
+			}
+			if (!(generationActive || streaming || shellRunning || compacting)) return;
 			logger.log("telemetry", "long generation", {
 				...crashSnapshot(),
 				rss: memory.rss,
@@ -1945,7 +2068,10 @@ async function main(): Promise<void> {
 			// и оставить терминал сломанным. Успеваем записать crash-dump.
 			const heapLimitMb = Number(process.env.SHIGMA_HEAP_LIMIT_MB ?? "1500");
 			if (Number.isFinite(heapLimitMb) && heapLimitMb > 0 && memory.heapUsed >= heapLimitMb * 1024 * 1024) {
-				fatal("heapGuard", new Error(`heapUsed ${Math.round(memory.heapUsed / 1024 / 1024)} MB exceeded SHIGMA_HEAP_LIMIT_MB=${heapLimitMb}`));
+				fatal(
+					"heapGuard",
+					new Error(`heapUsed ${Math.round(memory.heapUsed / 1024 / 1024)} MB exceeded SHIGMA_HEAP_LIMIT_MB=${heapLimitMb}`),
+				);
 				return;
 			}
 		} catch {
@@ -1959,7 +2085,14 @@ async function main(): Promise<void> {
 	backend.start();
 	app.setState(state);
 	void applyStartupOptions();
-	if (backend.name === "mock" && process.env.SHIGMA_MOCK_TODO_TASK !== "1" && !args.continueSession && !args.resume) {
+	if (
+		backend.name === "mock" &&
+		process.env.SHIGMA_MOCK_TODO_TASK !== "1" &&
+		process.env.SHIGMA_MOCK_LONG_TURN !== "1" &&
+		process.env.SHIGMA_MOCK_STEPS !== "1" &&
+		!args.continueSession &&
+		!args.resume
+	) {
 		backend.sendPrompt("");
 	}
 	if (args.print) {

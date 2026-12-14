@@ -30,6 +30,8 @@ test("PTY: abort останавливает таймер Thinking в превь�
 		await app.key("escape");
 		// Дать UI применить abort и зафиксировать durationMs.
 		await sleep(400);
+		// Если ход успел завершиться, Thinking спрятан в свёрнутой серии шагов.
+		await app.key("ctrl+o");
 		const frozen = await visibleThinking(app);
 		assert.ok(frozen, "thinking остаётся в ленте с конечной длительностью");
 		await sleep(2_500);

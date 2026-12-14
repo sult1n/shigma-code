@@ -6,7 +6,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { BackendEvent, SubagentInfo } from "../state/types.ts";
+import type { BackendEvent, JobInfo, SubagentInfo } from "../state/types.ts";
 import { ThinkTagParser, truncateToolOutput } from "../features/resilience/index.ts";
 import type { RpcWatchdog } from "../features/resilience/index.ts";
 import type { Backend } from "./types.ts";
@@ -66,6 +66,29 @@ export function parseCompactionResult(result: unknown): { summary?: string; toke
 function jobCommand(frame: Frame): string {
 	const args = (frame.args ?? {}) as Frame;
 	return typeof args.command === "string" ? args.command : "background job";
+}
+
+/** Фактический размер контекста из usage сообщения: totalTokens или сумма полей. */
+function contextTokensFromUsage(raw: unknown): number | undefined {
+	const usage = (raw ?? {}) as Frame;
+	const total = firstNumber(usage.totalTokens, usage.total);
+	if (total !== undefined && total > 0) return total;
+	const sum =
+		(firstNumber(usage.input) ?? 0) +
+		(firstNumber(usage.cacheRead) ?? 0) +
+		(firstNumber(usage.cacheWrite) ?? 0) +
+		(firstNumber(usage.output) ?? 0);
+	return sum > 0 ? sum : undefined;
+}
+
+/** Статус джобы omp → внутренний. */
+function jobStatus(raw: unknown): JobInfo["status"] {
+	const status = String(raw ?? "running");
+	if (status === "failed" || status === "error") return "error";
+	if (status === "completed" || status === "done" || status === "cancelled" || status === "canceled" || status === "aborted") {
+		return "done";
+	}
+	return "running";
 }
 
 /** Конфигурируемые MCP-серверы: RPC не отдаёт список подключений, читаем mcp.json. */
@@ -131,6 +154,23 @@ export class OmpRpcBackend implements Backend {
 	private abortRequested = false;
 	/** Последняя показанная ошибка хода — для дедупликации message_end/turn_end/agent_end. */
 	private lastErrorKey?: string;
+	/** Начало пользовательского хода: prompt/agent_start → терминальный agent_end. */
+	private runStartedAt?: number;
+	/** Сумма output-токенов всех ответов хода. */
+	private runOutputTokens = 0;
+	/** Активное время стриминга LLM за ход (message_start → message_end). */
+	private runStreamMs = 0;
+	private streamStartedAt?: number;
+	/** `hasPendingAsyncWork` из последнего get_state. */
+	private pendingAsyncWork?: boolean;
+	/** get_state запрошен после терминального agent_end: можно закрывать джобы. */
+	private settleOnState = false;
+	private settleStateId?: string;
+	/** Известные фоновые джобы: нужны, чтобы закрыть их по get_state.hasPendingAsyncWork=false. */
+	private readonly jobs = new Map<
+		string,
+		{ status: JobInfo["status"]; command: string; startedAt: number; output?: string; type?: string; agentId?: string }
+	>();
 	private readonly promptPending = new Map<string, { resolve: (data: Frame) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }>();
 	private disposed = false;
 
@@ -145,6 +185,7 @@ export class OmpRpcBackend implements Backend {
 		this.retryAttempt = 0;
 		this.abortRequested = false;
 		this.lastErrorKey = undefined;
+		this.resetRun();
 		const command =
 			this.options.command ??
 			process.env.OMP_BIN ??
@@ -190,6 +231,8 @@ export class OmpRpcBackend implements Backend {
 
 	sendPrompt(text: string): void {
 		this.turnStartedAt = Date.now();
+		this.resetRun();
+		this.beginRun(this.turnStartedAt);
 		this.retrying = false;
 		this.retryAttempt = 0;
 		this.abortRequested = false;
@@ -214,6 +257,8 @@ export class OmpRpcBackend implements Backend {
 	runPrompt(text: string): Promise<Record<string, unknown>> {
 		const id = this.nextId("prompt");
 		this.turnStartedAt = Date.now();
+		this.resetRun();
+		this.beginRun(this.turnStartedAt);
 		this.retrying = false;
 		this.retryAttempt = 0;
 		this.abortRequested = false;
@@ -232,6 +277,8 @@ export class OmpRpcBackend implements Backend {
 	abort(): void {
 		this.abortRequested = true;
 		this.turnStartedAt = undefined;
+		// runStartedAt не сбрасываем: терминальный agent_end после Esc должен
+		// показать реальное время хода, а не 0ms.
 		this.send({ type: "abort", id: this.nextId("abort") });
 	}
 
@@ -456,6 +503,13 @@ export class OmpRpcBackend implements Backend {
 				this.send({ type: "get_available_commands", id: this.nextId("commands") });
 				this.send({ type: "get_state", id: this.nextId("state") });
 				return;
+			case "message_start": {
+				const message = (frame.message ?? {}) as Frame;
+				if (message.role !== "assistant") return;
+				this.beginRun();
+				if (this.streamStartedAt === undefined) this.streamStartedAt = Date.now();
+				return;
+			}
 			case "message_end":
 				this.handleMessageEnd(frame);
 				return;
@@ -478,24 +532,22 @@ export class OmpRpcBackend implements Backend {
 				const partial = (frame.partialResult ?? {}) as Record<string, unknown>;
 				const partialDetails = (partial.details ?? {}) as Frame;
 				const asyncJob = partialDetails.async as Frame | undefined;
+				// `wait` шлёт live-snapshot всех ожидаемых джоб в details.jobs.
+				this.emitJobList(partialDetails, jobCommand(frame));
 				if (asyncJob && typeof asyncJob.jobId === "string") {
 					const content = Array.isArray(partial.content) ? partial.content : [];
 					const text = content
 						.map((part) => (part && typeof part === "object" ? String((part as Record<string, unknown>).text ?? "") : ""))
 						.join("");
 					const last = text.split("\n").filter((line) => line.trim()).at(-1);
-					this.emit({
-						type: "job_update",
-						job: {
-							id: asyncJob.jobId,
-							command: jobCommand(frame),
-							status: "running",
-							startedAt: this.jobStartedAt(asyncJob.jobId),
-							type: typeof asyncJob.type === "string" ? asyncJob.type : undefined,
-							cancellable: asyncJob.type === "bash",
-							...(last ? { output: last } : {}),
+					this.emitJobUpdate(
+						{
+							...asyncJob,
+							status: asyncJob.state ?? "running",
+							...(last ? { lastOutput: last } : {}),
 						},
-					});
+						jobCommand(frame),
+					);
 				}
 				return;
 			}
@@ -523,30 +575,29 @@ export class OmpRpcBackend implements Backend {
 					const phases = details.op === "view" ? undefined : details.phases;
 					if (Array.isArray(phases)) this.emit({ type: "todos_update", phases: phases as never });
 				}
+				// Финальный `wait` отдаёт details.jobs с итоговыми статусами.
+				this.emitJobList(details, jobCommand(frame));
 				if (asyncJob && typeof asyncJob.jobId === "string") {
-					const state = String(asyncJob.state ?? "running");
-					const status = state === "completed" ? "done" : state === "failed" ? "error" : state === "cancelled" ? "done" : "running";
-					const output = firstString(asyncJob.resultText, asyncJob.errorText, asyncJob.lastOutput, asyncJob.log);
 					const lastLine = text.split("\n").filter((line) => line.trim()).at(-1);
-					this.emit({
-						type: "job_update",
-						job: {
-							id: asyncJob.jobId,
-							command: jobCommand(frame),
-							status,
-							startedAt: this.jobStartedAt(asyncJob.jobId),
-							type: typeof asyncJob.type === "string" ? asyncJob.type : undefined,
-							cancellable: status === "running" && asyncJob.type === "bash",
-							...(output ?? lastLine ? { output: output ?? lastLine } : {}),
+					this.emitJobUpdate(
+						{
+							...asyncJob,
+							status: asyncJob.state ?? "running",
+							...(lastLine ? { lastOutput: lastLine } : {}),
 						},
-					});
+						jobCommand(frame),
+					);
 				}
 				return;
 			}
+			case "agent_start":
+				this.beginRun();
+				return;
 			case "turn_start":
-				// Новый ход (в т.ч. после retry/queued follow-up): сбрасываем
-				// duration, иначе футер может показать накопленные 1100s.
-				this.turnStartedAt = Date.now();
+				// turn_start внутри одного пользовательского хода не должен
+				// обнулять полное wall-clock время: старт фиксируем один раз.
+				this.turnStartedAt = this.turnStartedAt ?? Date.now();
+				this.beginRun();
 				this.emit({ type: "turn_started", at: Date.now() });
 				return;
 			case "auto_retry_start": {
@@ -659,14 +710,22 @@ export class OmpRpcBackend implements Backend {
 				}
 				return;
 			}
-			case "prompt_result":
+			case "prompt_result": {
+				const agentInvoked = frame.agentInvoked === true;
+				// Локальная команда не запускает агента: не оставляем ложный
+				// старт хода до следующего prompt.
+				if (!agentInvoked) {
+					this.turnStartedAt = undefined;
+					this.resetRun();
+				}
 				this.emit({
 					type: "command_result",
 					id: typeof frame.id === "string" ? frame.id : undefined,
-					agentInvoked: frame.agentInvoked === true,
+					agentInvoked,
 					status: typeof frame.status === "string" ? frame.status : undefined,
 				});
 				return;
+			}
 			case "config_update":
 			case "session_info_update":
 				this.send({ type: "get_state", id: this.nextId("state") });
@@ -711,10 +770,23 @@ export class OmpRpcBackend implements Backend {
 	private handleMessageEnd(frame: Frame): void {
 		const message = (frame.message ?? {}) as Record<string, unknown>;
 		if (message.role === "assistant") {
-			this.accountUsage(message.usage);
+			const usage = message.usage as Record<string, unknown> | undefined;
+			this.accountUsage(usage);
+			// Активное время генерации — только message_start → message_end:
+			// bash/wait между сообщениями в tok/s не входят.
+			this.finishStream();
+			const output = firstNumber(usage?.output, usage?.outputTokens);
+			if (output !== undefined && output > 0) this.runOutputTokens += output;
+			const context = contextTokensFromUsage(usage);
+			if (context !== undefined) this.contextUsed = context;
 			// Ошибка/abort провайдера: content может быть пустым (0 токенов),
 			// но stopReason/errorMessage обязаны попасть в ленту.
 			this.reportTurnError(message, false);
+			return;
+		}
+		if (message.role === "custom") {
+			// Автодоставка результата фоновой джобы: details.jobs со статусами.
+			if (String(message.customType ?? "") === "async-result") this.emitJobList(message.details, "background job");
 			return;
 		}
 		if (message.role !== "user") return;
@@ -722,6 +794,7 @@ export class OmpRpcBackend implements Backend {
 		// (важно для queued follow-up, который стартует без sendPrompt()).
 		this.abortRequested = false;
 		this.lastErrorKey = undefined;
+		this.beginRun();
 		const id = String(frame.messageId ?? `user-${this.seenUsers.size}`);
 		if (this.seenUsers.has(id)) return;
 		this.seenUsers.add(id);
@@ -864,7 +937,7 @@ export class OmpRpcBackend implements Backend {
 	}
 
 	/** Публикует состояние сессии из `get_state` (реальные model/thinking/context/auto). */
-	private applyState(data: Frame): void {
+	private applyState(data: Frame, requestId?: string): void {
 		if (typeof data.sessionFile === "string") this.sessionFile = data.sessionFile;
 		const model = (data.model ?? {}) as Frame;
 		const modelId = typeof model.id === "string" ? model.id : undefined;
@@ -876,15 +949,31 @@ export class OmpRpcBackend implements Backend {
 		if (typeof context.contextWindow === "number") this.contextWindow = context.contextWindow;
 		else if (typeof model.contextWindow === "number") this.contextWindow = model.contextWindow;
 		this.autoCompaction = data.autoCompactionEnabled === true;
+		// settling — только ответ на get_state, запрошенный после agent_end:
+		// чужие/устаревшие get_state не должны закрывать живые джобы.
+		const settling = this.settleOnState && requestId !== undefined && requestId === this.settleStateId;
+		if (settling) {
+			this.settleOnState = false;
+			this.settleStateId = undefined;
+		}
+		if (typeof data.hasPendingAsyncWork === "boolean") {
+			this.pendingAsyncWork = data.hasPendingAsyncWork;
+			// false после терминального agent_end: ни одна фоновая джоба не
+			// может продолжать ход — закрываем оставшиеся running-джобы.
+			if (settling && !data.hasPendingAsyncWork) this.settleKnownJobs();
+		}
 		if (Array.isArray(data.todoPhases)) {
 			this.emit({ type: "todos_update", phases: data.todoPhases as never });
 		}
 		const dumpTools = Array.isArray(data.dumpTools) ? data.dumpTools : [];
 		this.mcpServers = Math.max(this.mcpServers, dumpTools.filter((tool) => String((tool as Frame)?.name ?? "").startsWith("mcp__")).length > 0 ? this.mcpServers : this.mcpServers);
-		this.publishState();
+		// pendingAsyncWork публикуем только когда ответ получен после
+		// терминального agent_end: иначе устаревший false закрыл бы живую джобу.
+		this.publishState(settling);
 	}
 
-	private publishState(): void {
+	/** `includeAsync` — только для свежего get_state: stale false не должен закрывать джобы. */
+	private publishState(includeAsync = false): void {
 		const cachePercent =
 			this.cacheReadTotal + this.inputTotal > 0
 				? Math.round((this.cacheReadTotal / (this.cacheReadTotal + this.inputTotal)) * 100)
@@ -900,7 +989,8 @@ export class OmpRpcBackend implements Backend {
 				cachePercent,
 				cost: this.costTotal,
 				mcpServers: this.mcpServers,
-				cwd: this.options.cwd,
+				// cwd не перетираем: /sessions может открыть сессию из другой папки.
+				...(includeAsync && this.pendingAsyncWork !== undefined ? { pendingAsyncWork: this.pendingAsyncWork } : {}),
 			},
 		});
 	}
@@ -932,6 +1022,7 @@ export class OmpRpcBackend implements Backend {
 		this.thinkingByIndex.clear();
 		for (const id of this.assistantByIndex.values()) this.emit({ type: "assistant_end", id, at });
 		this.assistantByIndex.clear();
+		this.finishStream(at);
 		if (frame.type === "turn_end") {
 			const message = (frame.message ?? {}) as Frame;
 			// Если retry уже запланирован (auto_retry_start пришёл раньше),
@@ -939,30 +1030,141 @@ export class OmpRpcBackend implements Backend {
 			this.reportTurnError(message, !this.retrying);
 			return;
 		}
-		const durationMs = this.turnStartedAt === undefined ? 0 : Date.now() - this.turnStartedAt;
 		const messages = Array.isArray(frame.messages) ? frame.messages : [];
 		const last = [...messages].reverse().find((m) => (m as Frame)?.role === "assistant") as Frame | undefined;
 		const continuing = this.isContinuingRun(frame);
 		if (last) this.reportTurnError(last, !continuing);
 		if (continuing) return;
+		// Дубликат terminal agent_end после уже закрытого хода не должен
+		// перезаписывать футер нулевой длительностью.
+		if (this.runStartedAt === undefined) return;
+		// Футер: полный wall-clock хода (prompt/agent_start → agent_end),
+		// включая Thinking, bash, wait и все шаги. tok/s считается отдельно
+		// по runStreamMs — активному времени генерации.
+		const durationMs =
+			this.runStartedAt !== undefined ? Math.max(0, at - this.runStartedAt) : this.turnStartedAt !== undefined ? Math.max(0, at - this.turnStartedAt) : 0;
 		const usage = (last?.usage ?? {}) as Frame;
-		const outputTokens = Number(usage.output ?? usage.outputTokens ?? 0);
-		const model = String(last?.model ?? this.modelId ?? "omp");
+		const lastOutput = firstNumber(usage.output, usage.outputTokens);
+		const outputTokens = this.runOutputTokens > 0 ? this.runOutputTokens : (lastOutput ?? 0);
 		const messageDuration = Number(last?.duration ?? 0);
+		const streamMs = this.runStreamMs > 0 ? this.runStreamMs : messageDuration > 0 ? messageDuration : undefined;
+		const contextUsed = contextTokensFromUsage(usage) ?? this.contextUsed;
+		if (contextUsed !== undefined) this.contextUsed = contextUsed;
+		const model = String(last?.model ?? this.modelId ?? "omp");
 		this.turnStartedAt = undefined;
+		this.resetRun();
 		this.emit({
 			type: "turn_metrics",
 			assistantId: this.lastAssistantId,
 			agent: this.activeAgentName(),
 			mode: "build",
 			model,
-			durationMs: messageDuration > 0 ? messageDuration : durationMs,
+			durationMs,
+			streamMs,
 			outputTokens,
-			contextUsed: this.contextUsed ?? 0,
+			contextUsed: contextUsed ?? 0,
 			contextLimit: this.contextWindow ?? 0,
 		});
 		this.publishState();
-		this.send({ type: "get_state", id: this.nextId("state") });
+		this.settleOnState = true;
+		this.settleStateId = this.nextId("state");
+		this.send({ type: "get_state", id: this.settleStateId });
+	}
+
+	private beginRun(at: number = Date.now()): void {
+		if (this.runStartedAt !== undefined) return;
+		this.runStartedAt = at;
+		this.runOutputTokens = 0;
+		this.runStreamMs = 0;
+		this.streamStartedAt = undefined;
+		// Футер относится к ответу этого хода, а не к предыдущему.
+		this.lastAssistantId = undefined;
+	}
+
+	private resetRun(): void {
+		this.runStartedAt = undefined;
+		this.runOutputTokens = 0;
+		this.runStreamMs = 0;
+		this.streamStartedAt = undefined;
+	}
+
+	/** Закрыть активный стрим ответа и накопить его время (message_start → message_end). */
+	private finishStream(at: number = Date.now()): void {
+		if (this.streamStartedAt === undefined) return;
+		this.runStreamMs += Math.max(0, at - this.streamStartedAt);
+		this.streamStartedAt = undefined;
+	}
+
+	/** Один snapshot джобы из `details.jobs` / `isTerminal`/wait/async-result. */
+	private emitJobUpdate(raw: Frame, fallbackCommand: string): void {
+		const id = firstString(raw.id, raw.jobId, raw.agentId);
+		if (!id) return;
+		const known = this.jobs.get(id);
+		const status = jobStatus(raw.status ?? known?.status);
+		const duration = firstNumber(raw.durationMs, raw.duration);
+		const startedAt =
+			known?.startedAt ?? firstNumber(raw.startedAtMs) ?? (duration !== undefined ? Date.now() - Math.max(0, duration) : this.jobStartedAt(id));
+		// Snapshots субагентов несут agentId и не являются bg bash: без этого
+		// `wait` создавал бы фантомную вкладку `1 bg job` для Task.
+		const type = firstString(raw.type) ?? known?.type ?? (firstString(raw.agentId) ? "task" : undefined);
+		const agentId = firstString(raw.agentId);
+		const process = (raw.process ?? {}) as Frame;
+		const command = firstString(raw.label, raw.command, process.command, known?.command, fallbackCommand) ?? fallbackCommand;
+		const output = firstString(raw.resultText, raw.errorText, raw.lastOutput, raw.output, raw.log) ?? known?.output;
+		const settledAt =
+			status === "running"
+				? undefined
+				: firstNumber(raw.settledAtMs) ?? (duration !== undefined ? startedAt + Math.max(0, duration) : Date.now());
+		this.jobs.set(id, {
+			status,
+			command,
+			startedAt,
+			...(output ? { output } : {}),
+			...(type ? { type } : {}),
+			...(agentId ? { agentId } : {}),
+		});
+		this.emit({
+			type: "job_update",
+			job: {
+				id,
+				command,
+				status,
+				startedAt,
+				...(type ? { type } : {}),
+				...(agentId ?? known?.agentId ? { agentId: agentId ?? known?.agentId } : {}),
+				cancellable: status === "running" && type === "bash",
+				...(output ? { output } : {}),
+				...(settledAt !== undefined ? { finishedAt: settledAt } : {}),
+			},
+		});
+	}
+
+	/** `wait` и `async-result` присылают `details.jobs[]` — обновляем статус каждой. */
+	private emitJobList(details: unknown, fallbackCommand: string): void {
+		const record = (details ?? {}) as Frame;
+		if (!Array.isArray(record.jobs)) return;
+		for (const entry of record.jobs) {
+			if (entry && typeof entry === "object") this.emitJobUpdate(entry as Frame, fallbackCommand);
+		}
+	}
+
+	/** `hasPendingAsyncWork === false`: ни одна фоновая джоба не осталась running. */
+	private settleKnownJobs(): void {
+		const at = Date.now();
+		for (const [id, job] of [...this.jobs]) {
+			if (job.status !== "running") continue;
+			this.emitJobUpdate(
+				{
+					id,
+					status: "completed",
+					label: job.command,
+					durationMs: Math.max(0, at - job.startedAt),
+					...(job.type ? { type: job.type } : {}),
+					...(job.output ? { resultText: job.output } : {}),
+				},
+				job.command,
+			);
+		}
 	}
 
 	/** Стабильный startedAt для job: omp присылает обновления без стартового времени. */
@@ -1218,7 +1420,7 @@ export class OmpRpcBackend implements Backend {
 			return;
 		}
 		if (command === "get_state") {
-			this.applyState((frame.data ?? {}) as Frame);
+			this.applyState((frame.data ?? {}) as Frame, typeof frame.id === "string" ? frame.id : undefined);
 			return;
 		}
 		if (command === "get_available_commands") {

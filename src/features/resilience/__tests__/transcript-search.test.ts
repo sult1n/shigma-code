@@ -45,6 +45,30 @@ test("search: навигация next/prev с переносом", () => {
 	assert.equal(search.state.index, result.total - 1);
 });
 
+test("search: setBlocks сохраняет текущее совпадение при обновлении ленты", () => {
+	const search = new TranscriptSearch(BLOCKS);
+	search.search("error");
+	search.next();
+	search.next();
+	const selected = search.current;
+	const index = search.state.index;
+	assert.ok(selected);
+	search.setBlocks([
+		{ kind: "user", id: "u0", text: "error появился раньше" },
+		...BLOCKS,
+	]);
+	assert.equal(search.state.index, index + 1, "сдвиг из-за нового совпадения сохранён");
+	assert.equal(search.current?.blockId, selected!.blockId);
+	assert.equal(search.current?.field, selected!.field);
+	assert.equal(search.current?.line, selected!.line);
+	assert.equal(search.current?.start, selected!.start);
+	assert.equal(search.current?.blockIndex, selected!.blockIndex + 1);
+	// Пустая выдача сбрасывает курсор.
+	search.setBlocks([{ kind: "user", id: "u2", text: "без совпадений" }]);
+	assert.equal(search.state.total, 0);
+	assert.equal(search.state.index, -1);
+});
+
 test("search: формат однострочной панели", () => {
 	assert.equal(
 		formatSearchBar({ open: true, query: "error", index: 2, total: 14 }),

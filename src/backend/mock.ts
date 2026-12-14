@@ -254,6 +254,24 @@ function activityScript(): Step[] {
 				},
 			}]
 			: []),
+		...(process.env.SHIGMA_MOCK_5AGENTS === "1"
+			? ["a4", "a5"].map((id, index) => ({
+				delay: 34 + index * 2,
+				event: {
+					type: "subagent_update" as const,
+					agent: {
+						id,
+						name: id === "a4" ? "tests" : "review",
+						role: id === "a4" ? "tests" : "review",
+						status: "running" as const,
+						action: index === 0 ? "Running npm test" : "Reviewing src/ui/app.ts",
+						tools: 3,
+						startedAt: Date.now() - 5_000,
+						logs: ["● Read tests/pty.test.ts", "● Ran npm test", "● Reviewed diff"],
+					},
+				},
+			}))
+			: []),
 		{
 			delay: 40,
 			event: {
@@ -282,6 +300,9 @@ function activityScript(): Step[] {
 		"Running npm test",
 		"Checking 80x24 layout",
 	];
+	if (process.env.SHIGMA_MOCK_LONG_ACTION === "1") {
+		actions[0] = "Reading src/state/reducer.ts and all subagent progress paths in the split panel";
+	}
 	for (let index = 0; index < 10; index += 1) {
 		steps.push({
 			delay: 1_000 + index * 1_000,
@@ -333,6 +354,24 @@ function activityScript(): Step[] {
 		...(process.env.SHIGMA_MOCK_3AGENTS === "1"
 			? [{ delay: 11_200, event: { type: "subagent_update" as const, agent: { id: "a3", name: "ModelUiPath", role: "ui", status: "done" as const, action: "finished", tools: 3, startedAt: Date.now() - 14_000, logs: ["✓ picker checked"] } } }]
 			: []),
+		...(process.env.SHIGMA_MOCK_5AGENTS === "1"
+			? ["a4", "a5"].map((id, index) => ({
+				delay: 11_250 + index * 50,
+				event: {
+					type: "subagent_update" as const,
+					agent: {
+						id,
+						name: id === "a4" ? "tests" : "review",
+						role: id === "a4" ? "tests" : "review",
+						status: "done" as const,
+						action: "finished",
+						tools: 4,
+						startedAt: Date.now() - 8_000,
+						logs: ["✓ done"],
+					},
+				},
+			}))
+			: []),
 		{ delay: 11_500, event: { type: "job_update", job: { id: "job-1", command: "npm test -- --watch", status: "done", startedAt: Date.now() - 32_000, type: "bash", cancellable: false, output: "all green" } } },
 		{ delay: 12_000, event: { type: "assistant_start", id: "a-audit", at: Date.now() } },
 		{ delay: 12_100, event: { type: "assistant_text", id: "a-audit", delta: "Subagents finished. Queue strips and the tabbed inspector are ready." } },
@@ -355,6 +394,145 @@ function activityScript(): Step[] {
 	return steps;
 }
 
+
+/** 5 промежуточных шагов для проверки свёрнутой серии хода. */
+function stepsScript(): Step[] {
+	const raw = Number(process.env.SHIGMA_MOCK_DELAY_SCALE ?? 1);
+	const scale = Number.isFinite(raw) && raw >= 0 ? raw : 1;
+	const at = (ms: number) => Math.round(ms * scale);
+	const base = Date.now();
+	return [
+		{ delay: 0, event: { type: "user_message", id: "steps-user", text: "steps" } },
+		{
+			delay: 0,
+			event: {
+				type: "state_update",
+				state: {
+					model: "deepseek/deepseek-v4.1-flash-1017-free",
+					thinkingLevel: "high",
+					contextUsed: 4_200,
+					contextWindow: 1_049_000,
+					mcpServers: 0,
+				},
+			},
+		},
+		{ delay: at(20), event: { type: "thinking_start", id: "steps-th", at: base } },
+		{ delay: at(30), event: { type: "thinking_delta", id: "steps-th", at: base, delta: "Plan the five steps." } },
+		{ delay: at(120), event: { type: "thinking_end", id: "steps-th", at: base + 100 } },
+		{ delay: at(150), event: { type: "tool_call", id: "steps-read", name: "read", args: { path: "src/a.ts" } } },
+		{ delay: at(250), event: { type: "tool_result", id: "steps-read", ok: true, output: "file A content", durationMs: 20 } },
+		{ delay: at(300), event: { type: "tool_call", id: "steps-grep", name: "grep", args: { pattern: "SECRET_HIDDEN_PATTERN" } } },
+		{ delay: at(380), event: { type: "tool_result", id: "steps-grep", ok: true, output: "SECRET_HIDDEN_PATTERN in src/b.ts", durationMs: 12 } },
+		{ delay: at(430), event: { type: "tool_call", id: "steps-bash", name: "bash", args: { command: "printf ok" } } },
+		{ delay: at(520), event: { type: "tool_result", id: "steps-bash", ok: true, output: "ok", durationMs: 9 } },
+		{ delay: at(570), event: { type: "tool_call", id: "steps-edit", name: "edit", args: { path: "src/a.ts" } } },
+		{ delay: at(660), event: { type: "tool_result", id: "steps-edit", ok: true, output: "", durationMs: 8, details: { diff: "-a\n+b" } } },
+		{ delay: at(700), event: { type: "assistant_start", id: "steps-answer", at: base + 690 } },
+		{ delay: at(750), event: { type: "assistant_text", id: "steps-answer", delta: "All five steps are done." } },
+		{ delay: at(820), event: { type: "assistant_end", id: "steps-answer", at: base + 800 } },
+		{
+			delay: at(850),
+			event: {
+				type: "turn_metrics",
+				assistantId: "steps-answer",
+				agent: "shigma code",
+				mode: "build",
+				model: "deepseek/deepseek-v4.1-flash-1017-free",
+				durationMs: 850,
+				streamMs: 300,
+				outputTokens: 10,
+				contextUsed: 4_200,
+				contextLimit: 1_049_000,
+			},
+		},
+	];
+}
+
+/**
+ * Длинный multi-step ход: Thinking → wait с фоновой джобой → Thinking → ответ.
+ * Футер показывает полное время хода (5.0s), tok/s — по генерации (20 tok/s),
+ * контекст совпадает с инфобаром, завершённый Background bash зелёный без вкладки.
+ */
+function longTurnScript(): Step[] {
+	const raw = Number(process.env.SHIGMA_MOCK_DELAY_SCALE ?? 1);
+	const scale = Number.isFinite(raw) && raw >= 0 ? raw : 1;
+	const base = Date.now();
+	const at = (ms: number) => Math.round(ms * scale);
+	const command = "timeout 240 bash -c 'sleep 240'";
+	return [
+		{ delay: 0, event: { type: "user_message", id: "long-user", text: "long turn" } },
+		{
+			delay: 0,
+			event: {
+				type: "state_update",
+				state: {
+					model: "deepseek/deepseek-v4.1-flash-1017-free",
+					thinkingLevel: "high",
+					contextUsed: 9_200,
+					contextWindow: 1_049_000,
+					mcpServers: 0,
+					cwd: process.cwd(),
+				},
+			},
+		},
+		{
+			delay: at(10),
+			event: {
+				type: "job_update",
+				job: { id: "job-long", command, status: "running", startedAt: base, type: "bash", cancellable: true },
+			},
+		},
+		{ delay: at(20), event: { type: "thinking_start", id: "long-th1", at: base } },
+		{ delay: at(400), event: { type: "thinking_delta", id: "long-th1", at: base, delta: "Start a long background job and wait for it. " } },
+		{ delay: at(920), event: { type: "thinking_end", id: "long-th1", at: base + 900 } },
+		{ delay: at(1_000), event: { type: "tool_call", id: "long-wait", name: "wait", args: {} } },
+		{
+			delay: at(4_000),
+			event: {
+				type: "tool_result",
+				id: "long-wait",
+				ok: true,
+				output: "## Completed (1)\n### job-long [bash] — completed",
+				details: {
+					op: "wait",
+					jobs: [{ id: "job-long", label: command, status: "completed", durationMs: 3_000, settledAtMs: base + 3_000 }],
+				},
+			},
+		},
+		{
+			delay: at(4_000),
+			event: {
+				type: "job_update",
+				job: { id: "job-long", command, status: "done", startedAt: base, finishedAt: base + 3_000, type: "bash", cancellable: false },
+			},
+		},
+		{ delay: at(4_050), event: { type: "thinking_start", id: "long-th2", at: base + 4_000 } },
+		{ delay: at(4_500), event: { type: "thinking_delta", id: "long-th2", at: base + 4_000, delta: "The job finished; summarize the result." } },
+		{ delay: at(5_200), event: { type: "thinking_end", id: "long-th2", at: base + 5_200 } },
+		{ delay: at(5_250), event: { type: "assistant_start", id: "long-a1", at: base + 5_200 } },
+		{ delay: at(5_600), event: { type: "assistant_text", id: "long-a1", delta: "Background job completed; context is consistent." } },
+		{ delay: at(6_200), event: { type: "assistant_end", id: "long-a1", at: base + 6_200 } },
+		{
+			delay: at(6_300),
+			event: { type: "state_update", state: { contextUsed: 9_200, contextWindow: 1_049_000, pendingAsyncWork: false } },
+		},
+		{
+			delay: at(6_300),
+			event: {
+				type: "turn_metrics",
+				assistantId: "long-a1",
+				agent: "shigma code",
+				mode: "build",
+				model: "deepseek/deepseek-v4.1-flash-1017-free",
+				durationMs: 5_000,
+				streamMs: 1_900,
+				outputTokens: 38,
+				contextUsed: 9_200,
+				contextLimit: 1_049_000,
+			},
+		},
+	];
+}
 
 /** Сценарий для живой проверки todo + task + wait без реальной модели. */
 function todoTaskScript(): Step[] {
@@ -660,11 +838,15 @@ export class MockBackend implements Backend {
 		const steps =
 			text.trim() === "retry-fail"
 				? retryFailureScript()
-				: process.env.SHIGMA_MOCK_TODO_TASK === "1"
-					? todoTaskScript()
-					: process.env.SHIGMA_MOCK_ACTIVITY === "1" && text.trim()
-						? activityScript()
-						: script();
+				: process.env.SHIGMA_MOCK_STEPS === "1" && text.trim()
+					? stepsScript()
+					: process.env.SHIGMA_MOCK_LONG_TURN === "1" && text.trim()
+						? longTurnScript()
+					: process.env.SHIGMA_MOCK_TODO_TASK === "1"
+						? todoTaskScript()
+						: process.env.SHIGMA_MOCK_ACTIVITY === "1" && text.trim()
+							? activityScript()
+							: script();
 		if (text.trim() && steps[0]) {
 			steps[0] = { delay: 0, event: { type: "user_message", id: `u${++this.turnCounter}`, text: text.trim() } };
 			// Startup-демо (`sendPrompt("")`) не считается активным ходом:

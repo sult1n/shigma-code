@@ -38,7 +38,7 @@ function runningJobs(jobs: readonly JobInfo[]): JobInfo[] {
 
 /** task/subagent-джобы принадлежат agents, а не вкладке bg job. */
 export function isRealBackgroundJob(job: JobInfo): boolean {
-	return job.type !== "task";
+	return job.type !== "task" && job.type !== "subagent" && job.type !== "agent" && job.agentId === undefined;
 }
 
 function seconds(ms: number): string {

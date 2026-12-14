@@ -173,8 +173,24 @@ export class TranscriptSearch {
 	}
 
 	setBlocks(blocks: readonly SearchableBlock[]): void {
+		const previous = this.result;
+		const selected = this.current;
 		this.blocks = blocks;
-		if (this.result.query) this.search(this.result.query);
+		if (!previous.query) return;
+		const { matches, error } = findMatches(blocks, previous.query, this.options);
+		let index = matches.length > 0 ? Math.min(Math.max(previous.index, 0), matches.length - 1) : -1;
+		if (selected) {
+			const exact = matches.find(
+				(match) =>
+					match.blockId === selected.blockId &&
+					match.field === selected.field &&
+					match.line === selected.line &&
+					match.start === selected.start &&
+					match.end === selected.end,
+			);
+			if (exact) index = matches.indexOf(exact);
+		}
+		this.result = { query: previous.query, matches, index, total: matches.length, error };
 	}
 
 	/** Обновить данные без пересчёта совпадений (поиск закрыт). */

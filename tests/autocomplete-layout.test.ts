@@ -37,6 +37,15 @@ test("autocomplete: sits on composer line, full top rule, descriptions, builtins
 		const custom = screen.findIndex((line) => line.includes("/deploy"));
 		assert.ok(custom < 0 || top + 1 < custom, `builtin must precede custom:\n${text}`);
 		assert.ok(!text.includes("/changelog") && !text.includes("/browser") && !text.includes("/add-dir"), text);
+
+		// Слэш удалён — попап и его подсказка исчезают вместе с триггером.
+		await app.key("backspace");
+		const cleared = await app.waitFor(
+			(lines) => !lines.some((line) => line.includes("Tab complete · Enter run · Esc hide")),
+			5_000,
+		);
+		assert.ok(!cleared.some((line) => line.includes("/models")), cleared.join("\n"));
+		assert.ok(cleared.some((line) => /^\s*>\s*$/.test(line)), cleared.join("\n"));
 	} finally {
 		await app.close();
 	}

@@ -80,7 +80,9 @@ for (const [cols, rows] of [
 			extraEnv: { SHIGMA_MOCK_LONG_THINKING: "1" },
 		});
 		try {
-			await app.waitForText("✻ Thinking", 20_000);
+			await app.waitForText("In short", 20_000);
+			await app.key("ctrl+o");
+			assert.ok(await locateAnchor(app, "✻ Thinking"), "✻ Thinking is not reachable");
 			await app.key("ctrl+t");
 			await sleep(250);
 			assertWordWrapped(await visibleThinkingBody(app));
@@ -108,6 +110,8 @@ test("transcript markers align and ask has exactly one Asked row", { timeout: 90
 		// Ответ добавляется после выбора, но автоскролл может остаться выше.
 		await app.key("end");
 		await app.waitForText("● Asked", 10_000);
+		// Завершённый ход свёрнут: раскрываем серию шагов перед поиском якорей.
+		await app.key("ctrl+o");
 
 		const anchors = ["> What", "✻ Thinking", "● Read", "● claudex", "● Asked"];
 		const positions: { needle: string; col: number }[] = [];

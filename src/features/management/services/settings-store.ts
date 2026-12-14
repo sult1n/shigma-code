@@ -19,6 +19,8 @@ export type ManagementSettings = {
 	showTools: boolean;
 	/** Не закрывать меню выбора после применения модели/сессии. */
 	keepMenusOpen: boolean;
+	/** Сворачивать длинные серии Thinking+тулзов в одну строку. */
+	collapseLongTurns: boolean;
 };
 
 export const DEFAULT_SETTINGS: ManagementSettings = {
@@ -30,6 +32,7 @@ export const DEFAULT_SETTINGS: ManagementSettings = {
 	showHeader: true,
 	showTools: true,
 	keepMenusOpen: false,
+	collapseLongTurns: true,
 };
 
 export type SettingsStorage = {
@@ -102,6 +105,7 @@ export const SETTING_ROWS: ReadonlyArray<{
 	{ key: "autoCompaction", label: "Auto-compaction", hint: "set_auto_compaction", kind: "boolean" },
 	{ key: "autoRetry", label: "Auto-retry", hint: "set_auto_retry", kind: "boolean" },
 	{ key: "keepMenusOpen", label: "Keep menus open", hint: "stay open after choosing", kind: "boolean" },
+	{ key: "collapseLongTurns", label: "Collapse long turns", hint: "Ctrl+H toggles, Ctrl+O expands all", kind: "boolean" },
 ];
 
 /** Строки для SettingsModal. */

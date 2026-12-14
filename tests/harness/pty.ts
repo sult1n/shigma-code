@@ -64,6 +64,7 @@ const KEY_SEQUENCES: Record<string, string> = {
 	"ctrl+f": "\x06",
 	"ctrl+o": "\x0f",
 	"ctrl+t": "\x14",
+	"ctrl+h": "\x1b[104;5u",
 	"alt+p": "\x1bp",
 	"alt+enter": "\x1b[13;3u",
 	"ctrl+enter": "\x1b[13;5u",
@@ -121,6 +122,8 @@ export type PtySession = {
 	raw(): string;
 	/** Отправить сигнал именно node-процессу приложения (через /proc). */
 	signal(signal: NodeJS.Signals): void;
+	/** Сырые байты в PTY (CSI-u, modifyOtherKeys) без посимвольной задержки. */
+	writeRaw(data: string): Promise<void>;
 	/** Цвет фона ячейки (0xRRGGBB) или undefined. */
 	bgAt(row: number, col: number): Promise<number | undefined>;
 	/** Сколько ячеек строки имеют заданный фон. */
@@ -319,6 +322,10 @@ export function startPty(options: BootOptions): PtySession {
 				await sleep(100);
 			}
 			await sleep(150);
+		},
+		async writeRaw(data) {
+			child.stdin?.write(data);
+			await sleep(80);
 		},
 		async click(col, row) {
 			const safeCol = Math.max(1, Math.min(cols, col));

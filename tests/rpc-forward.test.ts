@@ -171,6 +171,177 @@ test("omp async job: startedAt не сбрасывается на каждом u
 	assert.equal(jobs[1]!.job.output, "two");
 });
 
+test("omp wait: details.jobs закрывает Background bash и фиксирует длительность", () => {
+	const { events, dispatch } = fakeBackend();
+	const startedAt = Date.now() - 3_000;
+	dispatch({
+		type: "tool_execution_update",
+		toolCallId: "wait-1",
+		toolName: "wait",
+		args: {},
+		partialResult: { details: { op: "wait", jobs: [{ id: "job-1", label: "timeout 240 ...", status: "running", durationMs: 2_900 }] } },
+	});
+	dispatch({
+		type: "tool_execution_end",
+		toolCallId: "wait-1",
+		toolName: "wait",
+		result: {
+			content: [{ type: "text", text: "## Completed (1)" }],
+			details: {
+				op: "wait",
+				jobs: [{ id: "job-1", label: "timeout 240 ...", status: "completed", durationMs: 3_000, settledAtMs: startedAt + 3_000 }],
+			},
+		},
+	});
+	const jobs = events.filter((event) => event.type === "job_update") as Extract<BackendEvent, { type: "job_update" }>[];
+	assert.equal(jobs.length, 2);
+	assert.equal(jobs[0]!.job.status, "running");
+	assert.equal(jobs[1]!.job.status, "done");
+	assert.equal(jobs[1]!.job.finishedAt, startedAt + 3_000);
+	assert.equal(jobs[1]!.job.command, "timeout 240 ...");
+	assert.equal(jobs[0]!.job.startedAt, jobs[1]!.job.startedAt, "старт не сбрасывается");
+});
+
+test("omp wait: snapshot субагента не превращается в bg bash", () => {
+	const { events, dispatch } = fakeBackend();
+	dispatch({
+		type: "tool_execution_end",
+		toolCallId: "wait-task",
+		toolName: "wait",
+		result: {
+			content: [{ type: "text", text: "## Still Running (1)" }],
+			details: { op: "wait", jobs: [{ agentId: "DemoScout2", label: "Audit rpc", status: "running", durationMs: 30_400 }] },
+		},
+	});
+	const job = (events.find((event) => event.type === "job_update") as Extract<BackendEvent, { type: "job_update" }>).job;
+	assert.equal(job.id, "DemoScout2");
+	assert.equal(job.type, "task", "субагент живёт во вкладке agents, а не bg job");
+});
+
+test("omp Esc: терминальный agent_end сохраняет реальное время, без 0ms", (t) => {
+	t.mock.timers.enable({ apis: ["Date"] });
+	const { backend, events, dispatch } = fakeBackend();
+	const assistant = { role: "assistant", model: "demo/model", content: [], usage: { output: 10, totalTokens: 1_000 } };
+	t.mock.timers.setTime(1_000);
+	backend.sendPrompt("stop me");
+	dispatch({ type: "message_start", message: { role: "assistant" } });
+	t.mock.timers.setTime(1_200);
+	backend.abort();
+	t.mock.timers.setTime(1_800);
+	dispatch({ type: "agent_end", messages: [assistant], isTerminal: true, yielded: true });
+	const metrics = events.find((event) => event.type === "turn_metrics") as Extract<BackendEvent, { type: "turn_metrics" }>;
+	assert.ok(metrics);
+	assert.equal(metrics.durationMs, 800, "prompt → abort, не 0");
+	// Повторный terminal agent_end не перезаписывает футер нулём.
+	dispatch({ type: "agent_end", messages: [assistant], isTerminal: true, yielded: true });
+	assert.equal(events.filter((event) => event.type === "turn_metrics").length, 1);
+});
+
+test("omp async-result: автодоставка закрывает джобу", () => {
+	const { events, dispatch } = fakeBackend();
+	dispatch({
+		type: "tool_execution_update",
+		toolCallId: "bash-1",
+		toolName: "bash",
+		args: { command: "timeout 240 ..." },
+		partialResult: { details: { async: { state: "running", jobId: "job-9", type: "bash" } } },
+	});
+	dispatch({
+		type: "message_end",
+		message: {
+			role: "custom",
+			customType: "async-result",
+			details: { jobs: [{ jobId: "job-9", status: "completed", durationMs: 12_000 }] },
+		},
+	});
+	const jobs = events.filter((event) => event.type === "job_update") as Extract<BackendEvent, { type: "job_update" }>[];
+	const last = jobs.at(-1)!;
+	assert.equal(last.job.id, "job-9");
+	assert.equal(last.job.status, "done");
+});
+
+test("omp get_state hasPendingAsyncWork=false закрывает оставшиеся running-джобы", () => {
+	const { events, sent, dispatch } = fakeBackend();
+	dispatch({
+		type: "tool_execution_update",
+		toolCallId: "bash-1",
+		toolName: "bash",
+		args: { command: "timeout 240 ..." },
+		partialResult: { details: { async: { state: "running", jobId: "job-9", type: "bash" } } },
+	});
+	// get_state после терминального agent_end — именно там omp отдаёт
+	// hasPendingAsyncWork=false при завершившейся фоновой работе.
+	dispatch({ type: "turn_start", turnIndex: 0 });
+	dispatch({ type: "agent_end", messages: [], isTerminal: true, yielded: true });
+	const request = sent.findLast((frame) => frame.type === "get_state");
+	assert.ok(request, "agent_end запрашивает get_state");
+	dispatch({
+		id: request.id,
+		type: "response",
+		command: "get_state",
+		success: true,
+		data: { hasPendingAsyncWork: false, contextUsage: { tokens: 9_200, contextWindow: 1_049_000 } },
+	});
+	const jobs = events.filter((event) => event.type === "job_update") as Extract<BackendEvent, { type: "job_update" }>[];
+	assert.equal(jobs.at(-1)!.job.status, "done");
+	const state = events.filter((event) => event.type === "state_update").at(-1) as Extract<BackendEvent, { type: "state_update" }>;
+	assert.equal(state.state.pendingAsyncWork, false);
+});
+
+test("omp agent_end не публикует устаревший hasPendingAsyncWork=false", () => {
+	const { events, dispatch } = fakeBackend();
+	// Ранний get_state: на тот момент фоновой работы не было.
+	dispatch({ id: "state-0", type: "response", command: "get_state", success: true, data: { hasPendingAsyncWork: false } });
+	dispatch({
+		type: "tool_execution_update",
+		toolCallId: "bash-1",
+		toolName: "bash",
+		args: { command: "timeout 240 ..." },
+		partialResult: { details: { async: { state: "running", jobId: "job-live", type: "bash" } } },
+	});
+	dispatch({ type: "turn_start", turnIndex: 0 });
+	dispatch({ type: "agent_end", messages: [], isTerminal: true, yielded: true });
+	const states = events.filter((event) => event.type === "state_update") as Extract<BackendEvent, { type: "state_update" }>[];
+	assert.equal(
+		states.filter((event) => event.state.pendingAsyncWork === false).length,
+		0,
+		"pendingAsyncWork публикуется только свежим get_state после agent_end",
+	);
+	const jobs = events.filter((event) => event.type === "job_update") as Extract<BackendEvent, { type: "job_update" }>[];
+	assert.equal(jobs.at(-1)!.job.status, "running", "живая джоба не закрыта устаревшим state");
+});
+
+test("omp ход: футер получает полное wall-clock время, tok/s — время стриминга", (t) => {
+	t.mock.timers.enable({ apis: ["Date"] });
+	const { events, dispatch } = fakeBackend();
+	const assistant = (usage: Record<string, unknown>) => ({ role: "assistant", model: "demo/model", content: [], usage });
+	t.mock.timers.setTime(1_000);
+	dispatch({ type: "turn_start", turnIndex: 0 });
+	dispatch({ type: "message_start", message: { role: "assistant" } });
+	t.mock.timers.setTime(1_025);
+	dispatch({ type: "message_end", message: assistant({ input: 100, cacheRead: 8_000, output: 50, totalTokens: 9_000, duration: 25 }) });
+	dispatch({ type: "turn_end", message: assistant({ output: 50 }), toolResults: [] });
+	// 2s `wait` между LLM-вызовами: входит в полное время, но не в tok/s.
+	t.mock.timers.setTime(3_000);
+	dispatch({ type: "turn_start", turnIndex: 1 });
+	dispatch({ type: "message_start", message: { role: "assistant" } });
+	t.mock.timers.setTime(3_025);
+	dispatch({ type: "message_end", message: assistant({ input: 120, cacheRead: 9_000, output: 20, totalTokens: 9_200, duration: 25 }) });
+	t.mock.timers.setTime(3_050);
+	dispatch({
+		type: "agent_end",
+		messages: [assistant({ input: 120, cacheRead: 9_000, output: 20, totalTokens: 9_200, duration: 25 })],
+		isTerminal: true,
+		yielded: true,
+	});
+	const metrics = events.find((event) => event.type === "turn_metrics") as Extract<BackendEvent, { type: "turn_metrics" }>;
+	assert.ok(metrics);
+	assert.equal(metrics.durationMs, 2_050, "полный wall-clock ход: 0.025s Thinking + 2s wait + 0.025s ответ");
+	assert.equal(metrics.streamMs, 50, "tok/s только по активному стримингу");
+	assert.equal(metrics.outputTokens, 70, "output суммируется по всем ответам хода");
+	assert.equal(metrics.contextUsed, 9_200, "контекст последнего ответа, а не старый state");
+});
+
 test("omp subagent_progress: recentTools с argsKey даёт реальный путь, а не `● read`", () => {
 	const { events, dispatch } = fakeBackend();
 	dispatch({

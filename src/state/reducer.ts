@@ -1,5 +1,6 @@
 /** Чистый редьюсер: события бэкенда → блоки транскрипта. Без I/O и таймеров. */
 import type { ActivityBlock, BackendEvent, Block, JobInfo, SubagentInfo, ToolBlock, UiState } from "./types.ts";
+import { collapseCompletedTurns, flattenTurnGroups } from "./turn-groups.ts";
 
 export const initialState = (): UiState => ({
 	blocks: [],
@@ -10,6 +11,7 @@ export const initialState = (): UiState => ({
 	dockExpanded: false,
 	defaultToolsExpanded: false,
 	defaultThinkingExpanded: false,
+	collapseLongTurns: true,
 	steering: [],
 	followUp: [],
 });
@@ -26,11 +28,16 @@ function replace(state: UiState, id: string, update: (block: Block) => Block): U
 /** Принудительно закрыть незавершённые thinking-блоки (abort/обрыв RPC). */
 export function finishOpenBlocks(state: UiState, at: number = Date.now()): UiState {
 	let changed = false;
-	const blocks = state.blocks.map((block) => {
+	const map = (block: Block): Block => {
+		if (block.kind === "turnGroup") {
+			const steps = block.steps.map(map);
+			return steps.every((step, index) => step === block.steps[index]) ? block : { ...block, steps };
+		}
 		if (block.kind !== "thinking" || block.endedAt !== undefined) return block;
 		changed = true;
 		return { ...block, endedAt: at, durationMs: Math.max(0, at - block.startedAt) };
-	});
+	};
+	const blocks = state.blocks.map(map);
 	return changed ? { ...state, blocks } : state;
 }
 
@@ -186,7 +193,7 @@ export function applyEvent(state: UiState, event: BackendEvent): UiState {
 			const previous = state.jobs.find((job) => job.id === event.job.id);
 			const terminal = event.job.status !== "running";
 			const now = Date.now();
-			const finishedAt = terminal ? (previous?.finishedAt ?? now) : previous?.finishedAt;
+			const finishedAt = terminal ? (event.job.finishedAt ?? previous?.finishedAt ?? now) : previous?.finishedAt;
 			const job: JobInfo = {
 				...event.job,
 				output: event.job.output ?? previous?.output,
@@ -230,28 +237,27 @@ export function applyEvent(state: UiState, event: BackendEvent): UiState {
 
 		case "turn_metrics": {
 			if (event.assistantId) {
-				const target = state.blocks.find(
-					(block) => block.kind === "assistant" && block.id === event.assistantId,
-				);
-				if (target) {
-					return replace(state, event.assistantId, (block) =>
-						block.kind === "assistant"
-							? {
-									...block,
+				// Ответ мог оказаться внутри свёрнутой серии (настройку включили
+				// между assistant_end и turn_metrics): обновляем его на любой глубине.
+				const updated = replaceDeep(state, event.assistantId, (block) =>
+					block.kind === "assistant"
+						? {
+								...block,
+								outputTokens: event.outputTokens,
+								metrics: {
+									mode: event.mode,
+									agent: event.agent,
+									model: event.model,
+									durationMs: event.durationMs,
+									streamMs: event.streamMs,
 									outputTokens: event.outputTokens,
-									metrics: {
-										mode: event.mode,
-										agent: event.agent,
-										model: event.model,
-										durationMs: event.durationMs,
-										outputTokens: event.outputTokens,
-										contextUsed: event.contextUsed,
-										contextLimit: event.contextLimit,
-									},
-								}
-							: block,
-					);
-				}
+									contextUsed: event.contextUsed,
+									contextLimit: event.contextLimit,
+								},
+							}
+						: block,
+				);
+				if (updated !== state) return collapseCompletedTurns(updated);
 			}
 			const metrics: Block = {
 				kind: "metrics",
@@ -259,11 +265,12 @@ export function applyEvent(state: UiState, event: BackendEvent): UiState {
 				mode: event.mode,
 				model: event.model,
 				durationMs: event.durationMs,
+				streamMs: event.streamMs,
 				outputTokens: event.outputTokens,
 				contextUsed: event.contextUsed,
 				contextLimit: event.contextLimit,
 			};
-			return { ...state, blocks: [...state.blocks, metrics] };
+			return collapseCompletedTurns({ ...state, blocks: [...state.blocks, metrics] });
 		}
 
 		case "queue":
@@ -300,16 +307,87 @@ export function applyEvent(state: UiState, event: BackendEvent): UiState {
 	}
 }
 
+/**
+ * Единый источник правды контекста: get_state приносит фактический
+ * `contextUsage.tokens` — им же обновляем футер последнего ответа, чтобы
+ * цифры в футере и инфобаре не расходились.
+ */
+export function syncLatestMetricsContext(state: UiState, used?: number, limit?: number): UiState {
+	if (used === undefined || !Number.isFinite(used)) return state;
+	const block = [...flattenTurnGroups(state.blocks)]
+		.reverse()
+		.find((entry) => entry.kind === "assistant" && entry.metrics !== undefined);
+	if (!block || block.kind !== "assistant" || !block.metrics) return state;
+	const contextLimit = limit !== undefined && limit > 0 ? limit : block.metrics.contextLimit;
+	if (block.metrics.contextUsed === used && block.metrics.contextLimit === contextLimit) return state;
+	return replaceDeep(state, block.id, (entry) =>
+		entry.kind === "assistant" && entry.metrics
+			? { ...entry, metrics: { ...entry.metrics, contextUsed: used, contextLimit } }
+			: entry,
+	);
+}
+
+/** `get_state.hasPendingAsyncWork === false`: ни одной фоновой джобы не осталось. */
+export function settleRunningJobs(state: UiState, at: number = Date.now()): UiState {
+	let changed = false;
+	const jobs = state.jobs.map((job) => {
+		if (job.status !== "running") return job;
+		changed = true;
+		return { ...job, status: "done" as const, updatedAt: at, finishedAt: job.finishedAt ?? at };
+	});
+	return changed ? { ...state, jobs } : state;
+}
+
+/** Убрать завершённые bg-джобы, чтобы вкладка `● N bg job` не висела фантомом. */
+export function pruneFinishedJobs(state: UiState): UiState {
+	const jobs = state.jobs.filter((job) => job.status === "running" || job.type === "task");
+	return jobs.length === state.jobs.length ? state : { ...state, jobs };
+}
+
+/** Найти блок и внутри свёрнутых групп шагов: клики по шагам тоже работают. */
+function replaceDeep(state: UiState, id: string, update: (block: Block) => Block): UiState {
+	let changed = false;
+	const map = (block: Block): Block => {
+		if (block.id === id) {
+			const next = update(block);
+			if (next !== block) changed = true;
+			return next;
+		}
+		if (block.kind !== "turnGroup") return block;
+		const steps = block.steps.map(map);
+		if (steps.every((step, index) => step === block.steps[index])) return block;
+		return { ...block, steps };
+	};
+	const blocks = state.blocks.map(map);
+	return changed ? { ...state, blocks } : state;
+}
+
 /** Клик по блоку ризонинга: раскрывает только этот. */
 export function toggleThinking(state: UiState, id: string): UiState {
-	return replace(state, id, (block) =>
+	return replaceDeep(state, id, (block) =>
 		block.kind === "thinking" ? { ...block, expanded: !block.expanded } : block,
 	);
 }
 
 /** Клик по тулзу: раскрывает только этот. */
 export function toggleTool(state: UiState, id: string): UiState {
-	return replace(state, id, (block) => (block.kind === "tool" ? { ...block, expanded: !block.expanded } : block));
+	return replaceDeep(state, id, (block) => (block.kind === "tool" ? { ...block, expanded: !block.expanded } : block));
+}
+
+/** Ctrl+H: свернуть/раскрыть все серии шагов. */
+export function toggleTurnGroups(state: UiState): UiState {
+	const groups = state.blocks.filter((block) => block.kind === "turnGroup");
+	if (groups.length === 0) return state;
+	const expand = !groups.some((block) => block.kind === "turnGroup" && block.expanded);
+	const blocks = state.blocks.map((block) =>
+		block.kind === "turnGroup" && block.expanded !== expand ? { ...block, expanded: expand } : block,
+	);
+	return { ...state, blocks };
+}
+
+/** Клик по строке свёрнутой серии шагов. */
+export function toggleTurnGroup(state: UiState, id: string): UiState {
+	return replace(state, id, (block) => (block.kind === "turnGroup" ? { ...block, expanded: !block.expanded } : block));
 }
 
 /** Ctrl+D: раскрыть/свернуть dock над инпутом. */
@@ -320,19 +398,31 @@ export function toggleDock(state: UiState): UiState {
 /** Ctrl+T: показать/скрыть тело всех блоков ризонинга (заголовок остаётся). */
 export function toggleThinkingVisibility(state: UiState): UiState {
 	const expand = !state.defaultThinkingExpanded;
+	const map = (block: Block): Block => {
+		if (block.kind === "thinking") return { ...block, expanded: expand };
+		if (block.kind === "turnGroup") return { ...block, steps: block.steps.map(map) };
+		return block;
+	};
 	return {
 		...state,
 		defaultThinkingExpanded: expand,
-		blocks: state.blocks.map((block) => (block.kind === "thinking" ? { ...block, expanded: expand } : block)),
+		blocks: state.blocks.map(map),
 	};
 }
 
-/** Ctrl+O: только тулзы. Ризонингом управляет Ctrl+T. */
+/** Ctrl+O: тулзы и завершённые серии шагов. Ризонингом управляет Ctrl+T. */
 export function toggleAll(state: UiState): UiState {
 	const expand = !state.defaultToolsExpanded;
+	const map = (block: Block): Block => {
+		if (block.kind === "tool") return { ...block, expanded: expand };
+		if (block.kind === "turnGroup") {
+			return { ...block, expanded: expand, steps: block.steps.map((step) => (step.kind === "tool" ? { ...step, expanded: expand } : step)) };
+		}
+		return block;
+	};
 	return {
 		...state,
 		defaultToolsExpanded: expand,
-		blocks: state.blocks.map((block) => (block.kind === "tool" ? { ...block, expanded: expand } : block)),
+		blocks: state.blocks.map(map),
 	};
 }

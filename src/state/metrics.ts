@@ -20,6 +20,57 @@ export function formatDuration(ms: number): string {
 	return `${Math.floor(total / 60)}m ${total % 60}s`;
 }
 
+/** Время Thinking: всегда секунды — `0.9s`, `1.0s`, `1m 12s` (без `ms`). */
+export function formatThinkingDuration(ms: number): string {
+	const clamped = Number.isFinite(ms) ? Math.max(0, ms) : 0;
+	if (clamped < 60_000) return `${(clamped / 1000).toFixed(1)}s`;
+	const total = Math.floor(clamped / 1000);
+	return `${Math.floor(total / 60)}m ${total % 60}s`;
+}
+
+/** `$HOME` → `~`; хвостовой слэш убирается. */
+export function shortenHomePath(path: string, home = process.env.HOME): string {
+	const trimmed = path.replace(/\/+$/, "") || path;
+	if (!home) return trimmed;
+	const root = home.replace(/\/+$/, "");
+	if (!root) return trimmed;
+	if (trimmed === root) return "~";
+	return trimmed.startsWith(`${root}/`) ? `~${trimmed.slice(root.length)}` : trimmed;
+}
+
+/** Усечение середины пути с сохранением конечной папки: `…/workdir/shigma-code`. */
+function truncatePathMiddle(path: string, width: number): string {
+	if (path.length <= width) return path;
+	if (width <= 1) return "…";
+	const last = path.split("/").filter(Boolean).at(-1) ?? path;
+	if (width <= 2 + last.length) {
+		const room = Math.max(1, width - 2);
+		const keep = room - 1;
+		if (keep <= 0) return "…";
+		const head = Math.ceil(keep / 2);
+		const tail = Math.floor(keep / 2);
+		return `…/${tail > 0 ? `${last.slice(0, head)}…${last.slice(-tail)}` : `${last.slice(0, head)}…`}`;
+	}
+	const parts = path.split("/").filter(Boolean);
+	let best = `…/${last}`;
+	for (let index = parts.length - 1; index >= 1; index -= 1) {
+		const candidate = `…/${parts.slice(index).join("/")}`;
+		if (candidate.length > width) break;
+		best = candidate;
+	}
+	return best;
+}
+
+/**
+ * Путь текущей директории для инфобара: полный, с `~` вместо `$HOME`.
+ * На узком экране усекается середина, конечная папка остаётся.
+ */
+export function formatCwd(cwd: string, options: { home?: string; width?: number } = {}): string {
+	const display = shortenHomePath(cwd, options.home);
+	if (options.width === undefined) return display;
+	return truncatePathMiddle(display, Math.max(1, Math.floor(options.width)));
+}
+
 /** Процент контекста: 0..100 или undefined, если лимит неизвестен. */
 export function contextPercent(used: number, limit: number): number | undefined {
 	if (!Number.isFinite(used) || !Number.isFinite(limit) || limit <= 0) return undefined;

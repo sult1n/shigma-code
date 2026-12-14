@@ -51,15 +51,14 @@ function assertNoDoubleSpacers(lines: readonly ViewLine[]): void {
 	}
 }
 
-test("assistant: exactly one blank line before and after the footer", () => {
+test("assistant: футер примыкает к ответу, после него ровно один отступ", () => {
 	const lines = buildTranscriptLines(state([assistant("a1", "first paragraph\n\nsecond paragraph")]), colors, 80);
 	const footerIndex = lines.findIndex((line) => line.text.includes("└ shigma code"));
 
 	assert.ok(footerIndex > 1, lines.map((line) => line.text).join("\n"));
-	assert.equal(lines[footerIndex - 1]?.kind, "spacer", "one blank before footer");
-	assert.notEqual(lines[footerIndex - 2]?.kind, "spacer", "no double blank before footer");
-	assert.equal(lines[footerIndex + 1]?.kind, "spacer", "one blank after footer");
-	assert.equal(footerIndex + 1, lines.length - 1, "trailing footer spacer is the last row");
+	assert.equal(lines[footerIndex - 1]?.kind, "assistant", "no blank line between answer and footer");
+	assert.equal(lines[footerIndex + 1]?.kind, "spacer", "one blank line after footer");
+	assert.equal(footerIndex + 1, lines.length - 1, "trailing spacer is the last row");
 	assertNoDoubleSpacers(lines);
 });
 
@@ -70,6 +69,16 @@ test("assistant: blank line before first content is preserved once", () => {
 	assert.equal(firstContent, 1, "one lead spacer before the answer");
 	assert.equal(lines[0]?.kind, "spacer");
 	assert.equal(lines[1]?.text, "● hello");
+});
+
+test("markdown: заголовки # / ## / ### рендерятся жирным без решёток", () => {
+	const rendered = renderMarkdownLines("## 1. Как добавлять\n\nbody\n\n### detail", colors);
+	const texts = rendered.map((parts) => parts.map((part) => part.text).join(""));
+	assert.ok(texts.includes("1. Как добавлять"), texts.join("\n"));
+	assert.ok(texts.includes("detail"), texts.join("\n"));
+	assert.ok(!texts.some((text) => text.includes("##") || text.includes("###")), texts.join("\n"));
+	const heading = rendered.find((parts) => parts.map((part) => part.text).join("") === "1. Как добавлять");
+	assert.equal(heading?.[0]?.bold, true);
 });
 
 test("markdown: blanks between paragraphs, code fences, tables and lists", () => {
@@ -153,7 +162,7 @@ test("markdown: consecutive blocks never produce double blank lines", () => {
 	const secondFooterIndex = lines.findIndex((line, index) => index > userIndex && line.text.includes("└ shigma code"));
 
 	assert.ok(footerIndex > 0 && userIndex > footerIndex, lines.map((line) => line.text).join("\n"));
-	// footer → spacer → строка `> next` (плашка ровно по тексту).
+	// footer → spacer → строка `> next`: ровно один отступ над плашкой.
 	assert.equal(userIndex, footerIndex + 2, "one blank between footer and user prompt");
 	assert.notEqual(lines[userIndex - 1]?.bg, colors.userBg, "no top padding background");
 	assert.ok(secondFooterIndex > userIndex, lines.map((line) => line.text).join("\n"));

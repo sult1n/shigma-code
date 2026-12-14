@@ -75,8 +75,11 @@ test("/effort is an alias for /thinking", { timeout: 60_000 }, async () => {
 test("thinking: свёрнуто ровно 1 строка без превью; клик и Ctrl+T раскрывают тело", { timeout: 90_000 }, async () => {
 	const app = await boot();
 	try {
-		let screen = await app.waitForText("✻ Thinking");
 		await app.waitForText("context");
+		// Завершённый ход свёрнут в серию шагов; раскрываем её для проверки Thinking.
+		await app.key("ctrl+o");
+		await app.key("pageup");
+		let screen = await app.waitForText("✻ Thinking");
 		const headers = screen.filter((line) => line.includes("✻ Thinking"));
 		assert.ok(headers.length >= 1, screen.join("\n"));
 		assert.ok(!screen.some((line) => line.includes("The user asks")), "свёрнутый ризонинг не показывает превью");
@@ -219,8 +222,13 @@ test("input: история ↑/↓ с черновиком, QoL-хоткеи и
 test("selection: drag по прокрученной кириллице, highlight, тулз не переключён, Ctrl+C OSC52", { timeout: 90_000 }, async () => {
 	const app = await boot();
 	try {
-		await app.waitForText("✻ Thinking");
 		await app.waitForText("context");
+		// Раскрываем только серию шагов, тулзы остаются свёрнутыми.
+		const group = await app.find("Thought for");
+		assert.ok(group, "collapsed turn group");
+		await app.click(group!.col + 2, group!.row + 1);
+		await app.key("pageup");
+		await app.waitForText("✻ Thinking");
 		await app.key("ctrl+t");
 		await app.key("pageup");
 		await app.key("pageup");

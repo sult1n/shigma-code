@@ -5,14 +5,15 @@
  * строки предварительно переносятся по ширине, поэтому координата
  * (row, charOffset) всегда совпадает с тем, что видит пользователь.
  */
-import type { Block, ThinkingBlock, UiState } from "../state/types.ts";
+import type { Block, ThinkingBlock, TurnGroupBlock, UiState } from "../state/types.ts";
+import { turnGroupSummarySegments } from "../state/turn-groups.ts";
 import type { ThemeColors } from "../themes/index.ts";
-import { formatContext, formatDuration, formatRate, tokensPerSecond } from "../state/metrics.ts";
+import { formatContext, formatDuration, formatRate, formatThinkingDuration, tokensPerSecond } from "../state/metrics.ts";
 import { contentRows, formatToolDuration, parseOmpDiff, summarizeTool } from "../format/tools.ts";
 
 export type LinePart = { text: string; fg: string; bg?: string; bold?: boolean };
 
-export type ClickTarget = { kind: "tool" | "thinking"; id: string };
+export type ClickTarget = { kind: "tool" | "thinking" | "turnGroup"; id: string };
 
 export type ViewLine = {
 	parts: LinePart[];
@@ -620,6 +621,15 @@ export function renderMarkdownLines(text: string, colors: ThemeColors): LinePart
 			previous = "table";
 			continue;
 		}
+		const heading = /^(#{1,6})\s+(.+?)\s*$/.exec(line);
+		if (heading) {
+			pushSpacer();
+			out.push([{ text: heading[2]!, fg: colors.fg, bold: true }]);
+			paragraphOpen = false;
+			listOpen = false;
+			previous = "paragraph";
+			continue;
+		}
 		if (isListItem(line)) {
 			if (!listOpen) {
 				pushSpacer();
@@ -660,9 +670,11 @@ function truncateDisplay(text: string, width: number): string {
 function assistantFooter(block: Extract<Block, { kind: "assistant" }>, colors: ThemeColors, width: number): ViewLine[] {
 	const metrics = block.metrics;
 	if (!metrics) return [];
-	const rate = tokensPerSecond(metrics.outputTokens, metrics.durationMs);
+	// tok/s — только по активному стримингу LLM, не по wall-clock хода:
+	// трёхминутный `wait` не должен размывать скорость до 0.8 tok/s.
+	const rate = tokensPerSecond(metrics.outputTokens, metrics.streamMs ?? metrics.durationMs);
 	const rateText = rate !== undefined ? formatRate(rate) : "";
-	const leftBase = `shigma code · ${metrics.model} · ${formatDuration(metrics.durationMs)}`;
+	const leftBase = `shigma code · ${metrics.model} · ${formatThinkingDuration(metrics.durationMs)}`;
 	const left = rateText ? `${leftBase} · ${rateText}` : leftBase;
 	const right = formatContext(metrics.contextUsed, metrics.contextLimit);
 	const prefix = "  └ ";
@@ -737,7 +749,7 @@ export function formatThinkingHeader(block: ThinkingBlock, colors: ThemeColors, 
 			: block.endedAt !== undefined
 				? Math.max(0, block.endedAt - block.startedAt)
 				: Math.max(1, now - block.startedAt);
-	const duration = elapsed > 0 ? ` · ${formatDuration(elapsed)}` : "";
+	const duration = elapsed > 0 ? ` · ${formatThinkingDuration(elapsed)}` : "";
 	const tokens = Math.max(0, Math.round(block.text.length / 4));
 	return {
 		parts: [
@@ -765,7 +777,60 @@ export type TranscriptFlags = {
 	hasTodoTool?: boolean;
 	/** Есть живой activity-блок Task — сырой `task`-тул не рисуем. */
 	hasTaskActivity?: boolean;
+	/** Предыдущий блок — ответ с футером (`app` строит блоки по одному). */
+	afterAssistantFooter?: boolean;
 };
+
+/** Заголовок свёрнутой серии шагов: одна строка без переносов. */
+export function formatTurnGroupHeader(
+	block: TurnGroupBlock,
+	colors: ThemeColors,
+	expanded: boolean,
+	width: number,
+): ViewLine {
+	const segments = turnGroupSummarySegments(block.steps);
+	const suffix = expanded ? "▾ collapse" : "▸ expand";
+	const prefix = "✻ ";
+	const effective = Math.max(20, width - 1);
+	const room = Math.max(4, effective - displayWidth(prefix) - displayWidth(suffix) - 3);
+	const isCount = (segment: string) =>
+		/^(?:read|edited|searched|ran) \d+ / .test(segment) || /^\d+ steps?$/.test(segment);
+	const selected = [...segments];
+	// Длинные перечисления не режем посреди слова: убираем счётчики
+	// с конца, оставляя Thought / thinking tok / failed и `expand`.
+	while (selected.length > 0 && displayWidth(selected.join(" · ")) > room) {
+		const index = selected.findLastIndex(isCount);
+		if (index < 0) break;
+		selected.splice(index, 1);
+	}
+	const summary = selected.join(" · ") || "steps";
+	const shown = truncateDisplay(summary, room);
+	const failed = segments.find((segment) => /^\d+ failed$/.test(segment));
+	const failedAt = failed ? shown.indexOf(failed) : -1;
+	const summaryParts: LinePart[] =
+		failedAt >= 0
+			? [
+					{ text: shown.slice(0, failedAt), fg: colors.muted },
+					{ text: failed!, fg: colors.warn },
+					{ text: shown.slice(failedAt + failed!.length), fg: colors.muted },
+				]
+			: [{ text: shown, fg: colors.muted }];
+	return {
+		parts: [
+			{ text: prefix, fg: colors.accent },
+			...summaryParts,
+			{ text: " · ", fg: colors.dim },
+			{ text: suffix, fg: colors.dim },
+		],
+		text: `${prefix}${shown} · ${suffix}`,
+		gutter: 0,
+		selectable: true,
+		softWrap: false,
+		blockId: block.id,
+		kind: "turnGroup",
+		click: { kind: "turnGroup", id: block.id },
+	};
+}
 
 export function buildTranscriptLines(
 	state: UiState,
@@ -784,10 +849,13 @@ export function buildTranscriptLines(
 	const hasTaskActivity =
 		flags.hasTaskActivity ?? state.blocks.some((block) => block.kind === "activity" && block.id === "activity-agents");
 
+	let previousHadFooter = false;
 	for (const block of state.blocks) {
 		switch (block.kind) {
 			case "user": {
-				pushSpacer(lines);
+				// Футер хода уже визуально отделяет следующий user-turn:
+				// не добавляем вторую пустую строку перед серой плашкой.
+				if (!previousHadFooter && !flags.afterAssistantFooter) pushSpacer(lines);
 				const bodyWidth = Math.max(1, textWidth - 4);
 				// Серая плашка ровно по высоте текста: без пустых строк сверху/снизу.
 				const logical = block.text.split("\n");
@@ -888,6 +956,19 @@ export function buildTranscriptLines(
 				}
 				break;
 			}
+			case "turnGroup": {
+				pushSpacer(lines);
+				const expanded = block.expanded;
+				lines.push(formatTurnGroupHeader(block, colors, expanded, textWidth));
+				if (expanded) {
+					lines.push(
+						...buildTranscriptLines({ ...state, blocks: block.steps }, colors, textWidth, now, flags),
+					);
+				} else {
+					pushSpacer(lines);
+				}
+				break;
+			}
 			case "assistant": {
 				pushSpacer(lines);
 				const rendered = renderMarkdownLines(block.text, colors);
@@ -910,8 +991,12 @@ export function buildTranscriptLines(
 				});
 				const footer = assistantFooter(block, colors, textWidth);
 				if (footer.length > 0) {
-					pushSpacer(lines);
+					// Футер примыкает к последней строке ответа: пустые строки
+					// остаются только между абзацами/списками/кодом внутри текста.
+					while (lines[lines.length - 1]?.kind === "spacer") lines.pop();
 					lines.push(...footer);
+					// Один ровный отступ после футера: до следующего user-turn
+					// или до Gen Bar / линии композера в конце ленты.
 					pushSpacer(lines);
 				}
 				break;
@@ -963,7 +1048,10 @@ export function buildTranscriptLines(
 			default:
 				break;
 		}
+		previousHadFooter = block.kind === "assistant" && block.metrics !== undefined;
 	}
+	// Ровно одна пустая строка внизу ленты перед Gen Bar / композером.
+	pushSpacer(lines);
 	return lines;
 }
 

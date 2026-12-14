@@ -82,6 +82,7 @@ test("config: валидные поля применяются, мусор иг�
 				autoCollapseThinking: false,
 				copyOnSelect: true,
 				dockExpanded: true,
+				collapseLongTurns: false,
 				bogus: 1,
 			}),
 		writeFile: () => undefined,
@@ -93,6 +94,7 @@ test("config: валидные поля применяются, мусор иг�
 	assert.equal(loaded.config.autoCollapseThinking, false);
 	assert.equal(loaded.config.copyOnSelect, true);
 	assert.equal(loaded.config.dockExpanded, true);
+	assert.equal(loaded.config.collapseLongTurns, false);
 });
 
 test("config: read-only/ошибка записи → warning, приложение живо", () => {

@@ -9,11 +9,11 @@ import { encodeSessionCwd } from "../src/features/management/services/session-st
 
 const CWD = fileURLToPath(new URL("..", import.meta.url));
 
-function writeSession(root: string, id: string, promptAt: string, title: string, mtime: number): void {
+function writeSession(root: string, id: string, promptAt: string, title: string, mtime: number, cwd = CWD): void {
 	const bucket = join(root, "sessions", encodeSessionCwd(CWD));
 	mkdirSync(bucket, { recursive: true });
 	const lines = [
-		JSON.stringify({ type: "session", id, cwd: CWD, timestamp: promptAt }),
+		JSON.stringify({ type: "session", id, cwd, timestamp: promptAt }),
 		JSON.stringify({ type: "message", timestamp: promptAt, message: { role: "user", content: [{ type: "text", text: title }] } }),
 		JSON.stringify({ type: "message", timestamp: promptAt, message: { role: "assistant", model: "demo/demo-model", content: [{ type: "text", text: `${title} reply` }] } }),
 	];
@@ -41,6 +41,27 @@ test("sessions PTY: sorted by last prompt and Enter replaces the feed", { timeou
 		assert.ok(screen.some((line) => line.includes("History reply")), screen.join("\n"));
 		assert.ok(!screen.some((line) => line.includes("claudex launches")), "old feed cleared");
 		assert.ok(screen[screen.length - 1]!.includes("MCP:"), screen.join("\n"));
+	} finally {
+		await app.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("sessions PTY: switch updates the full cwd in the info bar", { timeout: 90_000 }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "shigma-cwd-"));
+	writeSession(root, "alt-session", "2026-12-02T12:00:00.000Z", "Alt cwd prompt", Date.now(), "/app");
+	const app = startPty({ cols: 120, rows: 36, cwd: CWD, delayScale: 0.1, extraEnv: { PI_CODING_AGENT_DIR: root } });
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("/resume");
+		await app.key("enter");
+		await app.waitForText("Alt cwd prompt", 20_000);
+		await app.key("enter");
+		const screen = await app.waitForText("Loaded session history", 20_000);
+		const info = screen.find((line) => line.includes("MCP:"));
+		assert.ok(info, screen.join("\n"));
+		assert.ok(info!.includes("/app"), `info bar keeps the old cwd:\n${info}`);
+		assert.ok(!info!.includes("~/workdir/shigma-code"), info);
 	} finally {
 		await app.close();
 		rmSync(root, { recursive: true, force: true });

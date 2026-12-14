@@ -156,12 +156,14 @@ function seedSession(
 test("PTY: main frame, English chrome, info bar without bypass", async () => {
 	const app = await boot();
 	try {
+		// Версия в шапке видна на старте; позже long-feed прокручивает её вверх.
+		const header = await app.wait((s) => s.has("shigma code v19.5.0"));
+		assert.match(header.text(), /shigma code v19\.5\.0/);
 		const screen = await app.wait((s) => s.has("Read"));
 		const text = screen.text();
-		assert.match(text, /shigma code v19\.5\.0/);
 		assert.match(text, /deepseek\/deepseek-v4\.1-flash-1017-free · high/);
 		assert.match(text, /What is claudex/);
-		assert.match(text, new RegExp(`${basename(CWD)} \\| .*MCP: 0 servers \\| >> accept edits on \\| ctrl\\+o · ctrl\\+t · ctrl\\+f`), "clean second info line");
+		assert.match(text, new RegExp(`${basename(CWD)} \\| .*MCP: 0 servers \\| >> accept edits on \\| ctrl\\+o ctrl\\+t ctrl\\+f ctrl\\+h`), "clean second info line");
 		assert.doesNotMatch(text, /bypass permissions|plan mode/i);
 		assert.doesNotMatch(text, CYRILLIC, "main frame chrome is English");
 		app.dump("main");
@@ -374,7 +376,7 @@ test("PTY: tabbed inspector, shell, prompt history and scroll indicators", async
 		assert.match(expanded.text(), /explore.*~\/\.zshrc|~\/\.zshrc.*explore/, "agent row with its action");
 
 		await app.key("ctrl+d");
-		await app.wait((s) => s.has("▸ inspect") && !s.has("explore"));
+		await app.wait((s) => s.has("▸ inspect") && !s.lines().some((line) => line.includes(" tools · ")));
 
 		await app.write("!echo hello\r");
 		await app.wait((s) => s.has("● ! echo hello"));

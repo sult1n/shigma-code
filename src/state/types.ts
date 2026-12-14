@@ -24,7 +24,10 @@ export type BackendEvent =
 			agent?: string;
 			mode: string;
 			model: string;
+			/** Полное wall-clock время хода: prompt → agent_end. */
 			durationMs: number;
+			/** Активное время стриминга LLM (без bash/wait): знаменатель tok/s. */
+			streamMs?: number;
 			outputTokens: number;
 			contextUsed: number;
 			contextLimit: number;
@@ -116,6 +119,8 @@ export type SessionState = {
 	mcpServers?: number;
 	cwd?: string;
 	branch?: string;
+	/** `hasPendingAsyncWork` из get_state: false — фоновых джоб/агентов больше нет. */
+	pendingAsyncWork?: boolean;
 };
 
 export type UserBlock = { kind: "user"; id: string; text: string };
@@ -157,6 +162,8 @@ export type JobInfo = {
 	output?: string;
 	/** bash / eval / task — из details.async.type. */
 	type?: string;
+	/** ID субагента: такие записи не являются bg bash-джобами. */
+	agentId?: string;
 	/** Есть ли RPC-путь отмены (abort_bash). */
 	cancellable?: boolean;
 	updatedAt?: number;
@@ -187,7 +194,16 @@ export type AssistantBlock = {
 	endedAt?: number;
 	outputTokens?: number;
 	/** Футер хода под этим ответом. */
-	metrics?: { mode: string; agent?: string; model: string; durationMs: number; outputTokens: number; contextUsed: number; contextLimit: number };
+	metrics?: {
+		mode: string;
+		agent?: string;
+		model: string;
+		durationMs: number;
+		streamMs?: number;
+		outputTokens: number;
+		contextUsed: number;
+		contextLimit: number;
+	};
 };
 
 export type MetricsBlock = {
@@ -196,6 +212,7 @@ export type MetricsBlock = {
 	mode: string;
 	model: string;
 	durationMs: number;
+	streamMs?: number;
 	outputTokens: number;
 	contextUsed: number;
 	contextLimit: number;
@@ -212,7 +229,23 @@ export type ActivityBlock = {
 	tone: "running" | "success" | "warn" | "muted";
 };
 
-export type Block = UserBlock | ThinkingBlock | ToolBlock | AssistantBlock | MetricsBlock | NoticeBlock | ActivityBlock;
+/** Свёрнутая серия промежуточных шагов одного хода. */
+export type TurnGroupBlock = {
+	kind: "turnGroup";
+	id: string;
+	steps: Block[];
+	expanded: boolean;
+};
+
+export type Block =
+	| UserBlock
+	| ThinkingBlock
+	| ToolBlock
+	| AssistantBlock
+	| MetricsBlock
+	| NoticeBlock
+	| ActivityBlock
+	| TurnGroupBlock;
 
 export type UiState = {
 	blocks: Block[];
@@ -226,6 +259,8 @@ export type UiState = {
 	defaultToolsExpanded: boolean;
 	/** Ctrl+T: глобальный дефолт отображения тела ризонинга. */
 	defaultThinkingExpanded: boolean;
+	/** `/settings → Collapse long turns`; undefined = включено. */
+	collapseLongTurns?: boolean;
 	steering: string[];
 	followUp: string[];
 };
