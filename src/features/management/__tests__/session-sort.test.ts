@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { indexSessions } from "../services/session-store.ts";
+import { formatSessionRow, indexSessions, readSessionSummary } from "../services/session-store.ts";
 
 function writeSession(root: string, id: string, promptAt: string | undefined, created: string, title: string, mtime: number): void {
 	const bucket = join(root, "sessions", "--app--");
@@ -46,6 +46,40 @@ test("sessions: sort by last user prompt, not file mtime or last opened", () => 
 		);
 		assert.equal(sorted[0]!.lastUserPromptAt, Date.parse("2026-12-02T12:00:00.000Z"));
 		assert.equal(sorted[2]!.lastUserPromptAt, undefined);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("sessions: последний промпт большого файла читается из хвоста", () => {
+	const root = mkdtempSync(join(tmpdir(), "shigma-sessions-tail-"));
+	try {
+		const bucket = join(root, "sessions", "--app--");
+		mkdirSync(bucket, { recursive: true });
+		const path = join(bucket, "large.jsonl");
+		const lines = [
+			JSON.stringify({ type: "session", id: "large", cwd: "/app", timestamp: "2026-12-01T10:00:00.000Z" }),
+			JSON.stringify({
+				type: "message",
+				timestamp: "2026-12-01T10:00:01.000Z",
+				message: { role: "user", content: [{ type: "text", text: "old prompt" }] },
+			}),
+			JSON.stringify({
+				type: "message",
+				timestamp: "2026-12-01T10:00:02.000Z",
+				message: { role: "assistant", content: [{ type: "text", text: "x".repeat(4096) }] },
+			}),
+			JSON.stringify({
+				type: "message",
+				timestamp: "2026-12-02T12:00:00.000Z",
+				message: { role: "user", content: [{ type: "text", text: "latest prompt" }] },
+			}),
+		];
+		writeFileSync(path, `${lines.join("\n")}\n`);
+		const summary = readSessionSummary(path, 512);
+		assert.ok(summary);
+		assert.equal(summary!.lastUserPromptAt, Date.parse("2026-12-02T12:00:00.000Z"));
+		assert.match(formatSessionRow(summary!).description, /2026-12-02/, "row shows last prompt time");
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

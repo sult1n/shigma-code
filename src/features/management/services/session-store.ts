@@ -233,6 +233,54 @@ export function readSessionMessages(path: string, maxBytes = 128 * 1024 * 1024):
 	return { messages, total: messages.length, warnings };
 }
 
+const USER_ROLE = /"role"\s*:\s*"user"/;
+
+/**
+ * Последний пользовательский промпт в конце большого JSONL.
+ * Префикс ограничен `maxFileBytes`, поэтому для сортировки хвост читаем
+ * с конца чанками и расширяем окно, пока не найдём `role: "user"`.
+ */
+function lastUserPromptTimestamp(path: string, size: number, fallback: number, chunk = 256 * 1024): number | undefined {
+	let fd: number | undefined;
+	try {
+		fd = openSync(path, "r");
+		const buffer = Buffer.allocUnsafe(Math.min(chunk, size));
+		let end = size;
+		while (end > 0) {
+			const start = Math.max(0, end - Math.min(chunk, size));
+			const length = end - start;
+			readSync(fd, buffer, 0, length, start);
+			// Границу чанка считаем началом строки только если перед ней был `\n`.
+			let first = 0;
+			if (start > 0) {
+				const previous = Buffer.allocUnsafe(1);
+				readSync(fd, previous, 0, 1, start - 1);
+				first = previous[0] === 0x0a ? 0 : 1;
+			}
+			const lines = buffer.toString("utf8", 0, length).split("\n");
+			for (let index = lines.length - 1; index >= first; index -= 1) {
+				const line = lines[index]!.trim();
+				if (!line || !USER_ROLE.test(line)) continue;
+				try {
+					const record = JSON.parse(line) as Record<string, unknown>;
+					if (record.type !== "message") continue;
+					const message = (record.message ?? {}) as Record<string, unknown>;
+					if (message.role !== "user") continue;
+					return timestampOf(record.timestamp ?? message.timestamp, fallback);
+				} catch {
+					// битая строка не решает сортировку
+				}
+			}
+			end = start;
+		}
+		return undefined;
+	} catch {
+		return undefined;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
+}
+
 /** Разбор одного файла сессии. Битые/чужие файлы возвращают undefined. */
 export function readSessionSummary(path: string, maxFileBytes = 4 * 1024 * 1024): SessionSummary | undefined {
 	let stat;
@@ -326,6 +374,12 @@ export function readSessionSummary(path: string, maxFileBytes = 4 * 1024 * 1024)
 	if (typeof header.title === "string" && header.title.trim()) title = title || header.title.trim();
 	if (start === 0 && messageCount === 0 && !title) return undefined;
 
+	// Файл больше лимита: последний промпт ищем в хвосте, а не в префиксе.
+	if (stat.size > maxFileBytes) {
+		const tailPrompt = lastUserPromptTimestamp(path, stat.size, stat.mtimeMs);
+		if (tailPrompt !== undefined) lastUserPromptAt = tailPrompt;
+	}
+
 	const createdAt = timestampOf(header.timestamp, stat.mtimeMs);
 	return {
 		path,
@@ -417,7 +471,8 @@ export function findSession(sessions: readonly SessionSummary[], idOrPath: strin
 /** Компактная подпись строки сессии для пикера. */
 export function formatSessionRow(summary: SessionSummary): { title: string; description: string } {
 	const stamp = (() => {
-		const date = new Date(summary.timestamp);
+		// В списке видно время последнего промпта: по нему же и отсортировано.
+		const date = new Date(summary.lastUserPromptAt ?? summary.timestamp);
 		if (Number.isNaN(date.getTime())) return summary.timestamp;
 		const pad = (n: number) => String(n).padStart(2, "0");
 		return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;

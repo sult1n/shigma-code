@@ -40,7 +40,11 @@ export type SessionPickerModalOptions = {
 function previewSession(item: PickerItem): PreviewData | undefined {
 	const session = item.payload as SessionSummary | undefined;
 	if (!session || typeof session.path !== "string" || typeof session.cwd !== "string") return undefined;
-	const date = session.timestamp ? session.timestamp.replace("T", " ").replace(/\..*$/, "Z") : new Date(session.modified).toISOString();
+	const date = session.lastUserPromptAt !== undefined
+		? new Date(session.lastUserPromptAt).toISOString().replace("T", " ").replace(/\..*$/, "Z")
+		: session.timestamp
+			? session.timestamp.replace("T", " ").replace(/\..*$/, "Z")
+			: new Date(session.modified).toISOString();
 	const prompt = session.prompt ?? session.preview;
 	const lines: PreviewData["lines"] = [
 		{ key: "Model", value: session.model ?? "—" },
