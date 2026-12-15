@@ -76,6 +76,40 @@ function str(args: Record<string, unknown>, ...keys: string[]): string | undefin
 	return undefined;
 }
 
+/** Пути из payload'ов edit, где файл задан не отдельным `path`, а заголовком патча. */
+function editInputPaths(input: string): string[] {
+	const paths: string[] = [];
+	const magic: string[] = [];
+	let fenced = false;
+	for (const line of input.replace(/\r\n/g, "\n").split("\n")) {
+		const patch = /^\*\*\* (?:Update|Add|Delete) File:\s*(.+?)\s*$/.exec(line);
+		const sloppy = /^@@:open\s+(.+?)\s*$/.exec(line);
+		// hashline: `[path#TAG]`, TAG — ровно 4 hex-символа.
+		const hashline = /^\[([^\]]+?)(?:#[0-9A-Fa-f]{4})?\]\s*$/.exec(line);
+		const path = (patch?.[1] ?? sloppy?.[1] ?? hashline?.[1])?.split("\t")[0];
+		if (path && !paths.includes(path)) paths.push(path);
+		// magic: `# path`, но только вне code fence.
+		if (/^\s*```/.test(line)) fenced = !fenced;
+		else if (!fenced) {
+			const header = /^# +(\S.*?)\s*$/.exec(line);
+			if (header?.[1] && !magic.includes(header[1])) magic.push(header[1]);
+		}
+	}
+	return paths.length > 0 ? paths : magic;
+}
+
+/** Имя файла для `Edited`: args.path, заголовок patch/hashline или details.path. */
+function editPath(args: Record<string, unknown>, details: unknown): { path: string; extra: number } | undefined {
+	const direct = str(args, "path", "file_path", "file");
+	if (direct) return { path: direct, extra: 0 };
+	const input = str(args, "input", "patch");
+	const paths = input ? editInputPaths(input) : [];
+	const record = details && typeof details === "object" ? (details as Record<string, unknown>) : undefined;
+	const fallback = record ? str(record, "path", "file_path", "file", "resolvedPath") : undefined;
+	if (fallback) return { path: fallback, extra: Math.max(0, paths.length - 1) };
+	return paths[0] ? { path: paths[0], extra: paths.length - 1 } : undefined;
+}
+
 type DiffStat = { added: number; removed: number };
 
 /** Строка diff из omp: `<prefix><line>|text`, prefix = " ", "-", "+". */
@@ -328,12 +362,14 @@ export function summarizeTool(
 		return { label: `Read ${path}${lineRange(a) ?? ""}`, kind: "read" };
 	}
 
-	if (tool === "edit" || tool === "write" || tool === "multiedit") {
-		const path = shortenHome(str(a, "path", "file_path", "file") ?? "?");
+	if (tool === "edit" || tool === "edited" || tool === "write" || tool === "multiedit" || tool === "apply_patch") {
+		const path = editPath(a, details);
+		const name = path ? shortenHome(path.path) : "?";
+		const more = path && path.extra > 0 ? ` (+${path.extra} more)` : "";
 		const stats = tool === "write" ? writeStat(a, details) : diffStat(details);
 		const statText = stats ? ` (+${stats.added} -${stats.removed})` : "";
 		const verb = tool === "write" ? "Wrote" : "Edited";
-		return { label: `${verb} ${path}${statText}`, kind: "edit" };
+		return { label: `${verb} ${name}${more}${statText}`, kind: "edit" };
 	}
 
 	if (tool === "bash" || tool === "shell" || tool === "powershell" || tool === "exec") {

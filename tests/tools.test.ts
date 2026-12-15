@@ -75,6 +75,31 @@ test("Edit по реальной схеме omp (old_string/new_string) пока
 	assert.equal(summary.label, "Edited /tmp/a.txt (+1 -1)");
 });
 
+test("Edit: путь берётся из apply_patch, sloppy и hashline payload", () => {
+	const patch = summarizeTool(
+		"edit",
+		{ input: "*** Begin Patch\n*** Update File: src/app.py\n@@\n-print(1)\n+print(2)\n*** End Patch" },
+		undefined,
+	);
+	assert.equal(patch.label, "Edited src/app.py");
+
+	const sloppy = summarizeTool("edited", { input: "@@:open src/a.ts\n@@:find\nold\n@@:rep\nnew" }, undefined);
+	assert.equal(sloppy.label, "Edited src/a.ts");
+
+	const hashline = summarizeTool("edit", { input: "*** Begin Patch\n[src/b.ts#A1B2]\nPUT 1.=1:\n+next\n*** End Patch" }, undefined);
+	assert.equal(hashline.label, "Edited src/b.ts");
+
+	const magic = summarizeTool("edit", { input: "# src/c.ts\n- Переименуй x в y." }, undefined);
+	assert.equal(magic.label, "Edited src/c.ts");
+
+	const multi = summarizeTool(
+		"edit",
+		{ input: "*** Begin Patch\n*** Update File: a.ts\n*** Add File: b.ts\n*** End Patch" },
+		{ path: "a.ts" },
+	);
+	assert.equal(multi.label, "Edited a.ts (+1 more)");
+});
+
 test("Write без diff показывает содержимое как добавленное", () => {
 	const summary = summarizeTool(
 		"write",
