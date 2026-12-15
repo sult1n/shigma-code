@@ -13,6 +13,7 @@ const BUILTINS: readonly Builtin[] = [
 	{ name: "tree", description: "session tree and rollback" },
 	{ name: "prompts", aliases: ["rewind"], description: "your prompts, R to rewind" },
 	{ name: "mcp", description: "MCP servers: status, toggle, restart" },
+	{ name: "skills", description: "skills: search, install, update, learned" },
 	{ name: "theme", description: "switch theme: /theme <name>" },
 	{ name: "settings", description: "settings: theme, compaction, thinking" },
 	{ name: "compact", description: "compact context" },

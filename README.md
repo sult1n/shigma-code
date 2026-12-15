@@ -56,7 +56,7 @@ npm run test:live     # живой omp + модель: bash-вызов, клик
 - Диффы `edit`/`write`: из `result.details.diff` omp (` 1|…`, `-2|…`, `+2|…`) с номерами строк,
   `-` красным (`--warn`), `+` зелёным (`--success`); у `write` без diff показывается содержимое файла.
 - `/theme <name>`, `/clear`, `/help`, `/quit`; `/model` и `/models` открывают пикер моделей;
-  `/thinking [level]` меняет/циклит уровень; `/sessions`/`/resume`, `/tree`, `/mcp`, `/settings`,
+  `/thinking [level]` меняет/циклит уровень; `/sessions`/`/resume`, `/tree`, `/mcp`, `/skills`, `/settings`,
   `/fork`, `/handoff`, `/export` — модалки и RPC-команды модуля `features/management`.
 - **Автокомплит `/`**: как только ввод начинается с `/`, над композером появляется список команд
   (встроенные + динамический каталог `available_commands_update`/`get_available_commands`: скиллы,
@@ -66,6 +66,8 @@ npm run test:live     # живой omp + модель: bash-вызов, клик
 - **`/sessions`**: реальные JSONL-сессии (`prompt · model · N msgs`), Enter переключает сессию и
   перезагружает ленту через `get_messages`; `d` + `y` удаляет файл сессии (активную — с переходом
   на соседнюю или новую).
+- **`/skills`**: `search`, `install`, `installed`, `update`, `uninstall`, `learned`, `forget`;
+  команды выполняются через `omp skill` и показываются в отдельной шторке.
 - **`/models`**: `a` добавляет пользовательскую модель в `models.yml` (provider, id, baseUrl,
   key/env/!command, contextWindow, reasoning), `d` + `y` удаляет её; RPC-воркер перезапускается
   на том же `sessionFile`.

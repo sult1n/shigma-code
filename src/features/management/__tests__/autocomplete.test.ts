@@ -39,7 +39,7 @@ test("fuzzy: subsequence, границы слов и регистр", () => {
 test("каталог: все слэш-команды и алиасы, которые обещает README", () => {
 	const expected = [
 		"model", "models", "switch", "thinking", "sessions", "resume", "name", "new", "fork", "tree",
-		"prompts", "rewind", "mcp", "theme", "settings", "compact", "handoff", "export",
+		"prompts", "rewind", "mcp", "skills", "theme", "settings", "compact", "handoff", "export",
 		"clear", "copy", "find", "logs", "help", "quit", "exit",
 	];
 	const names = new Set(builtinCatalog().map((command) => command.name));

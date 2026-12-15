@@ -17,6 +17,7 @@ import { ExtensionDialogModal } from "./ui/extension-dialog.ts";
 import { McpModal, type McpReconnectResult } from "./ui/mcp-modal.ts";
 import { ModelPickerModal } from "./ui/model-picker.ts";
 import { SessionPickerModal } from "./ui/session-picker.ts";
+import { SkillsOutputModal } from "./ui/skills-output.ts";
 import { SettingsModal } from "./ui/settings-modal.ts";
 import { TreeModal } from "./ui/tree-modal.ts";
 import {
@@ -26,10 +27,11 @@ import {
 } from "./services/autocomplete.ts";
 import { normalizeUiRequest } from "./services/extension-ui.ts";
 import type { McpConfigPaths } from "./services/mcp-manager.ts";
+import { SKILLS_USAGE, SkillManager, type SkillReport } from "./services/skill-manager.ts";
 import type { RpcActions } from "./services/rpc-actions.ts";
 import { SettingsStore } from "./services/settings-store.ts";
 
-export type ManagementModal = "model" | "sessions" | "tree" | "mcp" | "settings" | "extension";
+export type ManagementModal = "model" | "sessions" | "tree" | "mcp" | "settings" | "skills" | "extension";
 
 /** Lifecycle `ask`/`form` для строки в ленте. */
 export type AskEvent =
@@ -69,6 +71,8 @@ export type ManagementControllerOptions = {
 	onModelsChanged?: () => Promise<void> | void;
 	/** Перезапуск RPC-воркера с сохранением сессии (см. applyMcpAndRestart). */
 	onMcpReconnect?: () => Promise<McpReconnectResult>;
+	/** После установки/удаления скиллов перечитать их в RPC-воркере. */
+	onSkillsChanged?: () => Promise<void> | void;
 };
 
 type AnyModal = {
@@ -81,6 +85,7 @@ type AnyModal = {
 export class ManagementController {
 	private readonly options: ManagementControllerOptions;
 	private readonly actions: RpcActions;
+	private readonly skills: SkillManager;
 	private readonly autocomplete: AutocompleteController;
 	private readonly popup: AutocompletePopup;
 	private themeValue: ThemeTokens;
@@ -97,6 +102,7 @@ export class ManagementController {
 	constructor(options: ManagementControllerOptions) {
 		this.options = options;
 		this.actions = options.actions;
+		this.skills = new SkillManager({ cwd: options.cwd });
 		this.themeValue = options.theme;
 		this.autocomplete = new AutocompleteController({ cwd: options.cwd });
 		this.popup = new AutocompletePopup(options.renderer, options.theme, {
@@ -153,6 +159,9 @@ export class ManagementController {
 				return true;
 			case "mcp":
 				this.openMcp();
+				return true;
+			case "skills":
+				this.openSkills(argument);
 				return true;
 			case "settings":
 				this.openSettings();
@@ -344,6 +353,85 @@ export class ManagementController {
 		});
 		this.modal = modal;
 		this.modalKind = "mcp";
+	}
+
+	openSkills(argument = ""): void {
+		const [verb = "", ...rest] = argument.trim().split(/\s+/).filter(Boolean);
+		const report = (title: string, task: () => Promise<SkillReport>): void => {
+			this.resetModal();
+			const modal = new SkillsOutputModal(this.options.renderer, this.themeValue, {
+				title,
+				subtitle: "Running…",
+				onClose: () => this.clearModal("skills"),
+			});
+			this.modal = modal;
+			this.modalKind = "skills";
+			void (async () => {
+				try {
+					const result = await task();
+					if (modal.isClosed) return;
+					modal.setTitle(result.title, result.ok ? undefined : "failed");
+					modal.setLines(result.lines);
+					if (result.restart) {
+						if (this.options.isGenerating?.()) {
+							modal.setBusy("Skills saved; restart after the current turn");
+						} else if (this.options.onSkillsChanged) {
+							modal.setBusy("Restarting RPC worker to reload skills…");
+							await this.options.onSkillsChanged();
+							modal.setBusy("RPC restarted; skills reloaded");
+						} else {
+							modal.setBusy("Restart the app to reload skills");
+						}
+					}
+				} catch (error) {
+					if (modal.isClosed) return;
+					const message = error instanceof Error ? error.message : String(error);
+					modal.setTitle(title, "failed");
+					modal.setLines([`Skills: ${message}`]);
+				}
+			})();
+		};
+		switch (verb) {
+			case "":
+			case "help":
+				this.showSkillsUsage();
+				return;
+			case "search":
+				report("Skills search", () => this.skills.search(rest.join(" ")));
+				return;
+			case "install":
+				report("Skills install", () => this.skills.install(rest));
+				return;
+			case "update":
+				report("Skills update", () => this.skills.update(rest));
+				return;
+			case "uninstall":
+				report("Skills uninstall", () => this.skills.uninstall(rest));
+				return;
+			case "installed":
+				report("Installed skills", () => this.skills.installed());
+				return;
+			case "learned":
+				report("Learned skills", () => this.skills.learned());
+				return;
+			case "forget":
+				report("Skills forget", async () => this.skills.forget(rest[0] ?? ""));
+				return;
+			default:
+				this.showSkillsUsage(`Unknown /skills subcommand: ${verb}`);
+		}
+	}
+
+	private showSkillsUsage(status?: string): void {
+		this.resetModal();
+		const modal = new SkillsOutputModal(this.options.renderer, this.themeValue, {
+			title: "Skills",
+			subtitle: status,
+			lines: SKILLS_USAGE.split("\n"),
+			onClose: () => this.clearModal("skills"),
+		});
+		this.modal = modal;
+		this.modalKind = "skills";
 	}
 
 	openSettings(): void {

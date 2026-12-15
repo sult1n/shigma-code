@@ -431,6 +431,9 @@ async function main(): Promise<void> {
 						snapshot: readMcpSnapshot(resolveMcpPaths({ cwd: args.cwd })),
 						activeCount: readMcpSnapshot(resolveMcpPaths({ cwd: args.cwd })).activeCount,
 					},
+		onSkillsChanged: async () => {
+			await watchdog?.restart();
+		},
 	});
 	let modelPicker: ModelPickerModal | undefined;
 	let logs: LogsModal | undefined;
@@ -1022,6 +1025,7 @@ async function main(): Promise<void> {
 			case "resume":
 			case "tree":
 			case "mcp":
+			case "skills":
 			case "settings":
 			case "switch":
 			case "fork":
