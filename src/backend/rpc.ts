@@ -1,6 +1,6 @@
 /**
  * OmpRpcBackend: omp --mode rpc-ui по JSONL (protocol v2).
- * Контракт сверен с docs/rpc.md из установленного пакета 19.4.0.
+ * Контракт сверен с docs/rpc.md omp 19.4.0 (pin: package.json#ompVersion).
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";

@@ -16,6 +16,19 @@ npm start -- --theme tokyo-night --cwd /path
 `omp` ищется по `$OMP_BIN`, затем `~/.local/bin/omp`, затем `PATH`.
 Модель и ключ — из конфига omp (`~/.omp/agent/models.json`).
 
+## Версия omp
+
+RPC-контракт закреплён на **omp 19.4.0** — это поле `ompVersion` в `package.json`.
+Проверка установленной версии:
+
+```bash
+npm run check:omp
+```
+
+Скрипт читает `ompVersion`, берёт `$OMP_BIN` / `~/.local/bin/omp` / `omp` и падает
+при несовпадении. Обновление версии — осознанное изменение: поднять `ompVersion`,
+сверить `docs/rpc.md`, прогнать `npm run typecheck`, `npm test` и `npm run test:live`.
+
 ## Тесты
 
 ```bash
