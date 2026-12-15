@@ -4,6 +4,7 @@
  */
 import type { Block, SessionState, ThinkingBlock, ToolBlock } from "../../../state/types.ts";
 import { truncateToolOutput } from "../../resilience/stream-sanitizer.ts";
+import { compactToolDetails } from "../../../state/details.ts";
 
 type Rec = Record<string, unknown>;
 
@@ -70,7 +71,7 @@ export function blocksFromHistory(messages: readonly unknown[], context: History
 			if (target) {
 				target.status = status;
 				target.output = output;
-				target.details = details;
+				target.details = compactToolDetails(details);
 			} else {
 				const block: ToolBlock = {
 					kind: "tool",
@@ -79,7 +80,7 @@ export function blocksFromHistory(messages: readonly unknown[], context: History
 					args: {},
 					status,
 					output,
-					details,
+					details: compactToolDetails(details),
 					expanded: false,
 				};
 				blocks.push(block);

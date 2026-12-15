@@ -12,8 +12,8 @@
 		"shigma-code": "./src/main.ts"
 	},
 	"scripts": {
-		"start": "node --experimental-ffi --experimental-strip-types src/main.ts",
-		"mock": "node --experimental-ffi --experimental-strip-types src/main.ts --mock",
+		"start": "node --optimize-for-size --expose-gc --experimental-ffi --experimental-strip-types src/main.ts",
+		"mock": "node --optimize-for-size --expose-gc --experimental-ffi --experimental-strip-types src/main.ts --mock",
 		"test": "node --test --test-concurrency=1 \"tests/**/*.test.ts\" \"src/**/__tests__/*.test.ts\"",
 		"bench": "node --experimental-strip-types scripts/bench-render.ts",
 		"typecheck": "tsc --noEmit",

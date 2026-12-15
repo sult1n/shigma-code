@@ -1137,6 +1137,12 @@ export class OmpRpcBackend implements Backend {
 				...(settledAt !== undefined ? { finishedAt: settledAt } : {}),
 			},
 		});
+		// Завершённые джобы уже ушли в UiState; держать их snapshot в воркере
+		// незачем — на длинной сессии это копило команды и output.
+		if (status !== "running") {
+			this.jobs.delete(id);
+			this.jobStarts.delete(id);
+		}
 	}
 
 	/** `wait` и `async-result` присылают `details.jobs[]` — обновляем статус каждой. */
@@ -1329,6 +1335,7 @@ export class OmpRpcBackend implements Backend {
 				...(logs.length > 0 ? { logs } : {}),
 			},
 		});
+		if (status !== "running") this.subagents.delete(id);
 	}
 
 	private handleUiRequest(frame: Frame): void {

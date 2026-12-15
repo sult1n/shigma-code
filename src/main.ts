@@ -576,6 +576,7 @@ async function main(): Promise<void> {
 		syncSearch();
 		app.setState(state);
 		app.scrollToEnd();
+		trimHeap();
 		const title = summary ? summary.title || summary.preview || summary.id.slice(0, 8) : "New session started";
 		app.setNotice(usedDisk ? `Session: ${title} · history from disk` : `Session: ${title}`);
 	}
@@ -589,6 +590,19 @@ async function main(): Promise<void> {
 			app.requestRender();
 		},
 	});
+
+	/** После загрузки большого JSONL освобождаем временные message-объекты. */
+	function trimHeap(): void {
+		const gc = (globalThis as { gc?: () => void }).gc;
+		if (!gc) return;
+		// Два прохода после возврата из loadSession: первый освобождает
+		// разобранные message-объекты, второй — уже осиротевшие строки.
+		setTimeout(() => {
+			gc();
+			gc();
+		}, 0);
+		setTimeout(gc, 250);
+	}
 
 	/** Поиск видит и шаги внутри свёрнутых групп. */
 	function syncSearch(): void {

@@ -1,6 +1,7 @@
 /** Чистый редьюсер: события бэкенда → блоки транскрипта. Без I/O и таймеров. */
 import type { ActivityBlock, BackendEvent, Block, JobInfo, SubagentInfo, ToolBlock, UiState } from "./types.ts";
 import { collapseCompletedTurns, flattenTurnGroups } from "./turn-groups.ts";
+import { compactToolDetails } from "./details.ts";
 
 export const initialState = (): UiState => ({
 	blocks: [],
@@ -168,7 +169,7 @@ export function applyEvent(state: UiState, event: BackendEvent): UiState {
 				...(block as ToolBlock),
 				status: event.ok ? "ok" : "error",
 				output: event.output,
-				details: event.details,
+				details: compactToolDetails(event.details),
 				durationMs: event.durationMs,
 			}));
 
@@ -338,9 +339,9 @@ export function settleRunningJobs(state: UiState, at: number = Date.now()): UiSt
 	return changed ? { ...state, jobs } : state;
 }
 
-/** Убрать завершённые bg-джобы, чтобы вкладка `● N bg job` не висела фантомом. */
+/** Убрать завершённые джобы: их snapshot уже не нужен ни вкладке, ни UiState. */
 export function pruneFinishedJobs(state: UiState): UiState {
-	const jobs = state.jobs.filter((job) => job.status === "running" || job.type === "task");
+	const jobs = state.jobs.filter((job) => job.status === "running");
 	return jobs.length === state.jobs.length ? state : { ...state, jobs };
 }
 
