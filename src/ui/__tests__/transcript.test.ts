@@ -218,6 +218,27 @@ test("ask: раскрытие показывает вопрос, ответ и n
 	assert.match(text, /note: rotate weekly/);
 });
 
+test("ask form: ответ из formAnswers показывается без кавычек", () => {
+	const lines = buildTranscriptLines(
+		state([
+			{
+				kind: "tool",
+				id: "ask:form",
+				name: "ask",
+				args: { html: "<form><input name=\"q\" type=\"text\"></form>" },
+				status: "ok",
+				output: "",
+				details: { answers: [{ name: "q", question: "Как именно?", answer: "ыыыы" }] },
+				expanded: true,
+			},
+		]),
+		colors,
+		120,
+	);
+	assert.ok(lines.some((line) => /Q Как именно\?/.test(line.text)), lines.map((line) => line.text).join("\n"));
+	assert.ok(lines.some((line) => /A ыыыы$/.test(line.text)), lines.map((line) => line.text).join("\n"));
+});
+
 test("ask: note попадает в компактную строку и в раскрытие", () => {
 	const lines = buildTranscriptLines(
 		state([

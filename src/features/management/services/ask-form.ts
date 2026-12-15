@@ -671,10 +671,12 @@ export function buildFormData(
 			continue;
 		}
 
+		const custom = customByQuestion.get(id)?.trim() ?? "";
 		if (question.multi) {
 			const values = selected
 				.filter((value) => value !== "")
 				.map((value) => selectedValue(question, value));
+			if (custom) values.push(custom);
 			const unique = [...new Set(values)];
 			if (unique.length === 0) continue;
 			putValue(data, id, unique);
@@ -682,8 +684,11 @@ export function buildFormData(
 		}
 
 		const raw = selected[0];
-		if (raw === undefined || raw === "") continue;
-		putValue(data, id, selectedValue(question, raw));
+		// «Other» у radio/select приходит в customByQuestion и заменяет выбор,
+		// как choiceValue() в omp. Иначе ответ пользователя терялся.
+		const value = custom || (raw === undefined || raw === "" ? "" : selectedValue(question, raw));
+		if (!value) continue;
+		putValue(data, id, value);
 	}
 	return data;
 }

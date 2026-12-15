@@ -306,6 +306,31 @@ test("buildFormData: single, multi, text, booldeck and empty controls", () => {
 	});
 });
 
+test("buildFormData: Other-текст не теряется у select/multi", () => {
+	const questions: AskFormQuestion[] = [
+		{ id: "db", question: "", multi: false, options: [{ label: "postgres", value: "postgres" }], kind: "select" },
+		{
+			id: "auth",
+			question: "",
+			multi: true,
+			options: [{ label: "password", value: "password" }],
+			kind: "select",
+		},
+	];
+	const data = buildFormData(
+		questions,
+		new Map([
+			["db", []],
+			["auth", ["password"]],
+		]),
+		new Map([
+			["db", "custom db"],
+			["auth", "custom auth"],
+		]),
+	);
+	assert.deepEqual(data, { db: "custom db", auth: ["password", "custom auth"] });
+});
+
 test("firstFormQuestion: returns the first question or undefined", () => {
 	const html = `
 		<form>

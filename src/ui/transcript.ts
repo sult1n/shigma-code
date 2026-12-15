@@ -1160,8 +1160,11 @@ function toolDetailLines(block: Extract<Block, { kind: "tool" }>, colors: ThemeC
 				const labels = Array.isArray(answer.selectedOptions)
 					? answer.selectedOptions.filter((value): value is string => typeof value === "string")
 					: [];
-				const custom = typeof answer.customInput === "string" ? answer.customInput : typeof answer.answer === "string" ? answer.answer : "";
-				const value = [...labels, custom ? `"${custom}"` : ""].filter(Boolean).join(", ") || "(no answer)";
+				const custom = typeof answer.customInput === "string" ? answer.customInput : "";
+				// formAnswers уже отдаёт готовый текст (`Other: ...`, значение option)
+				// и не нуждается в кавычках вокруг всего ответа.
+				const direct = typeof answer.answer === "string" ? answer.answer : "";
+				const value = direct || [...labels, custom ? `"${custom}"` : ""].filter(Boolean).join(", ") || "(no answer)";
 				row(undefined, "A ", value, colors.success);
 				const note = id && typeof notes[id] === "string" ? String(notes[id]) : "";
 				if (note) row(undefined, "note: ", note, colors.muted);

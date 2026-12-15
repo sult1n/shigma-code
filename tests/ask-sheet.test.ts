@@ -155,6 +155,22 @@ test("ask form: HTML radio group renders and answers with control data", { timeo
 	});
 });
 
+test("ask form: Other-текст уходит в data, а не теряется", { timeout: 90_000 }, async () => {
+	await withAsk("tool", 120, 36, async (app, log) => {
+		await app.waitForText("Which database", 20_000);
+		await sleep(150);
+		// Postgres отмечен по умолчанию; SQLite → Other.
+		await app.key("down");
+		await app.key("down");
+		await app.key("enter");
+		await app.waitForText("Type custom answer", 5_000);
+		await app.type("ыыыы");
+		await app.key("enter");
+		const response = await waitForResponse(log);
+		assert.deepEqual(response.data, { db: "ыыыы" });
+	});
+});
+
 test("ask Other: custom input is sent as customInput and Esc returns to list", { timeout: 90_000 }, async () => {
 	await withAsk("single", 120, 36, async (app, log) => {
 		await app.waitForText("Esc skip", 20_000);
