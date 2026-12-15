@@ -93,6 +93,9 @@ test("контекст футера подтягивается к get_state, ч�
 	const synced = syncLatestMetricsContext(state, 212_000, 1_049_000);
 	assert.equal(synced.blocks[0]!.kind === "assistant" ? synced.blocks[0]!.metrics?.contextUsed : undefined, 212_000);
 	assert.equal(state.blocks[0]!.kind === "assistant" ? state.blocks[0]!.metrics?.contextUsed : undefined, 9_200, "без мутации");
+	const footer = buildTranscriptLines(synced, colors, 200).find((line) => line.text.includes("└"));
+	assert.ok(footer, "footer");
+	assert.match(footer!.text, /212k \/ 1049k context/, "футер совпадает с инфобаром: " + footer!.text);
 });
 
 test("Thinking всегда в секундах: 0.9s / 1.2s / 1m 12s, без ms", () => {

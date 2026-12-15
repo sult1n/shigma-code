@@ -86,7 +86,11 @@ test("PTY resize 120x36 → 80x24 collapses split preview and refits composer", 
 		const up = await app.waitFor((lines) => {
 			if (lines.length !== 38) return false;
 			if (!lines.some((line) => line.includes("Source")) || !lines.some((line) => line.includes("Endpoint"))) return false;
-			return bottomInfo(lines).second.includes("MCP:");
+			if (!bottomInfo(lines).second.includes("MCP:")) return false;
+			// Шторка и композер перерисовываются не атомарно: ждём, пока
+			// внутренний footer-rule тоже станет шириной 130.
+			const footer = lines.findIndex((line) => line.includes("↑/↓"));
+			return footer > 0 && ruleWidth(lines[footer - 1] ?? "") === 130 && lines.some((line) => isRule(line) && ruleWidth(line) === 130);
 		}, 20_000);
 		await waitForSize(app, 130, 38);
 

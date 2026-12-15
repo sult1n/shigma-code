@@ -542,7 +542,7 @@ async function main(): Promise<void> {
 			}
 		}
 
-		const snapshot = await statePromise;
+		const earlySnapshot = await statePromise;
 		if (failure && !usedDisk) {
 			for (const warning of warnings) {
 				watchdogLog.push("warn", `history: ${warning}`);
@@ -552,6 +552,10 @@ async function main(): Promise<void> {
 			app.setNotice(`Session load failed: ${message}`);
 			return;
 		}
+
+		// История могла грузиться секундами; берём контекст уже после неё,
+		// а earlySnapshot оставляем запасным вариантом для занятого RPC.
+		const snapshot = (await actions.getState().catch(() => undefined)) ?? earlySnapshot;
 
 		for (const warning of warnings) {
 			watchdogLog.push("warn", `history: ${warning}`);
@@ -573,6 +577,11 @@ async function main(): Promise<void> {
 			session,
 			blocks,
 		});
+		// Футер истории берёт контекст из usage последнего ответа, а инфобар —
+		// из get_state. Синхронизируем их, иначе 525.8k и 526.0k расходятся.
+		if (typeof session.contextUsed === "number") {
+			state = syncLatestMetricsContext(state, session.contextUsed, session.contextWindow);
+		}
 		syncSearch();
 		app.setState(state);
 		app.scrollToEnd();
@@ -1861,6 +1870,9 @@ async function main(): Promise<void> {
 							const mapped = sessionStateFromSnapshot(snapshot, args.cwd);
 							if (after === undefined) after = mapped.contextUsed;
 							state = { ...state, session: { ...state.session, ...mapped } };
+							if (typeof state.session.contextUsed === "number") {
+								state = syncLatestMetricsContext(state, state.session.contextUsed, state.session.contextWindow);
+							}
 						} catch {
 							// backend уже сам запросил get_state после события
 						}
