@@ -12,6 +12,8 @@ export type GenerationPhase = {
 
 export type GenerationLineOptions = {
 	frame: number;
+	/** Фаза бегущего блика; по умолчанию совпадает с frame. */
+	shimmerFrame?: number;
 	action: string;
 	startedAt: number;
 	now: number;
@@ -49,6 +51,79 @@ function spinnerFrame(frame: number): string {
 	return SPINNER_FRAMES[index] ?? SPINNER_FRAMES[0];
 }
 
+/** Роль сегмента Gen Bar: UI красит spinner/highlight акцентом, normal — muted. */
+export type GenerationSegmentRole = "spinner" | "normal" | "highlight";
+
+export type GenerationSegment = {
+	text: string;
+	role: GenerationSegmentRole;
+};
+
+const SHIMMER_WIDTH = 3;
+
+function shimmerSegments(text: string, phase: number): GenerationSegment[] {
+	const chars = Array.from(text);
+	if (chars.length === 0) return [];
+	const period = chars.length + SHIMMER_WIDTH;
+	const raw = Number.isFinite(phase) ? Math.trunc(phase) : 0;
+	const offset = ((raw % period) + period) % period - SHIMMER_WIDTH;
+	const segments: GenerationSegment[] = [];
+	let currentRole: GenerationSegmentRole | undefined;
+	let buffer = "";
+	const flush = (): void => {
+		if (!buffer || !currentRole) return;
+		segments.push({ text: buffer, role: currentRole });
+		buffer = "";
+	};
+	for (let index = 0; index < chars.length; index += 1) {
+		const role: GenerationSegmentRole =
+			index >= offset && index < offset + SHIMMER_WIDTH ? "highlight" : "normal";
+		if (role !== currentRole) {
+			flush();
+			currentRole = role;
+		}
+		buffer += chars[index]!;
+	}
+	flush();
+	return segments;
+}
+
+/**
+ * Разбивка живой строки на цветовые сегменты. Текст совпадает с
+ * formatGenerationLine, а highlight — бегущее окно в 3 буквы по слову статуса.
+ */
+export function generationLineSegments(opts: GenerationLineOptions): GenerationSegment[] {
+	const spinner: GenerationSegment = { text: spinnerFrame(opts.frame), role: "spinner" };
+	const space: GenerationSegment = { text: " ", role: "normal" };
+	if (opts.stalledMs !== undefined) {
+		const silence = Math.max(1, Math.round(opts.stalledMs / 1000));
+		return [spinner, space, { text: `Stalled (no tokens for ${silence}s) · esc to cancel`, role: "normal" }];
+	}
+	const elapsedMs = opts.now - (opts.retry?.startedAt ?? opts.startedAt);
+	const seconds = Number.isFinite(elapsedMs) ? Math.floor(Math.max(0, elapsedMs) / 1000) : 0;
+	const phase = opts.shimmerFrame ?? opts.frame;
+	if (opts.retry) {
+		const attempt = Number.isFinite(opts.retry.attempt) ? Math.max(1, Math.trunc(opts.retry.attempt)) : 1;
+		const max = Number.isFinite(opts.retry.maxAttempts) ? Math.max(attempt, Math.trunc(opts.retry.maxAttempts)) : attempt;
+		const error = shortRetryError(opts.retry.errorMessage);
+		const detail = error ? ` · ${error}` : "";
+		return [
+			spinner,
+			space,
+			...shimmerSegments("Retrying", phase),
+			{ text: ` (${attempt}/${max})${detail} (${seconds}s · esc to cancel)`, role: "normal" },
+		];
+	}
+	const action = opts.action.length > 0 ? opts.action : "Thinking";
+	const label = action.endsWith("...") ? action : `${action}...`;
+	return [
+		spinner,
+		space,
+		...shimmerSegments(label, phase),
+		{ text: ` (${seconds}s · ↑ ${formatTokens(opts.tokens)} tokens · esc to cancel)`, role: "normal" },
+	];
+}
+
 /** Короткий однострочный текст ошибки для Gen Bar. */
 export function shortRetryError(text: string | undefined, maxLength = 48): string {
 	const clean = String(text ?? "").replace(/\s+/g, " ").trim();
@@ -63,22 +138,9 @@ export function shortRetryError(text: string | undefined, maxLength = 48): strin
  * Многоточие не дублируется, если действие уже им заканчивается.
  */
 export function formatGenerationLine(opts: GenerationLineOptions): string {
-	if (opts.stalledMs !== undefined) {
-		const silence = Math.max(1, Math.round(opts.stalledMs / 1000));
-		return `${spinnerFrame(opts.frame)} Stalled (no tokens for ${silence}s) · esc to cancel`;
-	}
-	const elapsedMs = opts.now - (opts.retry?.startedAt ?? opts.startedAt);
-	const seconds = Number.isFinite(elapsedMs) ? Math.floor(Math.max(0, elapsedMs) / 1000) : 0;
-	if (opts.retry) {
-		const attempt = Number.isFinite(opts.retry.attempt) ? Math.max(1, Math.trunc(opts.retry.attempt)) : 1;
-		const max = Number.isFinite(opts.retry.maxAttempts) ? Math.max(attempt, Math.trunc(opts.retry.maxAttempts)) : attempt;
-		const error = shortRetryError(opts.retry.errorMessage);
-		const detail = error ? ` · ${error}` : "";
-		return `${spinnerFrame(opts.frame)} Retrying (${attempt}/${max})${detail} (${seconds}s · esc to cancel)`;
-	}
-	const action = opts.action.length > 0 ? opts.action : "Thinking";
-	const label = action.endsWith("...") ? action : `${action}...`;
-	return `${spinnerFrame(opts.frame)} ${label} (${seconds}s · ↑ ${formatTokens(opts.tokens)} tokens · esc to cancel)`;
+	return generationLineSegments(opts)
+		.map((segment) => segment.text)
+		.join("");
 }
 
 /** Грубая оценка стриминговых токенов: 4 символа на токен. */

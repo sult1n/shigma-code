@@ -30,7 +30,7 @@ import {
 	type ViewLine,
 } from "./transcript.ts";
 import { TextSelection, type SelectionSpan } from "../features/resilience/selection.ts";
-import { formatGenerationLine, type GenerationStatus } from "./generation-status.ts";
+import { generationLineSegments, type GenerationStatus } from "./generation-status.ts";
 import { withArgumentSuffix } from "./input-keymap.ts";
 import { isSheetHosted, setSheetHost } from "../features/management/ui/sheet.ts";
 
@@ -196,6 +196,7 @@ export class App {
 	private readonly handlers: AppHandlers;
 	private cwd: string;
 	private ticker?: ReturnType<typeof setInterval>;
+	private maintenanceTicker?: ReturnType<typeof setInterval>;
 	private lastThinkingTick = 0;
 	private readonly onResize = (): void => this.handleResize();
 
@@ -223,6 +224,8 @@ export class App {
 	// ── живая строка генерации ───────────────────────────────────────────────
 	private generation?: GenerationStatus;
 	private generationFrame = 0;
+	private generationShimmer = 0;
+	private generationRenderKey = "";
 
 	constructor(renderer: CliRenderer, theme: Theme, info: AppInfo, handlers: AppHandlers) {
 		this.renderer = renderer;
@@ -476,17 +479,21 @@ export class App {
 		this.syncComposerHeight();
 		this.renderComposerRule();
 		this.renderTranscript();
-		// Живой спиннер/таймер: 100ms — только строка Gen Bar. Лента,
-		// скролл и окно виртуализации на этом тике не пересчитываются.
+		// Gen Bar: 80ms (~12.5 FPS) двигает только спиннер/блик строки генерации.
+		// ScrollBox, блоки ленты и остальные панели на этом тике не трогаются.
 		this.ticker = setInterval(() => {
+			if (!this.generation) return;
+			this.renderGeneration(Date.now(), true);
+		}, 80);
+		// Медленные служебные обновления (инспектор, заголовки Thinking, шторка).
+		this.maintenanceTicker = setInterval(() => {
 			this.syncSheetOpen();
 			const now = Date.now();
-			if (this.generation) this.renderGeneration(now, true);
 			if (now - this.lastInspectorTick >= 1000 && this.inspectorAttached) {
 				this.lastInspectorTick = now;
 				this.renderInspector();
 			}
-			if (now - this.lastThinkingTick >= 1000 && this.hasRunningThinking() && !this.selection.active) {
+			if (now - this.lastThinkingTick >= 100 && this.hasRunningThinking() && !this.selection.active) {
 				this.lastThinkingTick = now;
 				// Обновляем только текстовые узлы заголовков Thinking, не
 				// пересобирая весь transcript (иначе 4-минутный ход = утечка).
@@ -494,6 +501,7 @@ export class App {
 			}
 		}, 100);
 		void this.ticker;
+		void this.maintenanceTicker;
 	}
 
 	/** Прокрутить ленту к блоку (Enter в /prompts). */
@@ -954,6 +962,7 @@ export class App {
 
 	setTheme(theme: Theme): void {
 		this.themeValue = theme;
+		this.generationRenderKey = "";
 		this.selectedBg = theme.colors.accent;
 		this.selectedFg = theme.colors.bg;
 		const t = theme.colors;
@@ -1047,27 +1056,35 @@ export class App {
 
 	/** Живая строка над композером; undefined — скрыть. */
 	setGeneration(status: GenerationStatus | undefined): void {
+		const wasVisible = this.generation !== undefined;
 		this.generation = status;
 		if (!status) {
 			this.generationRow.height = 0;
 			this.generationText.content = "";
-			this.syncShortHistoryToViewport();
+			this.generationRenderKey = "";
+			if (wasVisible) this.syncShortHistoryToViewport();
 			this.renderer.requestRender?.();
 			return;
 		}
-		this.generationRow.height = 1;
-		this.syncShortHistoryToViewport();
+		if (!wasVisible || this.generationRow.height !== 1) {
+			this.generationRow.height = 1;
+			this.syncShortHistoryToViewport();
+		}
 		this.renderGeneration(Date.now(), false);
 	}
 
 	private renderGeneration(now: number, advanceFrame: boolean): void {
 		const status = this.generation;
 		if (!status) return;
-		// Кадр спиннера двигает только 100ms-тикер. Обновления токенов из
-		// стрима меняют текст Gen Bar, но не крутят спиннер рывками.
-		if (advanceFrame) this.generationFrame = (this.generationFrame + 1) % 10;
-		const line = formatGenerationLine({
+		// Кадр спиннера и блик двигает только 80ms-тикер. Стриминговые
+		// обновления меняют текст/токены, но не дёргают анимацию рывками.
+		if (advanceFrame) {
+			this.generationFrame = (this.generationFrame + 1) % 10;
+			this.generationShimmer = (this.generationShimmer + 1) % 1_000_000;
+		}
+		const segments = generationLineSegments({
 			frame: this.generationFrame,
+			shimmerFrame: this.generationShimmer,
 			action: status.action,
 			startedAt: status.startedAt,
 			now,
@@ -1075,16 +1092,27 @@ export class App {
 			retry: status.retry,
 			stalledMs: status.stalledMs,
 		});
-		// `<spinner> <Action>... (...)` — спиннер акцентом, остальное muted.
-		// Зависший стрим подсвечивается целиком warn-цветом.
+		const lineLength = segments.reduce((sum, segment) => sum + segment.text.length, 0);
 		const width = Math.max(1, this.renderer.width - 2);
-		const padded = line.length < width ? `${line}${" ".repeat(width - line.length)}` : line;
-		const spinner = padded.slice(0, 1);
+		const padded = Math.max(0, width - lineLength);
 		const warn = status.stalledMs !== undefined;
-		this.generationText.content = styled([
-			{ text: spinner, fg: warn ? this.themeValue.colors.warn : this.themeValue.colors.accent },
-			{ text: padded.slice(1), fg: warn ? this.themeValue.colors.warn : this.themeValue.colors.muted },
-		]);
+		const key = `${warn ? 1 : 0}:${width}:${segments.map((segment) => `${segment.role}:${segment.text}`).join("\u0000")}`;
+		// setGeneration приходит на каждый стриминговый чанк; без этого кэша
+		// одинаковые кадры переписывали бы TextRenderable и рендерили лишний раз.
+		if (key === this.generationRenderKey) return;
+		this.generationRenderKey = key;
+		const colors = this.themeValue.colors;
+		const parts = segments.map((segment) => ({
+			text: segment.text,
+			fg: warn
+				? colors.warn
+				: segment.role === "spinner" || segment.role === "highlight"
+					? colors.accent
+					: colors.muted,
+			...(segment.role === "highlight" && !warn ? { bold: true } : {}),
+		}));
+		if (padded > 0) parts.push({ text: " ".repeat(padded), fg: warn ? colors.warn : colors.muted });
+		this.generationText.content = styled(parts);
 		this.renderer.requestRender?.();
 	}
 
@@ -1233,9 +1261,10 @@ export class App {
 
 	destroy(): void {
 		this.renderer.off("resize", this.onResize);
-		if (this.ticker) clearInterval(this.ticker);
-		if (this.inspectorTimer) clearTimeout(this.inspectorTimer);
-		if (this.noticeTimer) clearTimeout(this.noticeTimer);
+		clearInterval(this.ticker);
+		clearInterval(this.maintenanceTicker);
+		clearTimeout(this.inspectorTimer);
+		clearTimeout(this.noticeTimer);
 		setSheetHost(undefined);
 	}
 

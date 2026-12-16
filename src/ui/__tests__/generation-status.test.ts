@@ -4,6 +4,7 @@ import {
 	SPINNER_FRAMES,
 	estimateStreamTokens,
 	formatGenerationLine,
+	generationLineSegments,
 	shortRetryError,
 	statusPhase,
 } from "../generation-status.ts";
@@ -74,6 +75,30 @@ test("formatGenerationLine: auto-retry показывает попытку и о
 		}),
 		"⠋ Retrying (2/3) (0s · esc to cancel)",
 	);
+});
+
+test("generationLineSegments: бегущий блик 3 буквы сдвигается по слову статуса", () => {
+	const highlight = (shimmerFrame: number): string =>
+		generationLineSegments({
+			frame: 0,
+			shimmerFrame,
+			action: "Thinking",
+			startedAt: 0,
+			now: 0,
+			tokens: 0,
+		})
+			.filter((segment) => segment.role === "highlight")
+			.map((segment) => segment.text)
+			.join("");
+	assert.equal(highlight(3), "Thi");
+	assert.equal(highlight(4), "hin");
+	assert.equal(highlight(5), "ink");
+	const segments = generationLineSegments({ frame: 0, shimmerFrame: 4, action: "Generating", startedAt: 0, now: 0, tokens: 0 });
+	assert.equal(
+		segments.map((segment) => segment.text).join(""),
+		"⠋ Generating... (0s · ↑ 0 tokens · esc to cancel)",
+	);
+	assert.equal(segments[0]?.role, "spinner");
 });
 
 test("shortRetryError: одна строка и обрезка длинного текста", () => {
