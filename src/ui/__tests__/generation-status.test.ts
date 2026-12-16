@@ -77,8 +77,8 @@ test("formatGenerationLine: auto-retry показывает попытку и о
 	);
 });
 
-test("generationLineSegments: бегущий блик 3 буквы сдвигается по слову статуса", () => {
-	const highlight = (shimmerFrame: number): string =>
+test("generationLineSegments: 5-символьная градиентная волна движется по статусу", () => {
+	const roles = (shimmerFrame: number): Array<{ text: string; role: string }> =>
 		generationLineSegments({
 			frame: 0,
 			shimmerFrame,
@@ -86,13 +86,19 @@ test("generationLineSegments: бегущий блик 3 буквы сдвига�
 			startedAt: 0,
 			now: 0,
 			tokens: 0,
-		})
-			.filter((segment) => segment.role === "highlight")
+		}).map((segment) => ({ text: segment.text, role: segment.role }));
+	const peak = (shimmerFrame: number): string =>
+		roles(shimmerFrame)
+			.filter((segment) => segment.role === "peak")
 			.map((segment) => segment.text)
 			.join("");
-	assert.equal(highlight(3), "Thi");
-	assert.equal(highlight(4), "hin");
-	assert.equal(highlight(5), "ink");
+	assert.equal(peak(2), "T");
+	assert.equal(peak(3), "h");
+	assert.equal(peak(4), "i");
+	// Вокруг peak одновременно есть сильные и тусклые сегменты: мягкий градиент,
+	// а не резкая подсветка из одного цвета.
+	const waveRoles = new Set(roles(4).map((segment) => segment.role));
+	assert.ok(waveRoles.has("peak") && waveRoles.has("strong") && waveRoles.has("dim"));
 	const segments = generationLineSegments({ frame: 0, shimmerFrame: 4, action: "Generating", startedAt: 0, now: 0, tokens: 0 });
 	assert.equal(
 		segments.map((segment) => segment.text).join(""),

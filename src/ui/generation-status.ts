@@ -51,22 +51,25 @@ function spinnerFrame(frame: number): string {
 	return SPINNER_FRAMES[index] ?? SPINNER_FRAMES[0];
 }
 
-/** Роль сегмента Gen Bar: UI красит spinner/highlight акцентом, normal — muted. */
-export type GenerationSegmentRole = "spinner" | "normal" | "highlight";
+/** Роль сегмента Gen Bar: спиннер/peak — акцент, strong — fg, dim — dim, normal — muted. */
+export type GenerationSegmentRole = "spinner" | "dim" | "normal" | "strong" | "peak";
 
 export type GenerationSegment = {
 	text: string;
 	role: GenerationSegmentRole;
 };
 
-const SHIMMER_WIDTH = 3;
+const SHIMMER_WIDTH = 5;
+const SHIMMER_RADIUS = Math.floor(SHIMMER_WIDTH / 2);
 
 function shimmerSegments(text: string, phase: number): GenerationSegment[] {
 	const chars = Array.from(text);
 	if (chars.length === 0) return [];
 	const period = chars.length + SHIMMER_WIDTH;
 	const raw = Number.isFinite(phase) ? Math.trunc(phase) : 0;
-	const offset = ((raw % period) + period) % period - SHIMMER_WIDTH;
+	// Центр волны плавно входит слева, проходит слово и уходит вправо:
+	// dim → muted → fg → accent → fg → muted → dim, шириной 5 символов.
+	const center = (((raw % period) + period) % period) - SHIMMER_RADIUS;
 	const segments: GenerationSegment[] = [];
 	let currentRole: GenerationSegmentRole | undefined;
 	let buffer = "";
@@ -76,8 +79,15 @@ function shimmerSegments(text: string, phase: number): GenerationSegment[] {
 		buffer = "";
 	};
 	for (let index = 0; index < chars.length; index += 1) {
+		const distance = Math.abs(index - center);
 		const role: GenerationSegmentRole =
-			index >= offset && index < offset + SHIMMER_WIDTH ? "highlight" : "normal";
+			distance === 0
+				? "peak"
+				: distance === 1
+					? "strong"
+					: distance === 2
+						? "dim"
+						: "normal";
 		if (role !== currentRole) {
 			flush();
 			currentRole = role;

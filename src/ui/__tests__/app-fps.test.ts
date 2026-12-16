@@ -31,10 +31,10 @@ function sleep(ms: number): Promise<void> {
 }
 
 test(
-	"App real FPS: Gen Bar 12 FPS, стрим Thinking/текста без секундной задержки",
+	"App real FPS: Gen Bar ~20 FPS с gradient shimmer, стрим Thinking/текста без секундной задержки",
 	{ timeout: 15_000 },
 	async () => {
-		const { renderer, renderOnce, captureCharFrame, dispose } = await createTestRenderer({
+		const { renderer, renderOnce, captureCharFrame, captureSpans, dispose } = await createTestRenderer({
 			width: 120,
 			height: 40,
 			targetFps: 60,
@@ -50,7 +50,19 @@ test(
 			],
 			defaultThinkingExpanded: true,
 		};
-		const frameLog: Array<{ at: number; line: string; spinner?: string }> = [];
+		type SpanLine = { spans: Array<{ text: string; fg?: { buffer?: ArrayLike<number> }; attributes?: number }> };
+		const generationVisualSignature = (): string => {
+			const spans = captureSpans() as never as { lines: SpanLine[] };
+			const row = spans.lines.find((line) => line.spans.map((span) => span.text).join("").includes("esc to cancel"));
+			if (!row) return "";
+			return row.spans
+				.map((span) => {
+					const fg = span.fg?.buffer ? Array.from(span.fg.buffer).join(",") : "";
+					return `${span.text}|${fg}|${span.attributes ?? 0}`;
+				})
+				.join(";");
+		};
+		const frameLog: Array<{ at: number; line: string; visual: string; spinner?: string }> = [];
 		const sentChunks: Array<{ marker: string; sentAt: number }> = [];
 		let maxStreamLagMs = 0;
 		let observedChunks = 0;
@@ -62,7 +74,7 @@ test(
 			if (generation) {
 				const first = Array.from(generation.trimStart())[0];
 				const spinner = first && (SPINNER_FRAMES as readonly string[]).includes(first) ? first : undefined;
-				frameLog.push({ at: now, line: generation, ...(spinner ? { spinner } : {}) });
+				frameLog.push({ at: now, line: generation, visual: generationVisualSignature(), ...(spinner ? { spinner } : {}) });
 			}
 			const compact = raw.replace(/\s+/g, "");
 			for (let index = sentChunks.length - 1; index >= 0; index -= 1) {
@@ -115,13 +127,18 @@ test(
 			const measurementEnd = measurementStart + 1000;
 			const framesDuringSecond = frameLog.filter((frame) => frame.at >= measurementStart && frame.at <= measurementEnd);
 			const uniqueLines = new Set(framesDuringSecond.map((frame) => frame.line));
+			const uniqueVisual = new Set(framesDuringSecond.map((frame) => frame.visual).filter(Boolean));
 			const spinnerChars = new Set(framesDuringSecond.map((frame) => frame.spinner).filter(Boolean));
-			// Все кадры за окно 1s: проверяем, что спиннер реально крутится ~12 FPS,
-			// а не меняется раз в секунду вместе с числом секунд.
-			assert.ok(framesDuringSecond.length >= 8, `ожидалось >= 8 кадров Gen Bar за 1s, увидели ${framesDuringSecond.length}`);
+			// За окно 1s: спиннер + shimmer должны дать >= 18 уникальных
+			// визуальных кадров (при 50ms тике ожидается ~20).
+			assert.ok(framesDuringSecond.length >= 18, `ожидалось >= 18 кадров Gen Bar за 1s, увидели ${framesDuringSecond.length}`);
+			assert.ok(
+				uniqueVisual.size >= 18,
+				`ожидалось >= 18 уникальных визуальных состояний Gen Bar за 1s, увидели ${uniqueVisual.size}`,
+			);
 			assert.ok(
 				uniqueLines.size >= 8,
-				`ожидалось >= 8 уникальных состояний Gen Bar за 1s, увидели ${uniqueLines.size}: ${[...uniqueLines].join(" | ")}`,
+				`ожидалось >= 8 уникальных текстовых состояний Gen Bar за 1s, увидели ${uniqueLines.size}: ${[...uniqueLines].join(" | ")}`,
 			);
 			assert.ok(
 				spinnerChars.size >= 8,

@@ -65,6 +65,7 @@ import {
 	RingLog,
 	RpcWatchdog,
 	DiagnosticLogger,
+	TokenSmoother,
 	copyText,
 	parseCliArgs,
 	performCtrlC,
@@ -273,6 +274,7 @@ async function main(): Promise<void> {
 		maxFps: 60,
 		// synchronizedOutput оставляем "auto": msbx/PTY сам решает, безопасно ли
 		// оборачивать кадр в synchronized-update (на медленном PTY это дороже).
+		synchronizedOutput: "auto",
 		gatherStats: false,
 	});
 	rendererRef = renderer;
@@ -661,6 +663,9 @@ async function main(): Promise<void> {
 	let earlyCommandResult: Extract<BackendEvent, { type: "command_result" }> | undefined;
 	let compacting = false;
 	let lastEsc = 0;
+	/** Мгновенный сброс сглаженного буфера на abort/message_end/turn_end. */
+	let flushTokenStream: (() => void) | undefined;
+	let disposeTokenStream: (() => void) | undefined;
 
 	// ── живая строка генерации ───────────────────────────────────────────────
 	let generationActive = false;
@@ -795,6 +800,7 @@ async function main(): Promise<void> {
 		forwardingCommand = false;
 		forwardedCommandId = undefined;
 		earlyCommandResult = undefined;
+		flushTokenStream?.();
 		streamStall.reset();
 		endGeneration();
 		// Abort не гарантирует thinking_end от omp: закрываем открытые блоки
@@ -837,6 +843,7 @@ async function main(): Promise<void> {
 		forwardingCommand = false;
 		forwardedCommandId = undefined;
 		earlyCommandResult = undefined;
+		flushTokenStream?.();
 		streaming = false;
 		shellOnly = false;
 		generationStalled = false;
@@ -2063,35 +2070,43 @@ async function main(): Promise<void> {
 			if (generationActive) updateGeneration();
 		};
 
-		// Стрим Thinking/текста коалесцируем по кадрам (~30 FPS, 33ms): один
-		// проход state+Gen Bar на пачку дельт, без 1-2s фризов и рассинхрона.
-		const STREAM_FLUSH_MS = 33;
-		const pending: BackendEvent[] = [];
-		let flushTimer: ReturnType<typeof setTimeout> | undefined;
-		const flushPending = (): void => {
-			if (flushTimer) clearTimeout(flushTimer);
-			flushTimer = undefined;
-			if (pending.length === 0) return;
-			const batch = pending.splice(0);
+		// Плавный Token Smoother: SSE-пачки провайдера отдаём порциями на 16ms
+		// (60 FPS). Крупный буфер ускоряется пропорционально, а на
+		// thinking_end/assistant_end/turn_metrics/turn_error/abort сбрасывается
+		// мгновенно, чтобы не менять порядок событий и не задерживать финал.
+		const smoother = new TokenSmoother({
+			tickMs: 16,
+			baseChars: 3,
+			thresholdChars: 150,
+			drainTicks: 8,
+			onEmit: (event) => processEvent(event),
+		});
+		flushTokenStream = () => smoother.flush();
+		disposeTokenStream?.();
+		disposeTokenStream = () => {
+			smoother.flush();
+			smoother.dispose();
+		};
+		const LIVE_EVENT_TYPES: Partial<Record<BackendEvent["type"], true>> = {
+			state_update: true,
+			job_update: true,
+			todos_update: true,
+			activity: true,
+			commands_update: true,
+			notice: true,
+			queue: true,
+			command_result: true,
+		};
+		const pendingSubagents: BackendEvent[] = [];
+		let subagentTimer: ReturnType<typeof setTimeout> | undefined;
+		const flushSubagents = (): void => {
+			clearTimeout(subagentTimer);
+			subagentTimer = undefined;
+			if (pendingSubagents.length === 0) return;
+			const batch = pendingSubagents.splice(0);
 			const merged: BackendEvent[] = [];
 			for (const next of batch) {
 				const last = merged[merged.length - 1];
-				if (
-					last?.type === "assistant_text" &&
-					next.type === "assistant_text" &&
-					last.id === next.id
-				) {
-					last.delta += next.delta;
-					continue;
-				}
-				if (
-					last?.type === "thinking_delta" &&
-					next.type === "thinking_delta" &&
-					last.id === next.id
-				) {
-					last.delta += next.delta;
-					continue;
-				}
 				if (last?.type === "subagent_update" && next.type === "subagent_update" && last.agent.id === next.agent.id) {
 					merged[merged.length - 1] = next;
 					continue;
@@ -2101,20 +2116,24 @@ async function main(): Promise<void> {
 			for (const event of merged) processEvent(event);
 		};
 		const enqueue = (event: BackendEvent): void => {
-			const coalesce =
-				event.type === "assistant_text" ||
-				event.type === "thinking_delta" ||
-				event.type === "subagent_update";
-			if (!coalesce) flushPending();
-			pending.push(event);
-			if (!coalesce) {
-				flushPending();
+			if (event.type === "thinking_delta" || event.type === "assistant_text") {
+				smoother.push(event);
 				return;
 			}
-			if (!flushTimer) {
-				flushTimer = setTimeout(flushPending, STREAM_FLUSH_MS);
-				flushTimer.unref?.();
+			if (event.type === "subagent_update") {
+				pendingSubagents.push(event);
+				if (!subagentTimer) {
+					subagentTimer = setTimeout(flushSubagents, 33);
+					subagentTimer.unref?.();
+				}
+				return;
 			}
+			flushSubagents();
+			// Все граничные события (message_end/assistant_end/thinking_end,
+			// turn_metrics/turn_error, tool_call и abort) сначала дожидаются
+			// сглаженного текста, и лишь фоновые live-обновления идут сразу.
+			if (!LIVE_EVENT_TYPES[event.type]) smoother.flush();
+			processEvent(event);
 		};
 		instance.onEvent(enqueue);
 	};

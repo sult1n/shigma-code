@@ -5,7 +5,7 @@
  * строки предварительно переносятся по ширине, поэтому координата
  * (row, charOffset) всегда совпадает с тем, что видит пользователь.
  */
-import type { Block, ThinkingBlock, TurnGroupBlock, UiState } from "../state/types.ts";
+import type { AssistantBlock, Block, ThinkingBlock, TurnGroupBlock, UiState } from "../state/types.ts";
 import { turnGroupSummarySegments } from "../state/turn-groups.ts";
 import type { ThemeColors } from "../themes/index.ts";
 import { formatContext, formatDuration, formatRate, formatThinkingDuration, tokensPerSecond } from "../state/metrics.ts";
@@ -568,17 +568,28 @@ function isListItem(line: string): boolean {
  * и строк таблицы пустые строки не добавляются; ведущий/хвостовой spacer не
  * нужен, его добавляет обёртка ассистента.
  */
-export function renderMarkdownLines(text: string, colors: ThemeColors): LinePart[][] {
-	const source = text.split("\n");
-	const out: LinePart[][] = [];
+type MarkdownParseState = {
+	inCode: boolean;
+	paragraphOpen: boolean;
+	listOpen: boolean;
+	previous: "none" | "paragraph" | "code" | "table" | "list";
+};
+
+function emptyMarkdownState(): MarkdownParseState {
+	return { inCode: false, paragraphOpen: false, listOpen: false, previous: "none" };
+}
+
+function parseMarkdownLines(
+	source: readonly string[],
+	colors: ThemeColors,
+	out: LinePart[][],
+	state: MarkdownParseState,
+): void {
 	const pushSpacer = () => {
 		if (out.length === 0 || out[out.length - 1]!.length === 0) return;
 		out.push([]);
 	};
-	let inCode = false;
-	let paragraphOpen = false;
-	let listOpen = false;
-	let previous: "none" | "paragraph" | "code" | "table" | "list" = "none";
+	let { inCode, paragraphOpen, listOpen, previous } = state;
 	for (let index = 0; index < source.length; index += 1) {
 		const line = source[index]!;
 		if (line.trimStart().startsWith("```")) {
@@ -648,9 +659,93 @@ export function renderMarkdownLines(text: string, colors: ThemeColors): LinePart
 		listOpen = false;
 		previous = "paragraph";
 	}
+	state.inCode = inCode;
+	state.paragraphOpen = paragraphOpen;
+	state.listOpen = listOpen;
+	state.previous = previous;
+}
+
+export function renderMarkdownLines(text: string, colors: ThemeColors): LinePart[][] {
+	const out: LinePart[][] = [];
+	parseMarkdownLines(text.split("\n"), colors, out, emptyMarkdownState());
 	return out;
 }
 
+export type MarkdownLineCache = {
+	prefixText: string;
+	prefixLines: LinePart[][];
+	lastText?: string;
+	lastLines?: LinePart[][];
+	completeText?: string;
+	completeLines?: LinePart[][];
+};
+
+export function createMarkdownLineCache(): MarkdownLineCache {
+	return { prefixText: "", prefixLines: [] };
+}
+
+/** Конец последнего пустого абзаца вне code fence — стабильная граница. */
+function markdownSafeCut(text: string): number {
+	const lines = text.split("\n");
+	let inCode = false;
+	let offset = 0;
+	let cut = 0;
+	for (let index = 0; index < lines.length; index += 1) {
+		const line = lines[index]!;
+		const isLast = index === lines.length - 1;
+		if (line.trimStart().startsWith("```")) {
+			inCode = !inCode;
+		} else if (!inCode && line.trim().length === 0 && !isLast) {
+			cut = offset + line.length + 1;
+		}
+		offset += line.length + (isLast ? 0 : 1);
+	}
+	return cut;
+}
+
+/**
+ * Инкрементальный markdown для активного стрима: завершённые абзацы до
+ * последнего `\n\n` кешируются, каждый тик перепарсивается только текущий
+ * хвост. Завершённый блок один раз проходит полный проход.
+ */
+export function renderMarkdownLinesCached(
+	text: string,
+	colors: ThemeColors,
+	cache: MarkdownLineCache,
+	complete = false,
+): LinePart[][] {
+	if (complete) {
+		if (cache.completeText === text && cache.completeLines) return cache.completeLines;
+		const lines = renderMarkdownLines(text, colors);
+		cache.completeText = text;
+		cache.completeLines = lines;
+		return lines;
+	}
+	if (!text.startsWith(cache.prefixText)) {
+		cache.prefixText = "";
+		cache.prefixLines = [];
+		cache.lastText = undefined;
+		cache.lastLines = undefined;
+	}
+	const cut = markdownSafeCut(text);
+	if (cut > cache.prefixText.length) {
+		const chunk = text.slice(cache.prefixText.length, cut);
+		const out = [...cache.prefixLines];
+		parseMarkdownLines(chunk.split("\n"), colors, out, emptyMarkdownState());
+		cache.prefixText = text.slice(0, cut);
+		cache.prefixLines = out;
+	} else if (cut < cache.prefixText.length) {
+		cache.prefixText = "";
+		cache.prefixLines = [];
+	}
+	if (cache.lastText === text && cache.lastLines) return cache.lastLines;
+	const tail = text.slice(cache.prefixText.length);
+	const out = [...cache.prefixLines];
+	if (tail.length > 0) parseMarkdownLines(tail.split("\n"), colors, out, emptyMarkdownState());
+	cache.lastText = text;
+	cache.lastLines = out;
+	return out;
+}
 function truncateDisplay(text: string, width: number): string {
 	if (width <= 0) return "";
 	if (displayWidth(text) <= width) return text;
@@ -779,6 +874,8 @@ export type TranscriptFlags = {
 	hasTaskActivity?: boolean;
 	/** Предыдущий блок — ответ с футером (`app` строит блоки по одному). */
 	afterAssistantFooter?: boolean;
+	/** Инкрементальный Markdown-рендер активного assistant-блока. */
+	renderMarkdown?: (block: AssistantBlock, text: string, colors: ThemeColors) => LinePart[][];
 };
 
 /** Заголовок свёрнутой серии шагов: одна строка без переносов. */
@@ -971,7 +1068,9 @@ export function buildTranscriptLines(
 			}
 			case "assistant": {
 				pushSpacer(lines);
-				const rendered = renderMarkdownLines(block.text, colors);
+				const rendered = flags.renderMarkdown
+					? flags.renderMarkdown(block, block.text, colors)
+					: renderMarkdownLines(block.text, colors);
 				let firstContent = true;
 				rendered.forEach((parts) => {
 					if (parts.length === 0) {

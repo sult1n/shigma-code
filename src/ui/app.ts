@@ -23,10 +23,13 @@ import { mixHex, opaqueParts, styled } from "./styled.ts";
 import {
 	buildTranscriptLines,
 	columnToIndex,
+	createMarkdownLineCache,
 	displayWidth,
 	formatThinkingHeader,
+	renderMarkdownLinesCached,
 	wrapWordText,
 	type LinePart,
+	type MarkdownLineCache,
 	type ViewLine,
 } from "./transcript.ts";
 import { TextSelection, type SelectionSpan } from "../features/resilience/selection.ts";
@@ -206,6 +209,7 @@ export class App {
 	private lineViews: ViewLine[] = [];
 	private blockRenders: BlockRender[] = [];
 	private blockLines = new Map<string, ViewLine[]>();
+	private markdownCaches = new Map<string, MarkdownLineCache>();
 	private readonly topSpacer: BoxRenderable;
 	private readonly bottomSpacer: BoxRenderable;
 	private windowStart = 0;
@@ -479,12 +483,12 @@ export class App {
 		this.syncComposerHeight();
 		this.renderComposerRule();
 		this.renderTranscript();
-		// Gen Bar: 80ms (~12.5 FPS) двигает только спиннер/блик строки генерации.
-		// ScrollBox, блоки ленты и остальные панели на этом тике не трогаются.
+		// Gen Bar: 50ms (~20 FPS) двигает только спиннер/gradient-блик строки
+		// генерации. ScrollBox, блоки ленты и остальные панели не трогаются.
 		this.ticker = setInterval(() => {
 			if (!this.generation) return;
 			this.renderGeneration(Date.now(), true);
-		}, 80);
+		}, 50);
 		// Медленные служебные обновления (инспектор, заголовки Thinking, шторка).
 		this.maintenanceTicker = setInterval(() => {
 			this.syncSheetOpen();
@@ -963,6 +967,7 @@ export class App {
 	setTheme(theme: Theme): void {
 		this.themeValue = theme;
 		this.generationRenderKey = "";
+		this.markdownCaches.clear();
 		this.selectedBg = theme.colors.accent;
 		this.selectedFg = theme.colors.bg;
 		const t = theme.colors;
@@ -1106,10 +1111,14 @@ export class App {
 			text: segment.text,
 			fg: warn
 				? colors.warn
-				: segment.role === "spinner" || segment.role === "highlight"
+				: segment.role === "spinner" || segment.role === "peak"
 					? colors.accent
-					: colors.muted,
-			...(segment.role === "highlight" && !warn ? { bold: true } : {}),
+					: segment.role === "strong"
+						? colors.fg
+						: segment.role === "dim"
+							? colors.dim
+							: colors.muted,
+			...(segment.role === "peak" && !warn ? { bold: true } : {}),
 		}));
 		if (padded > 0) parts.push({ text: " ".repeat(padded), fg: warn ? colors.warn : colors.muted });
 		this.generationText.content = styled(parts);
@@ -1952,7 +1961,19 @@ export class App {
 			this.themeValue.colors,
 			this.contentWidth(),
 			Date.now(),
-			{ hasTodoTool, hasTaskActivity, afterAssistantFooter },
+			{
+				hasTodoTool,
+				hasTaskActivity,
+				afterAssistantFooter,
+				renderMarkdown: (assistant, text, colors) => {
+					let cache = this.markdownCaches.get(assistant.id);
+					if (!cache) {
+						cache = createMarkdownLineCache();
+						this.markdownCaches.set(assistant.id, cache);
+					}
+					return renderMarkdownLinesCached(text, colors, cache, assistant.endedAt !== undefined);
+				},
+			},
 		);
 		// Блоки рисуются отдельными нодами: ведущий spacer каждой ноды
 		// складывался с хвостовым spacer предыдущей в две пустые строки.
@@ -2258,6 +2279,7 @@ export class App {
 
 	private renderTranscript(): void {
 		const keep = this.scroll.scrollTop;
+		this.markdownCaches.clear();
 		for (const child of this.content.getChildren()) {
 			if (child !== this.topSpacer && child !== this.bottomSpacer) child.destroy();
 		}

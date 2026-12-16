@@ -48,6 +48,12 @@ export {
 } from "./transcript-search.ts";
 
 export {
+	TokenSmoother,
+	type SmoothableTokenEvent,
+	type TokenSmootherOptions,
+} from "./token-smoother.ts";
+
+export {
 	truncateToolOutput,
 	ThinkTagParser,
 	closeOpenCodeFence,

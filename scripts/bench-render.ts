@@ -1,9 +1,10 @@
 /**
- * Микробенчмарк кадра App на длинной истории (300 блоков).
+ * Микробенчмарк кадра App на длинной истории + проверка плавности стрима.
  * Запуск: node --experimental-strip-types scripts/bench-render.ts
  */
 import { createTestRenderer } from "@opentui/core/testing";
 import { App } from "../src/ui/app.ts";
+import { applyEvent, initialState } from "../src/state/reducer.ts";
 import type { Block, UiState } from "../src/state/types.ts";
 import { BUILTIN_THEMES, DEFAULT_THEME } from "../src/themes/builtin.ts";
 
@@ -37,9 +38,9 @@ const diff = Array.from({ length: 80 }, (_, index) => {
 
 const thinkingText = Array.from({ length: 34 }, (_, index) => `thinking line ${index} with enough words to wrap once on a narrow terminal`).join("\n");
 
-function makeBlocks(): Block[] {
+function makeBlocks(count = BLOCKS): Block[] {
 	const blocks: Block[] = [];
-	for (let index = 0; index < BLOCKS; index += 1) {
+	for (let index = 0; index < count; index += 1) {
 		const id = `b${index}`;
 		switch (index % 5) {
 			case 0:
@@ -59,13 +60,13 @@ function makeBlocks(): Block[] {
 	return blocks;
 }
 
-const setup = await createTestRenderer({ width: WIDTH, height: HEIGHT, targetFps: 1000 });
-const app = new App(setup.renderer, THEME, { version: "bench", cwd: process.cwd() }, {
+const handlers = {
 	onSubmit: () => undefined,
 	onAbort: () => undefined,
 	onQuit: () => undefined,
 	onToggleThinking: () => undefined,
 	onToggleTool: () => undefined,
+	onToggleTurnGroup: () => undefined,
 	onToggleThinkingVisibility: () => undefined,
 	onToggleAll: () => undefined,
 	onCycleMode: () => undefined,
@@ -73,21 +74,23 @@ const app = new App(setup.renderer, THEME, { version: "bench", cwd: process.cwd(
 	onToggleDock: () => undefined,
 	onKillJob: () => undefined,
 	onNewOutput: () => undefined,
-});
-
-const base = makeBlocks();
-let state: UiState = {
-	blocks: base,
-	session: { model: "demo/model", contextUsed: 100_000, contextWindow: 200_000 },
-	todos: [],
-	subagents: [],
-	jobs: [],
-	dockExpanded: false,
-	defaultToolsExpanded: EXPANDED,
-	defaultThinkingExpanded: EXPANDED,
-	steering: [],
-	followUp: [],
+	onSelectionFinished: () => undefined,
 };
+
+function makeState(blocks: Block[]): UiState {
+	return {
+		...initialState(),
+		blocks,
+		session: { model: "demo/model", contextUsed: 100_000, contextWindow: 200_000 },
+		defaultToolsExpanded: EXPANDED,
+		defaultThinkingExpanded: EXPANDED,
+	};
+}
+
+const setup = await createTestRenderer({ width: WIDTH, height: HEIGHT, targetFps: 1000 });
+let app = new App(setup.renderer, THEME, { version: "bench", cwd: process.cwd() }, handlers as never);
+
+let state: UiState = makeState(makeBlocks());
 app.setState(state);
 await setup.renderOnce();
 
@@ -106,7 +109,7 @@ async function measure(label: string, iterations: number, update: (index: number
 	console.log(`${label}: ${(elapsed / iterations).toFixed(2)} ms/frame (${iterations} frames)`);
 }
 
-const lastAssistant = base.length - 1;
+const lastAssistant = state.blocks.length - 1;
 await measure("text_delta", 40, (index) => {
 	const blocks = [...state.blocks];
 	const block = blocks[lastAssistant]!;
@@ -116,11 +119,9 @@ await measure("text_delta", 40, (index) => {
 });
 
 await measure("thinking_delta", 40, (index) => {
-	const at = 1;
 	const blocks = [...state.blocks];
-	const index2 = 1;
-	const block = blocks[index2]!;
-	if (block.kind === "thinking") blocks[index2] = { ...block, text: `${block.text}x`, startedAt: at };
+	const block = blocks[1]!;
+	if (block.kind === "thinking") blocks[1] = { ...block, text: `${block.text}x`, startedAt: 1 };
 	state = { ...state, blocks };
 	app.setState(state);
 });
@@ -137,6 +138,91 @@ await measure("scroll_page", 20, (index) => {
 	app.pageScroll(index % 2 === 0 ? "up" : "down", 3);
 });
 
-console.log(`blocks=${base.length} lines=${setup.captureCharFrame().split("\n").length}`);
 app.destroy();
 await setup.dispose();
+
+// ── Активный стрим на 150-блоковой сессии (тик 16ms) ───────────────────────
+const streamSetup = await createTestRenderer({ width: WIDTH, height: HEIGHT, targetFps: 60, maxFps: 60 });
+const streamApp = new App(streamSetup.renderer, THEME, { version: "bench", cwd: process.cwd() }, handlers as never);
+const activeBlocks = makeBlocks(150);
+const initialStreamMarkdown = [
+	"## Streaming answer",
+	"",
+	"First completed paragraph with **bold** and `code` that is already frozen.",
+	"Second line of the frozen paragraph stays untouched.",
+	"",
+	"Second paragraph stays cached while the last paragraph grows.",
+	"Its second line is also already committed to the cache.",
+	"",
+	"Third paragraph with a list:",
+	"- first item",
+	"- second item",
+	"",
+	"Fourth paragraph with `inline code` and **emphasis**.",
+	"Another line keeps the active block above fifteen screen rows.",
+	"",
+	"Fifth completed paragraph before the live tail.",
+	"",
+	"Streaming tail:",
+].join("\n");
+activeBlocks.push({ kind: "assistant", id: "active-stream", text: initialStreamMarkdown, startedAt: 1 });
+let streamState: UiState = makeState(activeBlocks);
+streamApp.setState(streamState);
+await streamSetup.renderOnce();
+
+const tickSyncMs: number[] = [];
+const tickRenderMs: number[] = [];
+for (let tick = 0; tick < 60; tick += 1) {
+	const blocks = [...streamState.blocks];
+	const active = blocks[blocks.length - 1]!;
+	if (active.kind === "assistant") {
+		blocks[blocks.length - 1] = { ...active, text: `${active.text}chunk${tick} ` };
+	}
+	streamState = { ...streamState, blocks };
+	const syncStart = performance.now();
+	streamApp.setState(streamState);
+	tickSyncMs.push(performance.now() - syncStart);
+	const renderStart = performance.now();
+	await streamSetup.renderOnce();
+	tickRenderMs.push(performance.now() - renderStart);
+}
+const avg = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
+const max = (values: number[]) => Math.max(...values);
+const tickAvg = avg(tickSyncMs);
+const tickMax = max(tickSyncMs);
+const renderAvg = avg(tickRenderMs);
+const renderMax = max(tickRenderMs);
+console.log(`active_stream_16ms_tick (150 blocks): setState avg=${tickAvg.toFixed(2)}ms max=${tickMax.toFixed(2)}ms; render avg=${renderAvg.toFixed(2)}ms max=${renderMax.toFixed(2)}ms`);
+if (tickMax >= 5) throw new Error(`16ms tick blocked event loop ${tickMax.toFixed(2)}ms >= 5ms`);
+
+// ── Gen Bar: 1000ms анимации = >= 18 уникальных визуальных кадров ───────────
+type SpanLine = { spans: Array<{ text: string; fg?: { buffer?: ArrayLike<number> }; attributes?: number }> };
+function generationVisualSignature(): string {
+	const spans = streamSetup.captureSpans() as never as { lines: SpanLine[] };
+	const row = spans.lines.find((line) => line.spans.map((span) => span.text).join("").includes("esc to cancel"));
+	if (!row) return "";
+	return row.spans
+		.map((span) => {
+			const fg = span.fg?.buffer ? Array.from(span.fg.buffer).join(",") : "";
+			return `${span.text}|${fg}|${span.attributes ?? 0}`;
+		})
+		.join(";");
+}
+
+const uniqueVisuals = new Set<string>();
+let frameCount = 0;
+const onFrame = (): void => {
+	const signature = generationVisualSignature();
+	if (!signature) return;
+	frameCount += 1;
+	uniqueVisuals.add(signature);
+};
+streamSetup.renderer.on("frame", onFrame);
+streamApp.setGeneration({ action: "Thinking", startedAt: Date.now(), tokens: 1234 });
+await new Promise((resolve) => setTimeout(resolve, 1000));
+streamSetup.renderer.off("frame", onFrame);
+console.log(`gen_bar_1000ms: ${uniqueVisuals.size} unique visual frames (${frameCount} frames)`);
+if (uniqueVisuals.size < 18) throw new Error(`Gen Bar дал ${uniqueVisuals.size} < 18 уникальных кадров за 1000ms`);
+
+streamApp.destroy();
+await streamSetup.dispose();
