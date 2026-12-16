@@ -11,7 +11,7 @@ import { CliRenderEvents, createCliRenderer, type CliRenderer } from "@opentui/c
 import { writeFileSync } from "node:fs";
 import { App, PERMISSION_MODES, type PermissionMode } from "./ui/app.ts";
 import { MockBackend } from "./backend/mock.ts";
-import { OmpRpcBackend } from "./backend/rpc.ts";
+import { OmpRpcBackend, StreamStallWatchdog } from "./backend/rpc.ts";
 import { TransportProxy } from "./backend/transport-proxy.ts";
 import type { Backend } from "./backend/types.ts";
 import {
@@ -121,6 +121,16 @@ function parseArgs(argv: readonly string[]): Args {
 		version: cli.version,
 		configPath: cli.configPath,
 	};
+}
+
+function envDurationMs(names: readonly string[], fallback: number): number {
+	for (const name of names) {
+		const raw = process.env[name];
+		if (!raw) continue;
+		const value = Number(raw);
+		if (Number.isFinite(value) && value > 0) return Math.floor(value);
+	}
+	return fallback;
 }
 
 /** Текущая ветка git или undefined (не репозиторий). */
@@ -527,18 +537,28 @@ async function main(): Promise<void> {
 			const message = error instanceof Error ? error.message : String(error);
 			watchdogLog.push("error", `history: ${message}`);
 			logger.log("error", "session history rpc failed", { error: message });
-			if (summary?.path) {
-				const disk = readSessionMessages(summary.path);
-				warnings = [...warnings, ...disk.warnings];
-				if (disk.messages.length > 0) {
-					messages = disk.messages;
-					source = "disk";
-					usedDisk = true;
-					logger.log("warn", "session history loaded from disk", {
-						path: summary.path,
-						messages: messages.length,
-					});
+		}
+
+		// Полный .jsonl — источник правды для истории на диске: он содержит и
+		// сообщения до компакции, которые RPC может не отдавать в get_messages_page.
+		if (summary?.path) {
+			const disk = readSessionMessages(summary.path);
+			warnings = [...warnings, ...disk.warnings];
+			const replacedRpc = messages.length > 0;
+			const diskHasMore = disk.messages.length > messages.length;
+			const diskHasCompaction = disk.compactions > 0 && disk.messages.length >= messages.length;
+			if (disk.messages.length > 0 && (diskHasMore || diskHasCompaction)) {
+				if (replacedRpc) {
+					warnings.push(`history: disk has ${disk.messages.length} messages vs rpc ${messages.length}; using full .jsonl`);
 				}
+				messages = disk.messages;
+				source = "disk";
+				usedDisk = true;
+				logger.log("warn", "session history loaded from disk", {
+					path: summary.path,
+					messages: messages.length,
+					replacedRpc,
+				});
 			}
 		}
 
@@ -649,9 +669,28 @@ async function main(): Promise<void> {
 	let generationAction = "Thinking";
 	let generationRetry: GenerationRetry | undefined;
 	let shellOnly = false;
+	let generationStalled = false;
+	let stallSilenceMs = 0;
+	let lastStalledSeconds = 0;
+	const streamStall = new StreamStallWatchdog({
+		warnMs: envDurationMs(["SHIGMA_STREAM_STALL_WARN_MS", "SHIGMA_STALL_WARN_MS"], 45_000),
+		abortMs: envDurationMs(["SHIGMA_STREAM_STALL_ABORT_MS", "SHIGMA_STALL_ABORT_MS"], 90_000),
+	});
 
 	function isBusy(): boolean {
 		return generationActive || streaming || shellRunning || compacting || forwardingCommand;
+	}
+
+	/** Чистый LLM-стрим: без выполняющихся тулзов/wait/task и без auto-retry. */
+	function isPureLlmStream(): boolean {
+		if (!generationActive || compacting || shellRunning || forwardingCommand) return false;
+		if (generationRetry) return false;
+		if (generationAction !== "Thinking" && generationAction !== "Generating") return false;
+		if (state.subagents.some((agent) => agent.status === "running")) return false;
+		for (const block of flattenTurnGroups(state.blocks)) {
+			if (block.kind === "tool" && block.status === "pending") return false;
+		}
+		return true;
 	}
 
 	function beginGeneration(action = "Thinking"): void {
@@ -661,7 +700,35 @@ async function main(): Promise<void> {
 		generationAction = action;
 		generationRetry = undefined;
 		shellOnly = action === "Running bash";
+		generationStalled = false;
+		stallSilenceMs = 0;
+		lastStalledSeconds = 0;
+		streamStall.reset(generationStartedAt);
 		app.setGeneration({ action, startedAt: generationStartedAt, tokens: 0 });
+	}
+
+	function isStreamActivityEvent(event: BackendEvent): boolean {
+		switch (event.type) {
+			case "thinking_start":
+			case "thinking_delta":
+			case "thinking_end":
+			case "assistant_start":
+			case "assistant_text":
+			case "assistant_end":
+			case "tool_call":
+			case "tool_result":
+			case "shell_result":
+			case "subagent_update":
+			case "job_update":
+			case "retry_start":
+			case "retry_end":
+			case "retry_fallback":
+			case "turn_started":
+			case "user_message":
+				return true;
+			default:
+				return false;
+		}
 	}
 
 	function updateGeneration(status?: GenerationStatus): void {
@@ -675,6 +742,7 @@ async function main(): Promise<void> {
 			startedAt: generationStartedAt,
 			tokens: generationTokens,
 			retry: generationRetry,
+			...(generationStalled ? { stalledMs: stallSilenceMs } : {}),
 		});
 	}
 
@@ -687,6 +755,10 @@ async function main(): Promise<void> {
 		generationActive = false;
 		generationRetry = undefined;
 		shellOnly = false;
+		generationStalled = false;
+		stallSilenceMs = 0;
+		lastStalledSeconds = 0;
+		streamStall.reset();
 		app.setGeneration(undefined);
 	}
 
@@ -723,6 +795,7 @@ async function main(): Promise<void> {
 		forwardingCommand = false;
 		forwardedCommandId = undefined;
 		earlyCommandResult = undefined;
+		streamStall.reset();
 		endGeneration();
 		// Abort не гарантирует thinking_end от omp: закрываем открытые блоки
 		// сами, иначе тикер Thinking продолжает идти после остановки.
@@ -754,6 +827,45 @@ async function main(): Promise<void> {
 		streaming = false;
 		shellOnly = false;
 		app.setNotice("Cancelled");
+	}
+
+	/** Авто-прерывание зависшего LLM-стрима с возвратом очереди в инпут. */
+	function abortStalledStream(silenceMs: number): void {
+		const seconds = Math.max(1, Math.round(silenceMs / 1000));
+		const message = `Stream stalled (no tokens for ${seconds}s)`;
+		logger.log("turn", "stream_stall_abort", { silenceMs, seconds });
+		forwardingCommand = false;
+		forwardedCommandId = undefined;
+		earlyCommandResult = undefined;
+		streaming = false;
+		shellOnly = false;
+		generationStalled = false;
+		stallSilenceMs = 0;
+		lastStalledSeconds = 0;
+		streamStall.reset();
+		generationActive = false;
+		generationRetry = undefined;
+		app.setGeneration(undefined);
+		state = finishOpenBlocks(state, Date.now());
+		state = applyEvent(state, { type: "turn_error", message, stopReason: "error", terminal: true, at: Date.now() });
+		syncSearch();
+		app.setState(state);
+		const restored = backend.restoreQueue?.();
+		backend.abort();
+		app.focusComposer();
+		if (restored) {
+			void restored
+				.then((queue) => {
+					const text = queue ? [...queue.steering, ...queue.followUp][0] : undefined;
+					if (text) app.setInput(text);
+					app.focusComposer();
+					app.requestRender();
+				})
+				.catch((error: unknown) => {
+					watchdogLog.push("error", `restore queue after stall: ${error instanceof Error ? error.message : String(error)}`);
+				});
+		}
+		app.requestRender();
 	}
 
 	/** Ctrl+C по матрице resilience: copy → abort → clear input → exit. */
@@ -1718,6 +1830,14 @@ async function main(): Promise<void> {
 		const finishedCompactions = new Set<string>();
 		const processEvent = (event: BackendEvent): void => {
 			logBackendEvent(event);
+			if (isStreamActivityEvent(event)) {
+				streamStall.activity();
+				if (generationStalled) {
+					generationStalled = false;
+					stallSilenceMs = 0;
+					lastStalledSeconds = 0;
+				}
+			}
 			if (event.type === "thinking_delta") addGenerationTokens(event.delta);
 			if (event.type === "assistant_text") addGenerationTokens(event.delta);
 			if (event.type === "command_result") {
@@ -1943,8 +2063,9 @@ async function main(): Promise<void> {
 			if (generationActive) updateGeneration();
 		};
 
-		// 100 мелких чанков в секунду не должны делать 100 проходов Yoga:
-		// склеиваем соседние delta одного блока и последние subagent-обновления.
+		// Стрим Thinking/текста коалесцируем по кадрам (~30 FPS, 33ms): один
+		// проход state+Gen Bar на пачку дельт, без 1-2s фризов и рассинхрона.
+		const STREAM_FLUSH_MS = 33;
 		const pending: BackendEvent[] = [];
 		let flushTimer: ReturnType<typeof setTimeout> | undefined;
 		const flushPending = (): void => {
@@ -1991,7 +2112,7 @@ async function main(): Promise<void> {
 				return;
 			}
 			if (!flushTimer) {
-				flushTimer = setTimeout(flushPending, 16);
+				flushTimer = setTimeout(flushPending, STREAM_FLUSH_MS);
 				flushTimer.unref?.();
 			}
 		};
@@ -2060,6 +2181,33 @@ async function main(): Promise<void> {
 	};
 	if (configStore.loadWarning) watchdogLog.push("warn", configStore.loadWarning);
 
+	// ── Stream Stall Watchdog: 45s Stalled, 90s авто-abort ──────────────────
+	// Тикаем достаточно часто и для настроенных в тестах коротких порогов.
+	const stallTickMs = Math.max(20, Math.min(250, Math.floor(streamStall.warnMs / 4)));
+	const stallTimer = setInterval(() => {
+		if (!generationActive) return;
+		const result = streamStall.poll(Date.now(), isPureLlmStream());
+		if (result.abort) {
+			abortStalledStream(result.silenceMs);
+			return;
+		}
+		if (result.stalled) {
+			const seconds = Math.max(1, Math.round(result.silenceMs / 1000));
+			const changed = !generationStalled || seconds !== lastStalledSeconds;
+			generationStalled = true;
+			stallSilenceMs = result.silenceMs;
+			lastStalledSeconds = seconds;
+			if (changed) updateGeneration();
+		} else if (generationStalled) {
+			generationStalled = false;
+			stallSilenceMs = 0;
+			lastStalledSeconds = 0;
+			updateGeneration();
+		}
+	}, stallTickMs);
+	stallTimer.unref?.();
+	cleanupTimers.add(stallTimer);
+
 	crashSnapshot = () => ({
 		generationActive,
 		streaming,
@@ -2120,6 +2268,9 @@ async function main(): Promise<void> {
 		process.env.SHIGMA_MOCK_TODO_TASK !== "1" &&
 		process.env.SHIGMA_MOCK_LONG_TURN !== "1" &&
 		process.env.SHIGMA_MOCK_STEPS !== "1" &&
+		process.env.SHIGMA_MOCK_STALL !== "1" &&
+		process.env.SHIGMA_MOCK_STALL_TOOL !== "1" &&
+		process.env.SHIGMA_MOCK_STALL_WAIT !== "1" &&
 		!args.continueSession &&
 		!args.resume
 	) {

@@ -52,7 +52,7 @@ async function boot(options: BootOptions = {}): Promise<Booted> {
 				dump("timeout");
 				throw new Error(`timeout; frame:\n${screen.text()}`);
 			}
-			await new Promise((resolve) => setTimeout(resolve, 120));
+			await new Promise((resolve) => setTimeout(resolve, 30));
 		}
 	};
 	const dump = (name: string) => {
@@ -70,25 +70,25 @@ async function boot(options: BootOptions = {}): Promise<Booted> {
 			const screen = await wait((s) => Boolean(s.find(needle)));
 			const spot = screen.find(needle)!;
 			pty.click(spot.col + offset + 1, spot.row + 1);
-			await new Promise((resolve) => setTimeout(resolve, 450));
+			await new Promise((resolve) => setTimeout(resolve, 100));
 		},
 		ptyWaitExit(timeoutMs?: number) {
 			return pty.waitExit(timeoutMs);
 		},
 		async ptyWheel(direction, times = 1) {
 			for (let index = 0; index < times; index += 1) pty.wheel(20, 10, direction);
-			await new Promise((resolve) => setTimeout(resolve, 250));
+			await new Promise((resolve) => setTimeout(resolve, 100));
 		},
 		async key(name) {
 			pty.key(name);
-			await new Promise((resolve) => setTimeout(resolve, 350));
+			await new Promise((resolve) => setTimeout(resolve, 80));
 		},
 		async write(data) {
 			for (const char of data) {
 				pty.write(char);
-				await new Promise((resolve) => setTimeout(resolve, 20));
+				await new Promise((resolve) => setTimeout(resolve, 4));
 			}
-			await new Promise((resolve) => setTimeout(resolve, 250));
+			await new Promise((resolve) => setTimeout(resolve, 80));
 		},
 		async close() {
 			vt.dispose();
@@ -383,9 +383,15 @@ test("PTY: tabbed inspector, shell, prompt history and scroll indicators", async
 		await app.wait((s) => s.lines().some((line) => line.includes("hello")), 10_000);
 		await new Promise((resolve) => setTimeout(resolve, 500));
 		await app.write("hello from history\r");
-		await app.wait((s) => s.has("hello from history"));
+		// Дождаться, пока Enter обработан: инпут очищен, а user-плашка уже в ленте.
+		await app.wait(
+			(s) => s.lines().some((line) => line.trim() === ">") && s.lines().some((line) => line.includes("> hello from history")),
+		);
+		// Legacy mock идёт в реальном времени (~1.6s): даём ходу дописать ленту,
+		// иначе PageUp на короткой ленте не создаёт scrollable-состояние.
+		await new Promise((resolve) => setTimeout(resolve, 1800));
 		await app.key("up");
-		await app.wait((s) => s.lines().some((line) => line.includes("> hello from history")));
+		await app.wait((s) => s.lines().filter((line) => line.includes("> hello from history")).length >= 2);
 
 		await app.key("pageup");
 		const paused = await app.wait((s) => s.has("↓ New output"), 15_000);

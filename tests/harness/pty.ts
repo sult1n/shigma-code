@@ -281,7 +281,7 @@ export function startPty(options: BootOptions): PtySession {
 			if (Date.now() - started > timeoutMs) {
 				throw new Error(`timeout; screen:\n${screen.map((line, index) => `${String(index).padStart(2)} |${line}`).join("\n")}`);
 			}
-			await sleep(100);
+			await sleep(25);
 		}
 	}
 
@@ -307,33 +307,35 @@ export function startPty(options: BootOptions): PtySession {
 			rows = nextRows;
 			// Дать рендереру обработать SIGWINCH (у @opentui debounce 100 мс)
 			// и перерисовать экран до того, как тест начнёт читать сетку.
-			await sleep(250);
+			await sleep(130);
 			await refresh();
 		},
 		async key(name) {
 			const sequence = KEY_SEQUENCES[name] ?? (name.length === 1 ? name : undefined);
 			if (!sequence) throw new Error(`unknown key ${name}`);
 			child.stdin?.write(sequence);
-			await sleep(90);
+			await sleep(50);
 		},
 		async type(text) {
+			// Небольшая пауза на символ: textarea/autocomplete успевают
+			// обработать поток, а ожидание экрана идёт через waitFor.
 			for (const char of text) {
 				child.stdin?.write(char);
-				await sleep(100);
+				await sleep(20);
 			}
-			await sleep(150);
+			await sleep(100);
 		},
 		async writeRaw(data) {
 			child.stdin?.write(data);
-			await sleep(80);
+			await sleep(30);
 		},
 		async click(col, row) {
 			const safeCol = Math.max(1, Math.min(cols, col));
 			const safeRow = Math.max(1, Math.min(rows, row));
 			child.stdin?.write(`\x1b[<0;${safeCol};${safeRow}M`);
-			await sleep(40);
+			await sleep(20);
 			child.stdin?.write(`\x1b[<0;${safeCol};${safeRow}m`);
-			await sleep(250);
+			await sleep(70);
 		},
 		async drag(startCol, startRow, endCol, endRow) {
 			const clampCol = (value: number) => Math.max(1, Math.min(cols, value));
@@ -345,20 +347,20 @@ export function startPty(options: BootOptions): PtySession {
 			const midCol = clampCol(Math.round((fromCol + toCol) / 2));
 			const midRow = clampRow(Math.round((fromRow + toRow) / 2));
 			child.stdin?.write(`\x1b[<0;${fromCol};${fromRow}M`);
-			await sleep(50);
+			await sleep(25);
 			child.stdin?.write(`\x1b[<32;${midCol};${midRow}M`);
-			await sleep(50);
+			await sleep(25);
 			child.stdin?.write(`\x1b[<32;${toCol};${toRow}M`);
-			await sleep(50);
+			await sleep(25);
 			child.stdin?.write(`\x1b[<0;${toCol};${toRow}m`);
-			await sleep(350);
+			await sleep(120);
 		},
 		async scroll(col, row, direction) {
 			const button = direction === "up" ? 64 : 65;
 			const safeCol = Math.max(1, Math.min(cols, col));
 			const safeRow = Math.max(1, Math.min(rows, row));
 			child.stdin?.write(`\x1b[<${button};${safeCol};${safeRow}M`);
-			await sleep(200);
+			await sleep(90);
 		},
 		lines,
 		find,

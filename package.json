@@ -15,7 +15,7 @@
 	"scripts": {
 		"start": "node --optimize-for-size --expose-gc --experimental-ffi --experimental-strip-types src/main.ts",
 		"mock": "node --optimize-for-size --expose-gc --experimental-ffi --experimental-strip-types src/main.ts --mock",
-		"test": "node --test --test-concurrency=1 \"tests/**/*.test.ts\" \"src/**/__tests__/*.test.ts\"",
+		"test": "node --test --test-concurrency=2 \"tests/**/*.test.ts\" \"src/**/__tests__/*.test.ts\"",
 		"bench": "node --experimental-strip-types scripts/bench-render.ts",
 		"typecheck": "tsc --noEmit",
 		"check:omp": "node --experimental-strip-types scripts/check-omp-version.ts",

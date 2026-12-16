@@ -98,11 +98,29 @@ export function encodeSessionCwdRaw(cwd: string, home = homedir(), tempRoot = tm
 	return encodeSessionCwdWith(resolve(cwd), canonicalPath(home), canonicalPath(tempRoot));
 }
 
+/** `~` в cwd: оболочка обычно раскрывает, но CLI/конфиг могут передать строкой. */
+export function expandHomePath(path: string, home = homedir()): string {
+	const clean = path.trim();
+	if (clean === "~") return home;
+	if (clean.startsWith("~/")) return join(home, clean.slice(2));
+	return clean;
+}
+
+function absoluteBucketName(path: string): string {
+	return `--${path.replace(/^[\\/]+/, "").replace(/[\\/]+$/, "").replace(/[\\/:]+/g, "-")}--`;
+}
+
 /** Все bucket'ы, в которых omp мог сохранить сессию этого cwd. */
 export function sessionDirCandidates(cwd: string, sessionsRoot = defaultSessionsRoot(), home = homedir()): string[] {
+	const expanded = expandHomePath(cwd, home);
+	const canonical = canonicalPath(expanded);
+	const raw = resolve(expanded);
 	const dirs = new Set<string>([
-		join(sessionsRoot, encodeSessionCwd(cwd, home)),
-		join(sessionsRoot, encodeSessionCwdRaw(cwd, home)),
+		join(sessionsRoot, encodeSessionCwdWith(canonical, canonicalPath(home), canonicalPath(tmpdir()))),
+		join(sessionsRoot, encodeSessionCwdWith(raw, canonicalPath(home), canonicalPath(tmpdir()))),
+		// HOME процесса может отличаться от HOME, под которым запускали omp.
+		join(sessionsRoot, absoluteBucketName(canonical)),
+		join(sessionsRoot, absoluteBucketName(raw)),
 	]);
 	return [...dirs];
 }
@@ -179,13 +197,15 @@ export type DiskSessionHistory = {
 	messages: unknown[];
 	total: number;
 	warnings: string[];
+	/** Число compaction-записей в .jsonl: история до компакции остаётся в messages. */
+	compactions: number;
 };
 
 /**
  * Читает `type:"message"` записи из файла сессии. Тулзы/thinking внутри
  * сообщений не теряются: их разберёт `blocksFromHistory` (с усечением).
  */
-export function readSessionMessages(path: string, maxBytes = 128 * 1024 * 1024): DiskSessionHistory {
+export function readSessionMessages(path: string, maxBytes = Number.POSITIVE_INFINITY): DiskSessionHistory {
 	const warnings: string[] = [];
 	let text: string;
 	try {
@@ -208,10 +228,11 @@ export function readSessionMessages(path: string, maxBytes = 128 * 1024 * 1024):
 			text = readFileSync(path, "utf8");
 		}
 	} catch (error) {
-		return { messages: [], total: 0, warnings: [`cannot read session file: ${error instanceof Error ? error.message : String(error)}`] };
+		return { messages: [], total: 0, warnings: [`cannot read session file: ${error instanceof Error ? error.message : String(error)}`], compactions: 0 };
 	}
 
 	const messages: unknown[] = [];
+	let compactions = 0;
 	for (const line of text.split(/\r?\n/)) {
 		const trimmed = line.trim();
 		if (!trimmed) continue;
@@ -224,13 +245,17 @@ export function readSessionMessages(path: string, maxBytes = 128 * 1024 * 1024):
 			warnings.push("skipped a malformed JSONL line");
 			continue;
 		}
+		if (record.type === "compaction") {
+			compactions += 1;
+			continue;
+		}
 		if (record.type !== "message") continue;
 		const message = record.message;
 		if (!message || typeof message !== "object" || Array.isArray(message)) continue;
 		messages.push(message);
 	}
 	if (warnings.length > 0) warnings.length = Math.min(warnings.length, 20);
-	return { messages, total: messages.length, warnings };
+	return { messages, total: messages.length, warnings, compactions };
 }
 
 const USER_ROLE = /"role"\s*:\s*"user"/;
@@ -281,6 +306,63 @@ function lastUserPromptTimestamp(path: string, size: number, fallback: number, c
 	}
 }
 
+const MESSAGE_LINE = /^\s*\{\s*"type"\s*:\s*"message"\s*[,}]/;
+
+/**
+ * Быстрый подсчёт message-записей по всему файлу (без JSON.parse огромных
+ * tool-строк): нужен для больших сессий, где 4 MiB-префикс обрывается на
+ * одном длинном выводе тула.
+ */
+function countMessageLines(path: string): number {
+	let fd: number | undefined;
+	try {
+		fd = openSync(path, "r");
+		const buffer = Buffer.allocUnsafe(1024 * 1024);
+		let carry = "";
+		let count = 0;
+		for (;;) {
+			const read = readSync(fd, buffer, 0, buffer.length, null);
+			if (read <= 0) break;
+			carry += buffer.toString("utf8", 0, read);
+			let start = 0;
+			let newline = carry.indexOf("\n", start);
+			while (newline >= 0) {
+				const line = carry.slice(start, newline).trimStart();
+				if (MESSAGE_LINE.test(line) || line.startsWith('{"type":"message"')) count += 1;
+				start = newline + 1;
+				newline = carry.indexOf("\n", start);
+			}
+			carry = carry.slice(start);
+			// Одна строка больше 8 MiB: не копим её целиком, только учитываем тип.
+			if (carry.length > 8 * 1024 * 1024) {
+				if (carry.startsWith('{"type":"message"')) count += 1;
+				carry = "";
+			}
+		}
+		const tail = carry.trimStart();
+		if (tail && (MESSAGE_LINE.test(tail) || tail.startsWith('{"type":"message"'))) count += 1;
+		return count;
+	} catch {
+		return 0;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
+}
+
+/** Прочитать только начало файла (без readFileSync всего 20 MiB файла). */
+function readHeadText(path: string, maxBytes: number): { text: string; truncated: boolean } {
+	const fd = openSync(path, "r");
+	try {
+		const size = statSync(path).size;
+		const length = Math.max(0, Math.min(size, maxBytes));
+		const buffer = Buffer.allocUnsafe(length);
+		const read = length > 0 ? readSync(fd, buffer, 0, length, 0) : 0;
+		return { text: buffer.toString("utf8", 0, read), truncated: size > read };
+	} finally {
+		closeSync(fd);
+	}
+}
+
 /** Разбор одного файла сессии. Битые/чужие файлы возвращают undefined. */
 export function readSessionSummary(path: string, maxFileBytes = 4 * 1024 * 1024): SessionSummary | undefined {
 	let stat;
@@ -292,19 +374,18 @@ export function readSessionSummary(path: string, maxFileBytes = 4 * 1024 * 1024)
 	if (!stat.isFile() || stat.size === 0) return undefined;
 	let raw: string;
 	try {
-		if (stat.size > maxFileBytes) {
-			const fd = readFileSync(path);
-			raw = fd.subarray(0, maxFileBytes).toString("utf8");
-		} else {
-			raw = readFileSync(path, "utf8");
+		const head = readHeadText(path, maxFileBytes);
+		raw = head.text;
+		// Хвост большого файла мог разрезать строку — последнюю неполную отбрасываем.
+		if (head.truncated && !raw.endsWith("\n")) {
+			const cut = raw.lastIndexOf("\n");
+			raw = cut >= 0 ? raw.slice(0, cut + 1) : "";
 		}
 	} catch {
 		return undefined;
 	}
 
-	// Хвост большого файла мог разрезать строку — последнюю неполную отбрасываем.
 	const lines = raw.split("\n");
-	if (stat.size > maxFileBytes) lines.pop();
 
 	let hasTitleSlot = false;
 	let title: string | undefined;
@@ -314,7 +395,6 @@ export function readSessionSummary(path: string, maxFileBytes = 4 * 1024 * 1024)
 	let firstPrompt = "";
 	let firstAssistant = "";
 	let messageCount = 0;
-	let start = 0;
 	let lastUserPromptAt: number | undefined;
 
 	for (let index = 0; index < lines.length; index += 1) {
@@ -339,7 +419,6 @@ export function readSessionSummary(path: string, maxFileBytes = 4 * 1024 * 1024)
 			continue;
 		}
 		if (!header) continue;
-		start += 1;
 		if (type === "message") {
 			messageCount += 1;
 			const message = (record.message ?? {}) as Record<string, unknown>;
@@ -372,10 +451,12 @@ export function readSessionSummary(path: string, maxFileBytes = 4 * 1024 * 1024)
 
 	if (!header || typeof header.id !== "string" || typeof header.cwd !== "string") return undefined;
 	if (typeof header.title === "string" && header.title.trim()) title = title || header.title.trim();
-	if (start === 0 && messageCount === 0 && !title) return undefined;
 
-	// Файл больше лимита: последний промпт ищем в хвосте, а не в префиксе.
+	// Файл больше лимита: префикс мог разрезаться на первой длинной tool-строке
+	// (даже до первого сообщения). Считаем message-записи по всему файлу и
+	// последний промпт ищем в хвосте, а не отбрасываем сессию как пустую.
 	if (stat.size > maxFileBytes) {
+		messageCount = Math.max(messageCount, countMessageLines(path));
 		const tailPrompt = lastUserPromptTimestamp(path, stat.size, stat.mtimeMs);
 		if (tailPrompt !== undefined) lastUserPromptAt = tailPrompt;
 	}
@@ -427,24 +508,66 @@ export function readSessionPromptText(path: string): string | undefined {
 	return undefined;
 }
 
+/** cwd из заголовка файла (лёгкое чтение первых КБ, без разбора всей сессии). */
+function readHeaderCwd(path: string): string | undefined {
+	try {
+		const { text } = readHeadText(path, 64 * 1024);
+		for (const line of text.split("\n")) {
+			const trimmed = line.trim();
+			if (!trimmed) continue;
+			let record: Record<string, unknown>;
+			try {
+				record = JSON.parse(trimmed) as Record<string, unknown>;
+			} catch {
+				continue;
+			}
+			if (record.type === "session" && typeof record.cwd === "string") return record.cwd;
+		}
+	} catch {
+		// файл исчез/нечитаем
+	}
+	return undefined;
+}
+
+function normalizedCwdKey(path: string, home: string): string {
+	const expanded = expandHomePath(path, home);
+	const canonical = canonicalPath(expanded).replace(/[\\/]+$/, "");
+	return canonical || "/";
+}
+
 /** Список сессий: по умолчанию для `cwd`, иначе все. Свежие сверху. */
 export function indexSessions(options: SessionIndexOptions = {}): SessionSummary[] {
 	const root = options.sessionsRoot ?? defaultSessionsRoot();
 	const limit = options.limit ?? 500;
+	const home = homedir();
 	let files: string[];
+	let cwdFilter: Set<string> | undefined;
 	if (options.all || !options.cwd) {
 		files = walkBuckets(root, limit * 4);
 	} else {
-		// realpath и исходный путь могут дать разные bucket'ы (симлинки,
-		// относительный cwd). Читаем оба, файлы дедуплицируем по пути.
+		cwdFilter = new Set([
+			normalizedCwdKey(options.cwd, home),
+			normalizedCwdKey(expandHomePath(options.cwd, home), home),
+		]);
+		// 1) быстрые bucket'ы для canonical/raw/absolute/home-вариантов cwd;
+		// 2) сверка заголовка session.cwd во всех bucket'ах — сессия не теряется,
+		//    если omp писал в другой HOME/симлинк/с trailing slash.
 		const seen = new Set<string>();
 		files = [];
-		for (const dir of sessionDirCandidates(options.cwd, root)) {
+		for (const dir of sessionDirCandidates(options.cwd, root, home)) {
 			for (const file of listJsonl(dir)) {
 				if (seen.has(file)) continue;
 				seen.add(file);
 				files.push(file);
 			}
+		}
+		for (const file of walkBuckets(root, limit * 8)) {
+			if (seen.has(file)) continue;
+			seen.add(file);
+			const headerCwd = readHeaderCwd(file);
+			if (!headerCwd) continue;
+			if (!cwdFilter.has(normalizedCwdKey(headerCwd, home))) continue;
+			files.push(file);
 		}
 	}
 	const summaries: SessionSummary[] = [];

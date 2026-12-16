@@ -18,6 +18,8 @@ export type GenerationLineOptions = {
 	tokens: number;
 	/** Активный auto-retry: вместо Thinking... рисуем статус повтора. */
 	retry?: GenerationRetry;
+	/** Тишина LLM дольше порога: Gen Bar рисует Stalled цветом warn. */
+	stalledMs?: number;
 };
 
 /** Состояние паузы перед автоматическим повтором хода. */
@@ -37,6 +39,7 @@ export type GenerationStatus = {
 	tokens: number;
 	detail?: string;
 	retry?: GenerationRetry;
+	stalledMs?: number;
 };
 
 function spinnerFrame(frame: number): string {
@@ -60,6 +63,10 @@ export function shortRetryError(text: string | undefined, maxLength = 48): strin
  * Многоточие не дублируется, если действие уже им заканчивается.
  */
 export function formatGenerationLine(opts: GenerationLineOptions): string {
+	if (opts.stalledMs !== undefined) {
+		const silence = Math.max(1, Math.round(opts.stalledMs / 1000));
+		return `${spinnerFrame(opts.frame)} Stalled (no tokens for ${silence}s) · esc to cancel`;
+	}
 	const elapsedMs = opts.now - (opts.retry?.startedAt ?? opts.startedAt);
 	const seconds = Number.isFinite(elapsedMs) ? Math.floor(Math.max(0, elapsedMs) / 1000) : 0;
 	if (opts.retry) {

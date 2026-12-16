@@ -635,6 +635,39 @@ function todoTaskScript(): Step[] {
 	];
 }
 
+function stallScript(): Step[] {
+	return [
+		{ delay: 0, event: { type: "state_update", state: { model: "demo/demo-model", contextUsed: 1200, contextWindow: 128_000, mcpServers: 0 } } },
+		{ delay: 0, event: { type: "thinking_start", id: "stall-th", at: Date.now() } },
+		{ delay: 30, event: { type: "thinking_delta", id: "stall-th", delta: "started but then provider went silent", at: Date.now() } },
+	];
+}
+
+function stallToolScript(): Step[] {
+	return [
+		{ delay: 0, event: { type: "state_update", state: { model: "demo/demo-model", contextUsed: 1200, contextWindow: 128_000, mcpServers: 0 } } },
+		{
+			delay: 0,
+			event: { type: "tool_call", id: "stall-bash", name: "bash", args: { command: "sleep 300" } },
+		},
+	];
+}
+
+function stallWaitScript(): Step[] {
+	return [
+		{ delay: 0, event: { type: "state_update", state: { model: "demo/demo-model", contextUsed: 1200, contextWindow: 128_000, mcpServers: 0 } } },
+		{
+			delay: 0,
+			event: {
+				type: "tool_call",
+				id: "stall-wait",
+				name: "wait",
+				args: {},
+			},
+		},
+	];
+}
+
 export const LONG_THINKING_TEXT =
 	"The user asks about greeting and presentation and implementation details that should wrap across several lines without breaking any individual word such as greeting or presentation or implementation into meaningless fragments.";
 
@@ -842,6 +875,12 @@ export class MockBackend implements Backend {
 					? stepsScript()
 					: process.env.SHIGMA_MOCK_LONG_TURN === "1" && text.trim()
 						? longTurnScript()
+					: process.env.SHIGMA_MOCK_STALL === "1" && text.trim()
+						? stallScript()
+						: process.env.SHIGMA_MOCK_STALL_TOOL === "1" && text.trim()
+							? stallToolScript()
+							: process.env.SHIGMA_MOCK_STALL_WAIT === "1" && text.trim()
+								? stallWaitScript()
 					: process.env.SHIGMA_MOCK_TODO_TASK === "1"
 						? todoTaskScript()
 						: process.env.SHIGMA_MOCK_ACTIVITY === "1" && text.trim()

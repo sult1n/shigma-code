@@ -118,6 +118,63 @@ function countMcpServers(cwd: string | undefined): number {
 	return names.size;
 }
 
+export type StreamStallPoll = {
+	/** Тишина достигла warnMs, но ещё не abortMs. */
+	stalled: boolean;
+	/** Тишина достигла abortMs — пора прервать ход (срабатывает один раз). */
+	abort: boolean;
+	silenceMs: number;
+};
+
+/**
+ * Детектор зависшего LLM-стрима: считает тишину от последнего токена/тула/
+ * субагента/retry. Срабатывает только когда main подтверждает, что идёт
+ * чистая генерация без активных тулзов и retry.
+ */
+export class StreamStallWatchdog {
+	readonly warnMs: number;
+	readonly abortMs: number;
+	private readonly now: () => number;
+	private lastStreamActivityAt: number;
+	private aborted = false;
+
+	constructor(options: { warnMs?: number; abortMs?: number; now?: () => number } = {}) {
+		this.now = options.now ?? Date.now;
+		this.warnMs = Math.max(1, Math.floor(options.warnMs ?? 45_000));
+		this.abortMs = Math.max(this.warnMs + 1, Math.floor(options.abortMs ?? 90_000));
+		this.lastStreamActivityAt = this.now();
+	}
+
+	get lastActivityAt(): number {
+		return this.lastStreamActivityAt;
+	}
+
+	activity(now = this.now()): void {
+		this.lastStreamActivityAt = now;
+		this.aborted = false;
+	}
+
+	reset(now = this.now()): void {
+		this.activity(now);
+	}
+
+	poll(now = this.now(), eligible = true): StreamStallPoll {
+		if (!eligible) {
+			// Во время тула/retry пауза таймера не считается; вернувшийся стрим
+			// обязан прислать activity() (tool_result/retry_end/delta).
+			this.aborted = false;
+			return { stalled: false, abort: false, silenceMs: 0 };
+		}
+		const silenceMs = Math.max(0, now - this.lastStreamActivityAt);
+		if (silenceMs >= this.abortMs) {
+			if (this.aborted) return { stalled: true, abort: false, silenceMs };
+			this.aborted = true;
+			return { stalled: true, abort: true, silenceMs };
+		}
+		return { stalled: silenceMs >= this.warnMs, abort: false, silenceMs };
+	}
+}
+
 export class OmpRpcBackend implements Backend {
 	readonly name = "omp-rpc";
 	private child?: ChildProcessWithoutNullStreams;
@@ -173,6 +230,12 @@ export class OmpRpcBackend implements Backend {
 	>();
 	private readonly promptPending = new Map<string, { resolve: (data: Frame) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }>();
 	private disposed = false;
+	/** Последняя активность LLM/тула/субагента/retry для диагностики stall. */
+	private lastStreamActivityAt = Date.now();
+
+	noteStreamActivity(): void {
+		this.lastStreamActivityAt = Date.now();
+	}
 
 	constructor(options: RpcOptions = {}) {
 		this.options = options;
@@ -372,6 +435,7 @@ export class OmpRpcBackend implements Backend {
 			bufferBytes: Buffer.byteLength(this.buffer, "utf8"),
 			pendingPrompts: this.promptPending.size,
 			disposed: this.disposed,
+			lastStreamActivityAt: this.lastStreamActivityAt,
 		};
 	}
 
@@ -486,6 +550,21 @@ export class OmpRpcBackend implements Backend {
 		this.watchdog?.noteFrame(frame as never);
 		for (const listener of this.rawListeners) listener(frame);
 		const type = String(frame.type ?? "");
+		if (
+			type === "message_start" ||
+			type === "message_end" ||
+			type === "message_update" ||
+			type === "tool_execution_start" ||
+			type === "tool_execution_update" ||
+			type === "tool_execution_end" ||
+			type.startsWith("subagent_") ||
+			type === "auto_retry_start" ||
+			type === "auto_retry_end" ||
+			type === "retry_fallback_applied" ||
+			type === "retry_fallback_succeeded"
+		) {
+			this.noteStreamActivity();
+		}
 		switch (type) {
 			case "ready":
 				this.options.log?.("omp: ready");

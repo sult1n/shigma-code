@@ -23,6 +23,7 @@ import { mixHex, opaqueParts, styled } from "./styled.ts";
 import {
 	buildTranscriptLines,
 	columnToIndex,
+	displayWidth,
 	formatThinkingHeader,
 	wrapWordText,
 	type LinePart,
@@ -139,6 +140,7 @@ export class App {
 	private inspectorAttached = false;
 	private inspectorRows = 0;
 	private inspectorTab: "agents" | "todos" | "jobs" = "agents";
+	private inspectorTabPinned = false;
 	private inspectorScroll = 0;
 	private selectedAgentId?: string;
 	private lastInspectorTick = 0;
@@ -208,6 +210,8 @@ export class App {
 	private windowStart = 0;
 	private windowEnd = 0;
 	private windowKey = "";
+	/** Реальная высота content без topSpacer для короткой истории. */
+	private shortBaseHeight = 0;
 	private headerNode?: BoxRenderable;
 	private selectedBg: string;
 	private selectedFg: string;
@@ -472,13 +476,12 @@ export class App {
 		this.syncComposerHeight();
 		this.renderComposerRule();
 		this.renderTranscript();
-		// Живой спиннер/таймер + секундный пересчёт времени ризонинга.
+		// Живой спиннер/таймер: 100ms — только строка Gen Bar. Лента,
+		// скролл и окно виртуализации на этом тике не пересчитываются.
 		this.ticker = setInterval(() => {
 			this.syncSheetOpen();
 			const now = Date.now();
-			if (this.generation) this.renderGeneration(now);
-			if (this.follow) this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
-			this.applyWindow();
+			if (this.generation) this.renderGeneration(now, true);
 			if (now - this.lastInspectorTick >= 1000 && this.inspectorAttached) {
 				this.lastInspectorTick = now;
 				this.renderInspector();
@@ -695,6 +698,21 @@ export class App {
 		this.renderer.requestRender?.();
 	}
 
+	/** Вернуть фокус в композер (после авто-прерывания зависшего стрима). */
+	focusComposer(): void {
+		try {
+			this.renderer.focusRenderable(this.textarea);
+		} catch {
+			// old renderer/focus manager
+		}
+		try {
+			this.textarea.focus();
+		} catch {
+			// textarea уничтожен
+		}
+		this.renderer.requestRender?.();
+	}
+
 	/**
 	 * Переносит модалку из renderer.root в наш корень последним ребёнком:
 	 * так она гарантированно рисуется поверх ленты (zIndex соседей не спасал).
@@ -748,6 +766,7 @@ export class App {
 		this.renderInspector();
 		this.renderQueue();
 		this.renderComposerRule();
+		this.syncShortHistoryToViewport();
 		this.renderer.requestRender?.();
 	}
 
@@ -825,7 +844,7 @@ export class App {
 		this.renderInspector();
 		this.renderQueue();
 		this.renderNewOutputRow();
-		if (this.generation) this.renderGeneration(Date.now());
+		if (this.generation) this.renderGeneration(Date.now(), false);
 		if (this.promptsBox) {
 			this.promptsBox.maxHeight = Math.max(8, Math.floor(this.renderer.height * 0.48));
 			this.renderPrompts();
@@ -868,10 +887,10 @@ export class App {
 		let rows = ruleRows + composerRows + 2;
 		if (this.inspectorAttached) rows += Math.max(1, this.inspectorRows);
 		if (this.queueAttached) rows += Math.max(1, this.queueRows);
-		if (this.noticeRow.height > 0) rows += 1;
-		if (this.newOutputRow.height > 0) rows += 1;
-		if (this.generationRow.height > 0) rows += 1;
-		if (this.sheetDock.getChildren().length > 0) rows += Math.max(1, this.sheetDock.height);
+		if (this.noticeText) rows += 1;
+		if (this.pendingOutput) rows += 1;
+		if (this.generation) rows += 1;
+		if (this.sheetDock.getChildren().length > 0) rows += Math.max(1, Number(this.sheetDock.height) || 1);
 		return rows;
 	}
 
@@ -972,7 +991,7 @@ export class App {
 		this.renderInspector();
 		this.renderQueue();
 		this.renderNewOutputRow();
-		if (this.generation) this.renderGeneration(Date.now());
+		if (this.generation) this.renderGeneration(Date.now(), false);
 		if (this.noticeText) this.renderNotice();
 		if (this.promptsBox) {
 			this.promptsBox.borderColor = t.accent;
@@ -998,15 +1017,16 @@ export class App {
 		// блоков. На стриминговых дельтах перерисовываем только изменившийся
 		// диапазон блоков, а не всю ленту после него.
 		let full = false;
+		let grew = false;
 		if (firstChanged === 0 || state.blocks.length < previous.blocks.length) {
 			this.renderTranscript();
 			full = true;
 		} else if (firstChanged === previous.blocks.length && state.blocks.length > previous.blocks.length) {
 			// Дописывание в конец: не пересобираем всю ленту (на длинной
 			// истории каждый tool-блок стоил full rebuild и раздувал RSS).
-			this.appendTranscriptBlocks(firstChanged);
+			grew = this.appendTranscriptBlocks(firstChanged);
 		} else if (firstChanged > 0 && lastChanged >= firstChanged) {
-			this.renderTranscriptRange(firstChanged, lastChanged, previous.blocks.length);
+			grew = this.renderTranscriptRange(firstChanged, lastChanged, previous.blocks.length);
 		}
 		if (!full && previous.session !== state.session) this.refreshHeader();
 		if (
@@ -1022,7 +1042,7 @@ export class App {
 			this.renderQueue();
 		}
 		if (full || previous.session !== state.session) this.renderStatus();
-		this.trackScroll(hadNewBlocks);
+		this.trackScroll(hadNewBlocks, grew);
 	}
 
 	/** Живая строка над композером; undefined — скрыть. */
@@ -1031,17 +1051,21 @@ export class App {
 		if (!status) {
 			this.generationRow.height = 0;
 			this.generationText.content = "";
+			this.syncShortHistoryToViewport();
 			this.renderer.requestRender?.();
 			return;
 		}
 		this.generationRow.height = 1;
-		this.renderGeneration(Date.now());
+		this.syncShortHistoryToViewport();
+		this.renderGeneration(Date.now(), false);
 	}
 
-	private renderGeneration(now: number): void {
+	private renderGeneration(now: number, advanceFrame: boolean): void {
 		const status = this.generation;
 		if (!status) return;
-		this.generationFrame = (this.generationFrame + 1) % 10;
+		// Кадр спиннера двигает только 100ms-тикер. Обновления токенов из
+		// стрима меняют текст Gen Bar, но не крутят спиннер рывками.
+		if (advanceFrame) this.generationFrame = (this.generationFrame + 1) % 10;
 		const line = formatGenerationLine({
 			frame: this.generationFrame,
 			action: status.action,
@@ -1049,14 +1073,17 @@ export class App {
 			now,
 			tokens: status.tokens,
 			retry: status.retry,
+			stalledMs: status.stalledMs,
 		});
 		// `<spinner> <Action>... (...)` — спиннер акцентом, остальное muted.
+		// Зависший стрим подсвечивается целиком warn-цветом.
 		const width = Math.max(1, this.renderer.width - 2);
 		const padded = line.length < width ? `${line}${" ".repeat(width - line.length)}` : line;
 		const spinner = padded.slice(0, 1);
+		const warn = status.stalledMs !== undefined;
 		this.generationText.content = styled([
-			{ text: spinner, fg: this.themeValue.colors.accent },
-			{ text: padded.slice(1), fg: this.themeValue.colors.muted },
+			{ text: spinner, fg: warn ? this.themeValue.colors.warn : this.themeValue.colors.accent },
+			{ text: padded.slice(1), fg: warn ? this.themeValue.colors.warn : this.themeValue.colors.muted },
 		]);
 		this.renderer.requestRender?.();
 	}
@@ -1087,10 +1114,12 @@ export class App {
 		for (const child of this.noticeRow.getChildren()) child.destroy();
 		if (!this.noticeText) {
 			this.noticeRow.height = 0;
+			this.syncShortHistoryToViewport();
 			this.renderer.requestRender?.();
 			return;
 		}
 		this.noticeRow.height = 1;
+		this.syncShortHistoryToViewport();
 		this.noticeRow.add(
 			new TextRenderable(this.renderer, {
 				content: styled([
@@ -1224,6 +1253,7 @@ export class App {
 		}
 		this.inspectorAttached = false;
 		this.inspectorRows = 0;
+		this.syncShortHistoryToViewport();
 	}
 
 	private ensureInspector(): void {
@@ -1248,6 +1278,7 @@ export class App {
 		}
 		this.queueAttached = false;
 		this.queueRows = 0;
+		this.syncShortHistoryToViewport();
 	}
 
 	private ensureQueue(): void {
@@ -1274,6 +1305,21 @@ export class App {
 		if (width <= 0) return "";
 		if (one.length <= width) return one;
 		return `${one.slice(0, Math.max(1, width - 1)).trimEnd()}…`;
+	}
+
+	private static clipDisplayLine(text: string, width: number): string {
+		const one = text.replace(/\s+/g, " ").trim();
+		if (width <= 0) return "";
+		if (displayWidth(one) <= width) return one;
+		let out = "";
+		let used = 0;
+		for (const char of one) {
+			const charWidth = displayWidth(char);
+			if (used + charWidth > width - 1) break;
+			out += char;
+			used += charWidth;
+		}
+		return `${out}…`;
 	}
 
 	private static partsText(parts: readonly LinePart[]): string {
@@ -1340,12 +1386,16 @@ export class App {
 
 		if (tabs.length === 0) {
 			this.detachInspector();
+			this.syncShortHistoryToViewport();
 			this.renderer.requestRender?.();
 			return;
 		}
 		this.ensureInspector();
 		for (const child of this.inspectorBox.getChildren()) child.destroy();
-		if (!tabs.some((tab) => tab.id === this.inspectorTab)) this.inspectorTab = tabs[0]!.id;
+		if (!this.inspectorTabPinned || !tabs.some((tab) => tab.id === this.inspectorTab)) {
+			this.inspectorTab = tabs[0]!.id;
+			this.inspectorTabPinned = false;
+		}
 		const active = tabs.find((tab) => tab.id === this.inspectorTab) ?? tabs[0]!;
 
 		const width = Math.max(20, Math.floor(this.renderer.width));
@@ -1390,6 +1440,7 @@ export class App {
 					this.handlers.onToggleDock();
 				} else {
 					this.inspectorTab = tab.id;
+					this.inspectorTabPinned = true;
 					this.inspectorScroll = 0;
 					if (!this.stateValue.dockExpanded) this.handlers.onToggleDock();
 					else this.renderInspector();
@@ -1410,6 +1461,8 @@ export class App {
 
 		if (!state.dockExpanded) {
 			this.inspectorBox.height = 2;
+			this.inspectorRows = 2;
+			this.syncShortHistoryToViewport();
 			this.renderer.requestRender?.();
 			return;
 		}
@@ -1551,6 +1604,7 @@ export class App {
 		);
 		this.inspectorRows = 2 + panelRows + 2;
 		this.inspectorBox.height = this.inspectorRows;
+		this.syncShortHistoryToViewport();
 		this.renderer.requestRender?.();
 	}
 
@@ -1569,6 +1623,7 @@ export class App {
 		];
 		if (items.length === 0) {
 			this.detachQueue();
+			this.syncShortHistoryToViewport();
 			this.renderer.requestRender?.();
 			return;
 		}
@@ -1586,47 +1641,64 @@ export class App {
 				backgroundColor: stripBg,
 			});
 			const tag = new TextRenderable(this.renderer, {
-				content: styled([{ text: item.kind === "steering" ? "[steer]" : "[queue]", fg: item.kind === "steering" ? t.modeEdit : t.muted, bold: true }]),
+				content: styled([{ text: item.kind === "steering" ? "[steer]" : "[queue]", fg: item.kind === "steering" ? t.modeEdit : t.fg, bold: true }]),
+				flexShrink: 0,
 				selectable: false,
 			});
 			const chevron = new TextRenderable(this.renderer, {
 				content: styled([{ text: " > ", fg: t.muted }]),
+				flexShrink: 0,
 				selectable: false,
 			});
+			const promptText = App.clipDisplayLine(item.text, Math.max(1, this.renderer.width - 2 - (7 + 3 + (item.kind === "followUp" ? 9 + 8 + 5 : 8 + 5))));
 			const text = new TextRenderable(this.renderer, {
-				content: styled([{ text: item.text, fg: t.fg }]),
+				content: styled([{ text: promptText, fg: t.fg }]),
 				flexGrow: 1,
-				truncate: true,
+				flexShrink: 1,
+				minWidth: 0,
+				truncate: false,
 				wrapMode: "none",
 				selectable: false,
 			});
 			row.add(tag);
 			row.add(chevron);
 			row.add(text);
+			// Кнопки в отдельном не сжимаемом контейнере: длинный промпт
+			// обрезается только в text, а [steer]/[edit]/[×] остаются видны.
+			const actions = new BoxRenderable(this.renderer, {
+				flexDirection: "row",
+				flexShrink: 0,
+				backgroundColor: stripBg,
+			});
 			if (item.kind === "followUp") {
 				const promote = new TextRenderable(this.renderer, {
-					content: styled([{ text: "  [steer]", fg: t.muted }]),
+					content: styled([{ text: "  [steer]", fg: t.fg }]),
+					flexShrink: 0,
 					selectable: false,
 				});
 				promote.onMouseDown = () => this.handlers.onPromoteQueued?.(item.text);
-				row.add(promote);
+				actions.add(promote);
 			}
 			const edit = new TextRenderable(this.renderer, {
-				content: styled([{ text: "  [edit]", fg: t.muted }]),
+				content: styled([{ text: "  [edit]", fg: t.fg }]),
+				flexShrink: 0,
 				selectable: false,
 			});
 			edit.onMouseDown = () => this.handlers.onEditQueued?.(item.kind, item.text);
-			row.add(edit);
+			actions.add(edit);
 			const remove = new TextRenderable(this.renderer, {
-				content: styled([{ text: "  [×]", fg: t.muted }]),
+				content: styled([{ text: "  [×]", fg: t.fg }]),
+				flexShrink: 0,
 				selectable: false,
 			});
 			remove.onMouseDown = () => this.handlers.onRemoveQueued?.(item.kind, item.text);
-			row.add(remove);
+			actions.add(remove);
+			row.add(actions);
 			this.queueBox.add(row);
 		}
 		this.queueRows = items.length;
 		this.queueBox.height = items.length;
+		this.syncShortHistoryToViewport();
 		this.renderer.requestRender?.();
 	}
 
@@ -1673,9 +1745,11 @@ export class App {
 		for (const child of this.newOutputRow.getChildren()) child.destroy();
 		if (!this.pendingOutput) {
 			this.newOutputRow.height = 0;
+			this.syncShortHistoryToViewport();
 			return;
 		}
 		this.newOutputRow.height = 1;
+		this.syncShortHistoryToViewport();
 		const row = new TextRenderable(this.renderer, {
 			content: styled([{ text: "↓ New output", fg: t.accent }]),
 			selectable: false,
@@ -1685,13 +1759,15 @@ export class App {
 	}
 
 	/** Вызывается после каждого состояния: лента либо следует за низом, либо копит «New output». */
-	private trackScroll(hadNewBlocks: boolean): void {
+	private trackScroll(hadNewBlocks: boolean, grew: boolean): void {
 		const wasPending = this.pendingOutput;
+		const changed = hadNewBlocks || grew;
 		if (this.follow) {
-			this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
-			this.applyWindow(true);
+			// Scroll only when высота ленты реально выросла/добавились строки:
+			// переписывание того же числа строк не должно дёргать скролл и layout.
+			if (changed) this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
 			this.pendingOutput = false;
-		} else if (hadNewBlocks && !this.pendingOutput) {
+		} else if (changed && !this.pendingOutput) {
 			// Пользователь открутил вверх: не прыгаем вниз, показываем «↓ New output».
 			this.pendingOutput = true;
 		}
@@ -1814,7 +1890,7 @@ export class App {
 			line.parts = header.parts;
 			line.text = header.text;
 			this.lineViews[render.start + offset] = line;
-			this.updateBlockNode(render, render.lines);
+			this.updateBlockNode(render, render.lines, render.trimmed === true);
 			changed = true;
 		}
 		if (changed) this.renderer.requestRender?.();
@@ -1902,14 +1978,152 @@ export class App {
 		return { id: block.id, box, text, start: 0, count: lines.length, lines, ...(trimmed ? { trimmed } : {}) };
 	}
 
-	private updateBlockNode(render: BlockRender, lines: ViewLine[]): void {
+	private updateBlockNode(render: BlockRender, lines: ViewLine[], keepTrimmed = false): void {
 		render.lines = lines;
 		render.count = lines.length;
-		render.trimmed = false;
 		render.box.height = Math.max(1, lines.length);
 		render.box.backgroundColor = this.themeValue.colors.bg;
+		if (keepTrimmed) {
+			// Offscreen-текст остаётся выгруженным из native-сцены.
+			render.trimmed = true;
+			return;
+		}
+		render.trimmed = false;
 		render.text.height = Math.max(1, lines.length);
 		render.text.content = styled(this.blockStyledParts(lines));
+	}
+
+	/**
+	 * Инкрементально обновляет один блок: пересобирает строки только этого
+	 * блока и правит его срез в lineViews/lineNodes. Остальные BlockRender,
+	 * их Box/Text и Yoga-дети не трогаются.
+	 */
+	private updateBlockIncremental(index: number, block: Block): { lineDelta: number; heightDelta: number } {
+		const render = this.blockRenders[index]!;
+		const lines = this.computeBlockLines(block);
+		this.blockLines.set(block.id, lines);
+		const oldCount = render.lines.length;
+		const delta = lines.length - oldCount;
+		const heightDelta = Math.max(1, lines.length) - Math.max(1, oldCount);
+		const start = render.start;
+		const mounted =
+			this.windowKey === "all" ||
+			(index >= this.windowStart && index < this.windowEnd);
+		if (mounted) {
+			this.updateBlockNode(render, lines);
+		} else {
+			render.lines = lines;
+			render.count = lines.length;
+			render.box.height = Math.max(1, lines.length);
+			render.box.backgroundColor = this.themeValue.colors.bg;
+			if (!render.trimmed) {
+				render.text.content = "";
+				render.trimmed = true;
+			}
+		}
+		const box = render.box;
+		const text = render.text;
+		if (delta === 0) {
+			for (let offset = 0; offset < lines.length; offset += 1) {
+				const line = lines[offset]!;
+				this.lineViews[start + offset] = line;
+				this.lineNodes[start + offset] = { box, text, line, offset };
+			}
+			return { lineDelta: 0, heightDelta };
+		}
+		if (index === this.blockRenders.length - 1) {
+			// Активный стримящийся блок в конце: обновляем только хвост
+			// индекса, без O(всей ленты) rebuildLineIndex. Проверяем именно
+			// индекс, а не только конец lineViews: пустой блок (0 строк)
+			// после него имеет тот же start.
+			this.lineViews.length = start;
+			this.lineNodes.length = start;
+			for (let offset = 0; offset < lines.length; offset += 1) {
+				const line = lines[offset]!;
+				this.lineViews.push(line);
+				this.lineNodes.push({ box, text, line, offset });
+			}
+			return { lineDelta: delta, heightDelta };
+		}
+		const beforeViews = this.lineViews.slice(0, start);
+		const afterViews = this.lineViews.slice(start + oldCount);
+		const beforeNodes = this.lineNodes.slice(0, start);
+		const afterNodes = this.lineNodes.slice(start + oldCount);
+		const nextNodes = lines.map((line, offset) => ({ box, text, line, offset }));
+		this.lineViews = [...beforeViews, ...lines, ...afterViews];
+		this.lineNodes = [...beforeNodes, ...nextNodes, ...afterNodes];
+		for (let next = index + 1; next < this.blockRenders.length; next += 1) {
+			this.blockRenders[next]!.start += delta;
+		}
+		return { lineDelta: delta, heightDelta };
+	}
+
+	private scrollViewportHeight(): number {
+		const computed = Math.max(0, this.renderer.height - this.bottomRows());
+		if (computed > 0) return computed;
+		const live = Number(this.scroll.viewport?.height) || 0;
+		return live > 0 ? live : Math.max(0, this.renderer.height - 5);
+	}
+
+	/** Короткая история прижата к низу: сдвигаем только верхний spacer. */
+	private adjustShortHistorySpacer(heightDelta: number): void {
+		if (heightDelta === 0) return;
+		if (this.shortBaseHeight <= 0) {
+			this.shortBaseHeight = this.lineViews.length + Math.max(4, Number(this.headerNode?.height) || 0) + 2;
+		}
+		this.shortBaseHeight = Math.max(0, this.shortBaseHeight + heightDelta);
+		const viewportHeight = this.scrollViewportHeight();
+		const desiredTop = Math.max(0, viewportHeight - this.shortBaseHeight);
+		const spacerMounted = this.content.getChildren().includes(this.topSpacer);
+		if (desiredTop !== this.topSpacer.height) this.topSpacer.height = desiredTop;
+		if (desiredTop > 0 && !spacerMounted) {
+			const first = this.blockRenders[0]?.box;
+			if (first) this.content.insertBefore(this.topSpacer, first);
+			else this.content.add(this.topSpacer);
+		}
+	}
+
+	/** Пересчитать верхний spacer короткой ленты при смене высоты нижних панелей. */
+	private syncShortHistoryToViewport(): void {
+		if (this.windowKey !== "all" || this.shortBaseHeight <= 0) return;
+		const viewportHeight = this.scrollViewportHeight();
+		const desiredTop = Math.max(0, viewportHeight - this.shortBaseHeight);
+		if (desiredTop === this.topSpacer.height) return;
+		this.topSpacer.height = desiredTop;
+		const spacerMounted = this.content.getChildren().includes(this.topSpacer);
+		if (desiredTop > 0 && !spacerMounted) {
+			const first = this.blockRenders[0]?.box;
+			if (first) this.content.insertBefore(this.topSpacer, first);
+			else this.content.add(this.topSpacer);
+		}
+		if (this.follow) this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
+		this.renderer.requestRender?.();
+	}
+
+	/** Переключить окно/спейсеры после изменения числа строк в блоках. */
+	private syncWindowAfterBlockChange(lineDelta: number, heightDelta: number): void {
+		if (lineDelta === 0 && heightDelta === 0) return;
+		if (this.lineViews.length <= 1500) {
+			if (this.windowKey !== "all") {
+				this.applyWindow(true);
+				return;
+			}
+			this.adjustShortHistorySpacer(heightDelta);
+			return;
+		}
+		if (lineDelta === 0) return;
+		if (this.windowKey === "all") {
+			this.applyWindow(true);
+			return;
+		}
+		let topHeight = 0;
+		for (let index = 0; index < this.windowStart; index += 1) topHeight += this.blockRenders[index]!.count;
+		let bottomHeight = 0;
+		for (let index = this.windowEnd; index < this.blockRenders.length; index += 1) bottomHeight += this.blockRenders[index]!.count;
+		if (this.topSpacer.height !== topHeight) this.topSpacer.height = topHeight;
+		if (this.bottomSpacer.height !== bottomHeight) this.bottomSpacer.height = bottomHeight;
+		// Пересчитываем границы окна, но не пересобираем детей, если key тот же.
+		this.applyWindow(false);
 	}
 
 	private rebuildLineIndex(): void {
@@ -1935,6 +2149,7 @@ export class App {
 			this.windowStart = 0;
 			this.windowEnd = 0;
 			this.windowKey = "";
+			this.shortBaseHeight = 0;
 			return;
 		}
 		// На обычной истории виртуализация не нужна: держим все блоки, чтобы
@@ -1942,14 +2157,13 @@ export class App {
 		if (this.lineViews.length <= 1500) {
 			// Короткая история прижата к низу: между последним футером и
 			// линией композера не должно быть пустых экранов.
-			const liveViewport = Number(this.scroll.viewport?.height) || 0;
-			const viewportHeight = liveViewport > 0 ? liveViewport : Math.max(0, this.renderer.height - 5);
-			const spacerMounted = this.content.getChildren().includes(this.topSpacer);
-			const measured = Number(this.content.height) || 0;
-			const baseHeight =
-				measured > 0
-					? Math.max(0, measured - (spacerMounted ? this.topSpacer.height : 0))
-					: this.lineViews.length + Math.max(4, Number(this.headerNode?.height) || 0) + 2;
+			const viewportHeight = this.scrollViewportHeight();
+			let blocksHeight = 0;
+			for (const render of this.blockRenders) blocksHeight += Math.max(1, render.lines.length);
+			// Детерминированная высота без чтения устаревшего content.height:
+			// два applyWindow(true) подряд до layout иначе накапливали ошибку.
+			const baseHeight = blocksHeight + Math.max(4, Number(this.headerNode?.height) || 0) + 2;
+			this.shortBaseHeight = baseHeight;
 			const desiredTop = Math.max(0, viewportHeight - baseHeight);
 			if (!force && this.windowKey === "all" && this.topSpacer.height === desiredTop) return;
 			this.windowKey = "all";
@@ -2040,54 +2254,72 @@ export class App {
 	}
 
 	/** Дописать новые блоки, сохранив уже созданные Box/Text старых. */
-	private appendTranscriptBlocks(from: number): void {
-		const keep = this.scroll.scrollTop;
+	private appendTranscriptBlocks(from: number): boolean {
 		const added: Array<{ block: Block; lines: ViewLine[] }> = [];
 		let addedLines = 0;
+		let addedHeight = 0;
 		for (let index = from; index < this.stateValue.blocks.length; index += 1) {
 			const block = this.stateValue.blocks[index]!;
 			const lines = this.computeBlockLines(block);
 			this.blockLines.set(block.id, lines);
 			added.push({ block, lines });
 			addedLines += lines.length;
+			addedHeight += Math.max(1, lines.length);
 		}
 		const windowed = this.lineViews.length + addedLines > 1500;
+		const previouslyAll = this.windowKey === "all";
+		const created: BlockRender[] = [];
 		for (const entry of added) {
-			this.blockRenders.push(this.createBlockNode(entry.block, entry.lines, windowed));
+			const render = this.createBlockNode(entry.block, entry.lines, windowed || !previouslyAll);
+			render.start = this.lineViews.length;
+			this.blockRenders.push(render);
+			created.push(render);
+			for (let offset = 0; offset < entry.lines.length; offset += 1) {
+				const line = entry.lines[offset]!;
+				this.lineViews.push(line);
+				this.lineNodes.push({ box: render.box, text: render.text, line, offset });
+			}
 		}
-		this.rebuildLineIndex();
-		this.applyWindow(true);
-		this.applySelectionHighlight();
-		if (this.follow) this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
-		else this.scroll.scrollTop = keep;
-		this.applyWindow(true);
+		if (windowed || !previouslyAll) {
+			this.applyWindow(true);
+			if (this.selection.active) this.applySelectionHighlight();
+			return addedLines > 0;
+		}
+		// Короткая история: просто дописываем новые Box в конец content,
+		// не пересоздавая и не перемонтируя прошлые блоки.
+		for (const render of created) this.content.add(render.box);
+		this.windowStart = 0;
+		this.windowEnd = this.blockRenders.length;
+		this.adjustShortHistorySpacer(addedHeight);
+		if (this.selection.active) this.applySelectionHighlight();
+		this.renderer.requestRender?.();
+		return addedLines > 0;
 	}
 
 	/** Обновить только изменившиеся блоки, не пересоздавая их Box/Text. */
-	private renderTranscriptRange(firstChanged: number, lastChanged: number, previousBlockCount: number): void {
+	private renderTranscriptRange(firstChanged: number, lastChanged: number, previousBlockCount: number): boolean {
 		if (this.stateValue.blocks.length !== previousBlockCount) {
 			this.renderTranscript();
-			return;
+			return true;
 		}
-		const keep = this.scroll.scrollTop;
 		const blocks = this.stateValue.blocks;
+		let lineDelta = 0;
+		let heightDelta = 0;
 		for (let index = firstChanged; index <= lastChanged; index += 1) {
 			const block = blocks[index]!;
 			const render = this.blockRenders[index];
 			if (!render || render.id !== block.id) {
 				this.renderTranscript();
-				return;
+				return true;
 			}
-			const lines = this.computeBlockLines(block);
-			this.blockLines.set(block.id, lines);
-			this.updateBlockNode(render, lines);
+			const deltas = this.updateBlockIncremental(index, block);
+			lineDelta += deltas.lineDelta;
+			heightDelta += deltas.heightDelta;
 		}
-		this.rebuildLineIndex();
-		this.applyWindow(true);
+		if (lineDelta !== 0 || heightDelta !== 0) this.syncWindowAfterBlockChange(lineDelta, heightDelta);
 		this.applySelectionHighlight();
-		if (this.follow) this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
-		else this.scroll.scrollTop = keep;
-		this.applyWindow(true);
+		this.renderer.requestRender?.();
+		return lineDelta > 0;
 	}
 
 	/** Обновить только шапку (модель/cwd/ветка) без пересборки транскрипта. */
