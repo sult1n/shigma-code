@@ -228,7 +228,6 @@ export class App {
 	// ── живая строка генерации ───────────────────────────────────────────────
 	private generation?: GenerationStatus;
 	private generationFrame = 0;
-	private generationShimmer = 0;
 	private generationRenderKey = "";
 
 	constructor(renderer: CliRenderer, theme: Theme, info: AppInfo, handlers: AppHandlers) {
@@ -483,8 +482,8 @@ export class App {
 		this.syncComposerHeight();
 		this.renderComposerRule();
 		this.renderTranscript();
-		// Gen Bar: 50ms (~20 FPS) двигает только спиннер/gradient-блик строки
-		// генерации. ScrollBox, блоки ленты и остальные панели не трогаются.
+		// Gen Bar: 50ms (~20 FPS) двигает только спиннер строки генерации.
+		// ScrollBox, блоки ленты и остальные панели не трогаются.
 		this.ticker = setInterval(() => {
 			if (!this.generation) return;
 			this.renderGeneration(Date.now(), true);
@@ -1081,15 +1080,11 @@ export class App {
 	private renderGeneration(now: number, advanceFrame: boolean): void {
 		const status = this.generation;
 		if (!status) return;
-		// Кадр спиннера и блик двигает только 80ms-тикер. Стриминговые
-		// обновления меняют текст/токены, но не дёргают анимацию рывками.
-		if (advanceFrame) {
-			this.generationFrame = (this.generationFrame + 1) % 10;
-			this.generationShimmer = (this.generationShimmer + 1) % 1_000_000;
-		}
+		// Кадр спиннера двигает только 50ms-тикер. Стриминговые обновления
+		// меняют текст/токены, но не дёргают анимацию рывками.
+		if (advanceFrame) this.generationFrame = (this.generationFrame + 1) % 10;
 		const segments = generationLineSegments({
 			frame: this.generationFrame,
-			shimmerFrame: this.generationShimmer,
 			action: status.action,
 			startedAt: status.startedAt,
 			now,
@@ -1109,16 +1104,7 @@ export class App {
 		const colors = this.themeValue.colors;
 		const parts = segments.map((segment) => ({
 			text: segment.text,
-			fg: warn
-				? colors.warn
-				: segment.role === "spinner" || segment.role === "peak"
-					? colors.accent
-					: segment.role === "strong"
-						? colors.fg
-						: segment.role === "dim"
-							? colors.dim
-							: colors.muted,
-			...(segment.role === "peak" && !warn ? { bold: true } : {}),
+			fg: warn ? colors.warn : segment.role === "spinner" ? colors.accent : colors.muted,
 		}));
 		if (padded > 0) parts.push({ text: " ".repeat(padded), fg: warn ? colors.warn : colors.muted });
 		this.generationText.content = styled(parts);

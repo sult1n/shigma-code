@@ -221,8 +221,9 @@ streamSetup.renderer.on("frame", onFrame);
 streamApp.setGeneration({ action: "Thinking", startedAt: Date.now(), tokens: 1234 });
 await new Promise((resolve) => setTimeout(resolve, 1000));
 streamSetup.renderer.off("frame", onFrame);
-console.log(`gen_bar_1000ms: ${uniqueVisuals.size} unique visual frames (${frameCount} frames)`);
-if (uniqueVisuals.size < 18) throw new Error(`Gen Bar дал ${uniqueVisuals.size} < 18 уникальных кадров за 1000ms`);
+console.log(`gen_bar_1000ms: ${uniqueVisuals.size} unique visual states (${frameCount} rendered frames)`);
+if (frameCount < 18) throw new Error(`Gen Bar дал ${frameCount} < 18 отрисованных кадров за 1000ms`);
+if (uniqueVisuals.size < 8) throw new Error(`Gen Bar дал ${uniqueVisuals.size} < 8 уникальных состояний спиннера за 1000ms`);
 
 streamApp.destroy();
 await streamSetup.dispose();

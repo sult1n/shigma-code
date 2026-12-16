@@ -31,7 +31,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 test(
-	"App real FPS: Gen Bar ~20 FPS с gradient shimmer, стрим Thinking/текста без секундной задержки",
+	"App real FPS: Gen Bar ~20 FPS, стрим Thinking/текста без секундной задержки",
 	{ timeout: 15_000 },
 	async () => {
 		const { renderer, renderOnce, captureCharFrame, captureSpans, dispose } = await createTestRenderer({
@@ -133,8 +133,8 @@ test(
 			// визуальных кадров (при 50ms тике ожидается ~20).
 			assert.ok(framesDuringSecond.length >= 18, `ожидалось >= 18 кадров Gen Bar за 1s, увидели ${framesDuringSecond.length}`);
 			assert.ok(
-				uniqueVisual.size >= 18,
-				`ожидалось >= 18 уникальных визуальных состояний Gen Bar за 1s, увидели ${uniqueVisual.size}`,
+				uniqueVisual.size >= 8,
+				`ожидалось >= 8 уникальных визуальных состояний Gen Bar за 1s, увидели ${uniqueVisual.size}`,
 			);
 			assert.ok(
 				uniqueLines.size >= 8,
