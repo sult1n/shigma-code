@@ -1,147 +1,195 @@
 # shigma code
 
-Минималистичный TUI поверх бэкенда **oh-my-pi** (`omp`). Не форк: отдельное приложение,
-которое говорит с `omp --mode rpc-ui` по JSONL (protocol v2), плюс `--mock` для UI-разработки.
+[Русский](README.md) · [English](README.en.md)
 
-## Запуск
+Минималистичный терминальный интерфейс для агента **oh-my-pi** (`omp`).  
+Это не форк `omp`: отдельное приложение на TypeScript/OpenTUI, которое общается с `omp --mode rpc-ui` по JSONL (protocol v2). Для разработки и UI-тестов есть полностью детерминированный `--mock`-режим.
+
+## Возможности
+
+- **Транскрипт**: markdown, блоки `Thinking` с раскрытием, однострочные карточки инструментов, раскрашенные diff'ы, сворачиваемые серии шагов длинного хода, футер с моделью, временем хода, `tok/s` и контекстом.
+- **Композер**: отправка, follow-up и steer во время стрима, очередь сообщений с edit/remove/promote, многострочный ввод, история промптов, `!cmd` / `!!cmd` для прямого shell.
+- **Автодополнение**: `/` — встроенные и динамические команды `omp` (скиллы, MCP-промпты), `@` — fuzzy-поиск файлов с учётом `.gitignore`.
+- **Навигация**: прокрутка колесом и `PageUp`/`PageDown`, пауза автопрокрутки, поиск `Ctrl+F`, переходы между промптами, `Esc+Esc` → `/prompts`.
+- **Выделение и копирование**: drag-выделение мышью, `Ctrl+C` в буфер через OSC 52, `/copy` последнего ответа; пробелы на границах мягкого переноса сохраняются при копировании.
+- **Панели управления**: `/model`, `/thinking`, `/sessions`, `/tree`, `/mcp`, `/skills`, `/agents` (Agent Hub), `/settings`, `/theme`, `/logs`, `/prompts`.
+- **Agent Hub**: живой ростер субагентов, preview, просмотр транскрипта, steer и kill.
+- **Plan mode**: read-only режим через собственное расширение для `omp`; индикатор `>> plan mode` в инфобаре.
+- **Анимации**: сдержанные анимации `Thinking`, тулзов, субагентов, плашек промптов и отмены; скорость настраивается на лету.
+- **Устойчивость**: stall watchdog с авто-перегенерацией зависшего стрима, ретраи RPC, кольцевой лог, crash-dump, аккуратный сброс терминала при выходе.
+
+## Требования
+
+- **Node.js >= 26.4.0** (требование OpenTUI).
+- Установленный **omp** (`$OMP_BIN`, `~/.local/bin/omp` или `omp` в `PATH`) с configured-моделью в `~/.omp/agent/models.json`.
+- Для работы с реальным агентом — доступ к выбранному провайдеру модели.
+
+## Установка и запуск
 
 ```bash
 npm install
 
-npm run mock          # детерминированная тестовая сессия, без модели
-npm start             # omp --mode rpc-ui; промпт → реальный агент
-npm start -- --theme tokyo-night --cwd /path
+npm run mock                 # детерминированная mock-сессия, без сети и модели
+npm start                    # реальный omp --mode rpc-ui
+npm start -- --theme tokyo-night --cwd /path/to/project
 ```
 
-`omp` ищется по `$OMP_BIN`, затем `~/.local/bin/omp`, затем `PATH`.
-Модель и ключ — из конфига omp (`~/.omp/agent/models.json`).
+CLI:
+
+```text
+Usage: shigma [options] [prompt]   (alias: shigma-code)
+
+  -c, --continue            продолжить последнюю сессию в текущем каталоге
+  -r, --resume <id>         открыть сессию по id или пути
+  -m, --model <provider/id> стартовая модель
+  -p, --print <prompt>      одноразовый prompt (print mode)
+      --theme <id>          цветовая тема
+      --mock                детерминированный mock backend
+      --config <path>       путь к config.json
+  -h, --help                справка
+  -v, --version             версия
+```
+
+## Клавиши
+
+| Клавиша | Действие |
+|---|---|
+| `Enter` | Отправить; во время стрима — поставить follow-up в очередь |
+| `Alt+Enter` / `Ctrl+Enter` | Steer в текущий ход |
+| `Shift+Enter` / `Ctrl+J` | Перенос строки в композере |
+| `Alt+↑` | Вернуть первый элемент очереди в инпут |
+| `Esc` | Закрыть оверлей / снять выделение / отменить ход; `Esc+Esc` на пустом инпуте — `/prompts` |
+| `Ctrl+C` | Копировать выделение → отменить ход → очистить ввод → выйти (по приоритету) |
+| `↑` / `↓` | История промптов (с сохранением черновика) |
+| `Ctrl+↑` / `Ctrl+↓` | Переход к предыдущему/следующему промпту |
+| `PageUp` / `PageDown` / `End` | Прокрутка ленты / возврат к низу |
+| `Ctrl+F` | Поиск по транскрипту |
+| `Ctrl+T` | Скрыть/показать тело всех `Thinking` |
+| `Ctrl+O` | Раскрыть/свернуть все тулзы и серии шагов |
+| `Ctrl+H` | Свернуть/раскрыть серии шагов |
+| `Ctrl+D` | Раскрыть/свернуть dock с todos, субагентами и фоновыми джобами |
+| `Alt+P` | Пикер моделей |
+| `Alt+Shift+P` | Переключить plan mode |
+| `Alt+A` / `Ctrl+S` | Открыть Agent Hub |
+| `Tab` / `Enter` / `Esc` в автокомплите | Вставить / выполнить / скрыть меню |
+
+Клик мышью раскрывает отдельный `Thinking`, инструмент или серию шагов; колесо мыши листает ленту.
+
+## Слэш-команды и панели
+
+Встроенные команды: `/model` (`/models`, `/switch`), `/thinking` (`/effort`), `/plan`, `/sessions` (`/resume`), `/tree`, `/mcp`, `/skills`, `/agents` (`/subagents`), `/settings`, `/theme`, `/prompts` (`/rewind`), `/name`, `/new`, `/fork`, `/compact`, `/handoff`, `/export`, `/clear`, `/copy`, `/find`, `/logs`, `/help`, `/quit` (`/exit`).
+
+Динамический каталог `omp` (`available_commands_update`) добавляет команды скиллов и MCP-промптов. Команды, которых нет в локальном обработчике `shigma-code`, отправляются в `omp` как prompt, если они присутствуют в его каталоге.
+
+- **`/sessions`** — выбор сессии, переключение, fork, новая сессия, удаление (`d` + `y`), фильтр, все проекты (`a`), refresh (`r`).
+- **`/tree`** — дерево сессии: переход, summary, метки, поиск.
+- **`/mcp`** — просмотр и переключение серверов из `mcp.json`, перезапуск RPC-воркера.
+- **`/skills`** — `search`, `install`, `installed`, `update`, `uninstall`, `learned`, `forget` через `omp skill`.
+- **`/models`** — выбор модели и уровня reasoning; добавление (`a`) и удаление (`d` + `y`) пользовательских моделей в `models.yml`.
+- **`/settings`** — тема, скорость анимаций, auto-compaction/retry, `keepMenusOpen`, сворачивание длинных ходов и другие локальные настройки.
+- **`/prompts`** — список пользовательских промптов; `Enter` — переход, `R` — откат через `navigate_tree` с возвратом текста в инпут.
+
+### Agent Hub
+
+`/agents` (`/subagents`), `Alt+A` или `Ctrl+S` открывают ростер субагентов текущей сессии (RPC `get_subagents`):
+
+- статус, агент, задача, текущий инструмент, usage/preview;
+- `Enter` — транскрипт выбранного агента (`get_subagent_messages`);
+- `m` — отправить сообщение через `steer_subagent`;
+- `x` — остановить running-агента через `cancel_subagent`;
+- `r` — обновить список; `Esc` — назад/закрыть.
+
+## Plan mode
+
+`/plan [on|off]` или `Alt+Shift+P`.
+
+`omp` не отдаёт нативный plan mode через RPC-контракт, поэтому `shigma-code` подключает собственное расширение `src/backend/plan-mode-extension.ts`: на время режима инструменты записи (`write`, `edit`, `ast_edit`, `eval`) убираются из активного набора и блокируются хуком, а в системный промпт добавляется read-only инструкция. В инфобаре появляется `>> plan mode`.
+
+## Конфигурация
+
+Пользовательский конфиг: `$XDG_CONFIG_HOME/shigma-code/config.json` или `~/.config/shigma-code/config.json` (переопределяется `--config`).
+
+Основные поля:
+
+```json
+{
+  "theme": "claude-dark",
+  "permissionMode": "default",
+  "animationSpeed": 0.6,
+  "hideThinking": false,
+  "autoCollapseThinking": true,
+  "copyOnSelect": false,
+  "dockExpanded": false,
+  "keepMenusOpen": false,
+  "collapseLongTurns": true
+}
+```
+
+Переменные окружения:
+
+- `OMP_BIN` — путь к бинарю `omp`;
+- `PI_CODING_AGENT_DIR` — каталог конфига/сессий `omp`;
+- `SHIGMA_STREAM_STALL_WARN_MS` / `SHIGMA_STREAM_STALL_ABORT_MS` — пороги stall watchdog;
+- `SHIGMA_CRASH_LOG` — путь crash-dump;
+- `SHIGMA_RSS_LIMIT_MB` / `SHIGMA_HEAP_LIMIT_MB` — аварийные лимиты памяти.
+
+## Диагностика
+
+- **Stall watchdog**: при 45 с тишины чистого LLM-стрима в Gen Bar появляется `Stalled (no tokens for Ns)`; через 90 с `shigma-code` автоматически перегенерирует ответ через `omp resume` (до 3 попыток). Активные тулзы, `wait`, субагенты и auto-retry таймер не запускают watchdog.
+- **Лог**: `$XDG_STATE_HOME/shigma-code/shigma.log` (fallback `/tmp/shigma-code.log`), ротация в `.1`. Смотреть можно через `/logs`.
+- **Crash-dump**: `/tmp/shigma-crash.log` (или `SHIGMA_CRASH_LOG`) со stack, cause, памятью, последними RPC-событиями и stderr.
+- **Терминал**: на `SIGINT`/`SIGTERM`/`SIGHUP`/`SIGQUIT`/ошибках синхронно сбрасываются mouse tracking, Kitty keyboard, bracketed paste, alternate screen и raw mode.
 
 ## Версия omp
 
-RPC-контракт закреплён на **omp 19.4.0** — это поле `ompVersion` в `package.json`.
-Проверка установленной версии:
+RPC-контракт закреплён полем `ompVersion` в `package.json` (сейчас `19.4.0`):
 
 ```bash
 npm run check:omp
 ```
 
-Скрипт читает `ompVersion`, берёт `$OMP_BIN` / `~/.local/bin/omp` / `omp` и падает
-при несовпадении. Обновление версии — осознанное изменение: поднять `ompVersion`,
-сверить `docs/rpc.md`, прогнать `npm run typecheck`, `npm test` и `npm run test:live`.
+Скрипт ищет `omp` по `$OMP_BIN` / `~/.local/bin/omp` / `PATH` и проверяет соответствие версии. Обновление версии — осознанное изменение: поднять `ompVersion`, сверить `docs/rpc.md` из `omp`, прогнать тесты и живые проверки.
 
-## Тесты
-
-```bash
-npm run typecheck
-npm test              # юнит + PTY (клавиши, SGR-мышь, темы) на 100x34 и 80x24
-npm run test:live     # живой omp + модель: bash-вызов, клик-раскрытие
-```
+> Docker-образ проекта собирает `omp` из `ARG OMP_VERSION` в `Dockerfile` (сейчас `19.6.1`), поскольку сборка `19.4.0` уже недоступна в build-сервисе `omp`.
 
 ## Архитектура
 
 | Слой | Файлы |
 |---|---|
-| Состояние | `src/state/{types,reducer,metrics}.ts` — чистый редьюсер, tok/s, контекст |
-| Формат | `src/format/tools.ts` — однострочные резюме `Read/Edited/Ran/Searched` |
-| Темы | `src/themes/` — 6 встроенных + пользовательские JSON с валидацией |
-| UI | `src/ui/app.ts` (OpenTUI flexbox, `onMouseDown` на блоках), `src/ui/styled.ts` |
-| Бэкенды | `src/backend/mock.ts`, `src/backend/rpc.ts` (`OmpRpcBackend`) |
-| Вход | `src/main.ts` — CLI, слэш-команды, клавиши |
+| Точка входа / CLI / клавиши | `src/main.ts`, `src/features/resilience/cli-config.ts` |
+| Состояние и редьюсер | `src/state/{types,reducer,metrics,details,history,turn-groups}.ts` |
+| Транскрипт и форматирование | `src/ui/transcript.ts`, `src/format/{tools,commands,dock,paste,osc52}.ts` |
+| TUI | `src/ui/app.ts`, `src/ui/{animation,generation-status,input-keymap,styled}.ts` |
+| Backend | `src/backend/{rpc,mock,types,rpc-chunk,transport-proxy,plan-mode-extension}.ts` |
+| Управление и модалки | `src/features/management/` |
+| Устойчивость и диагностика | `src/features/resilience/` |
+| Темы | `src/themes/` |
 
-## Что реализовано
+Поток данных: `omp --mode rpc-ui` (JSONL) → `OmpRpcBackend`/`RpcActions` → события `BackendEvent` → reducer `UiState` → `App` (OpenTUI). `ManagementController` и модалки работают через тот же транспорт `RpcActions`.
 
-- Alternate screen, фон `#111111` из темы, транскрипт скроллится, композер и статус-бар закреплены снизу.
-- Шапка в ленте: маскот, имя+версия, модель, cwd.
-- Плашка пользователя на всю ширину (`userBg`), без боковых рамок.
-- `✻ Thinking · 4.8s · N tokens · ▸ expand`, без курсива, один цвет/кегль в свёрнутом и раскрытом виде;
-  клик раскрывает **один** блок, `Ctrl+T` скрывает все.
-- Тулзы однострочные жирные: `● Read ~/.zshrc (lines 110–118)`, `● Edited ~/.zshrc (+1 -1)`,
-  `● Ran …`; цвет точки по статусу; клик раскрывает **один** тулз, `Ctrl+O` — все, без тостов.
-- Длинный завершённый ход сворачивает промежуточные шаги в `✻ Thought for … · ▸ expand`;
-  клик и `Ctrl+O` раскрывают, `Ctrl+H` сворачивает/раскрывает серии шагов.
-- Ответ: нейтральная точка `●` (`--fg`) + Markdown (OpenTUI); под каждым ответом футер
-  `└ mode · model · duration · tok/s` слева и `N% context used` справа. Зелёная точка — только тулзы.
-- Композер: две линии `#343432`, `> ` без плейсхолдера, Enter — отправка, `Shift+Enter`/`Ctrl+J` — перенос,
-  `Esc`/`Ctrl+C` — выход или abort.
-- **Анимации (сдержанные)**: вращающаяся звезда активного `Thinking` (`· ✢ ✳ ✶ ✻ ✽`, каждые 2 базовых тика;
-  у завершённого — статичный оранжевый `✻`), пульс `●` выполняющегося тулза и `~400ms` `--success`-вспышка
-  строки резюме после успеха (упавшие остаются `--warn`), мини-спиннеры `◐ ◓ ◑ ◒` активных субагентов
-  в инспекторе (после завершения — статичная зелёная `●`), `~420ms` подсветка выбранной плашки промпта
-  при `Ctrl+↑`/`Ctrl+↓` и `/prompts` jump, плавное `--warn → --rule` затухание верхней линии композера
-  при отмене по `Esc`. В полном простое анимационный таймер остановлен. Скорость:
-  `/settings → Animation speed` (`animationSpeed` в `config.json`,
-  диапазон `0.20–2.00`, по умолчанию `0.60x` ≈ `83ms`; `1.00x` = `50ms`, пресеты `0.35x / 0.60x / 1.00x / 1.60x`),
-  применяется на лету без перезапуска.
-- **Plan mode**: `/plan [on|off]` или `Alt+Shift+P`. omp 19.4.0 не отдаёт plan mode в RPC, поэтому
-  shigma-code подключает собственное расширение (`src/backend/plan-mode-extension.ts`): на время режима
-  write/edit/ast_edit/eval убираются из активных тулзов и блокируются хуком, а в системный промпт
-  добавляется read-only инструкция планирования. В инфобаре появляется `>> plan mode`.
-- **Agent Hub**: `/agents` (`/subagents`), `Alt+A`, `Ctrl+S` — живой ростер субагентов через RPC
-  `get_subagents`: статус, задача, текущий инструмент, preview, `Enter` — транскрипт
-  (`get_subagent_messages`), `m` — steer (`steer_subagent`), `x` — kill (`cancel_subagent`), `r` — refresh.
-- Нижний 2-строчный инфобар из реального состояния: `model • thinking | ▓░░░░░░░░░░░ pct / окно`
-  (бар всегда 12 клеток: заполнено `▓`, пусто `░`; при 1% — ровно одна клетка, без `(auto)`, `% cached` и `$cost`)
-  и `проект | MCP: N servers [| >> plan mode] | ctrl+o ctrl+t ctrl+f ctrl+h`. Весь UI-хром — на английском.
-- Диффы `edit`/`write`: из `result.details.diff` omp (` 1|…`, `-2|…`, `+2|…`) с номерами строк,
-  `-` красным (`--warn`), `+` зелёным (`--success`); у `write` без diff показывается содержимое файла.
-- `/plan [on|off]` (Alt+Shift+P) — настоящий plan mode; `/theme <name>`, `/clear`, `/help`, `/quit`; `/settings` меняет `Animation speed`; `/model` и `/models` открывают пикер моделей;
-  `/thinking [level]` меняет/циклит уровень; `/sessions`/`/resume`, `/tree`, `/mcp`, `/skills`, `/settings`,
-  `/fork`, `/handoff`, `/export` — модалки и RPC-команды модуля `features/management`.
-- **Автокомплит `/`**: как только ввод начинается с `/`, над композером появляется список команд
-  (встроенные + динамический каталог `available_commands_update`/`get_available_commands`: скиллы,
-  MCP-промпты). `↑/↓` — выбор, `Tab` — вставить, `Enter` — выполнить, клик — выполнить, `Esc` — скрыть
-  (ввод не очищается). Видимое окно скользит за курсором, снизу индикатор `N/M`. `@` — fuzzy-поиск файлов
-  с учётом `.gitignore`.
-- **`/sessions`**: реальные JSONL-сессии (`prompt · model · N msgs`), Enter переключает сессию и
-  перезагружает ленту через `get_messages`; `d` + `y` удаляет файл сессии (активную — с переходом
-  на соседнюю или новую).
-- **`/skills`**: `search`, `install`, `installed`, `update`, `uninstall`, `learned`, `forget`;
-  команды выполняются через `omp skill` и показываются в отдельной шторке.
-- **`/models`**: `a` добавляет пользовательскую модель в `models.yml` (provider, id, baseUrl,
-  key/env/!command, contextWindow, reasoning), `d` + `y` удаляет её; RPC-воркер перезапускается
-  на том же `sessionFile`.
+## Разработка и тесты
 
-## Ограничения (честно)
+```bash
+npm run typecheck     # tsc --noEmit
+npm test              # юнит + PTY-тесты (node:test)
+npm run check:omp     # проверка версии omp
+npm run bench         # бенчмарк рендера
+```
 
-- `rpc_chunk` (v2-фрагментация кадров >1 MiB) собирается до 64 MiB; этого хватает для истории
-  сессий, но гигантские tool-результаты всё ещё могут не поместиться.
-- `extension_ui_request` уходит в хендлер и рисует TUI-диалоги (`select`/`confirm`/`input`/`editor`).
-- `MCP: N servers` — RPC не отдаёт список подключений, поэтому считаются **включённые серверы из mcp.json**
-  (user + project), а не живые соединения.
-- `% cached` и `cost` по-прежнему собираются из `usage`, но в первую строку инфобара не выводятся.
-- Очередь/steer во время стриминга не реализованы: `sendPrompt` всегда стартует новый ход.
-- `PageUp/PageDown` не привязаны; скролл — колесом мыши (ScrollBox OpenTUI) и автопрокрутка к низу.
+Правила тестирования UI и протокола описаны в [`AGENTS.md`](AGENTS.md):
 
-## Dock, шелл и повседневное (новое)
+- после UI-изменений — живые сценарии в `tui-test` со скриншотами и визуальной проверкой;
+- для изменений протокола/модалок/сессий — также живые тесты с **реальным `omp`** без `--mock`;
+- перед живым запуском синхронизировать `src/` в установленную копию, если приложение запускается через wrapper `shigma`/`shigma-code`.
 
-- **Dock над инпутом**: строка `☑ Todos 2/4: задача · ⚡ N agents (Xs) · ⚙ N bg jobs: cmd (Xs)  ▸ details`,
-  авто-скрытие, `Ctrl+D` или клик раскрывают секции (`✓/●/○` todos, живые субагенты, фоновые джобы с `[kill]`, очередь).
-- **`!cmd` / `!!cmd`**: прямой shell через RPC `bash`, `!!` — с `excludeFromContext` (проверяется
-  `supportsBashExcludeFromContext` из `ready`); `Esc` шлёт `abort_bash`. В ленте — `● ! cmd` (+ `no-context`).
-- **История промптов**: `↑`/`↓` с сохранением черновика.
-- **Автоскролл**: `PageUp`/`PageDown` листают ленту и ставят паузу, появляется `↓ New output`, `End` возвращает вниз.
-- **`/copy`**: последний ответ ассистента в буфер хоста через OSC 52 (+ DCS-обёртка в tmux).
-- **Bell**: `\x07` по завершении хода дольше 5 с.
+Структура тестов:
 
-## Esc / Ctrl+C (сейчас)
+- `tests/**` — сквозные PTY-тесты, layout, клавиши, сессии, меню, resize, stall/retry;
+- `src/**/__tests__` — юнит-тесты состояния, форматирования, RPC, менеджмента, resilience и UI.
 
-- `Esc` никогда не выходит: закрывает оверлей (`/prompts`), снимает выделение, отменяет стрим
-  (`abort_and_restore_queue` / `abort_bash`) со статусом `Cancelled`; `Esc+Esc` на пустом инпуте открывает `/prompts`.
-- Выход — только `/quit` (`/exit`) или `Ctrl+C`: при пустом инпуте и простое — сразу; при стриме/тексте —
-  первый `Ctrl+C` отменяет и пишет `Press Ctrl+C again to exit`, второй в течение 1.5 с выходит.
-- Колесо мыши (`SGR 64/65`) листает ленту и включает паузу автоскролла (`↓ New output`).
-- `/prompts`: список своих промптов, `Enter` — к сообщению, `R` — `navigate_tree`-откат с возвратом текста в инпут.
+## Ограничения
 
-## Диагностика и падения
-
-- **Stall watchdog**: если чистый LLM-стрим молчит 45 с — в Gen Bar появляется `Stalled (no tokens for Ns)`;
-  через 90 с shigma автоматически перегенерирует ответ через `omp resume` (до 3 попыток), не завершая ход
-  ошибкой `Stream stalled`. Активные тулзы/`wait`/субагенты и auto-retry таймер не запускают.
-
-- Лог: `$XDG_STATE_HOME/shigma-code/shigma.log` (fallback `/tmp/shigma-code.log`), ротация ~1.5 MB в `.1`.
-- Crash-dump: `/tmp/shigma-crash.log` (переопределяется `SHIGMA_CRASH_LOG`), содержит stack, cause,
-  `rss`/`heapUsed`, последние RPC-события и stderr.
-- `/logs` показывает кольцевой лог RPC и хвост файлового лога.
-- На `SIGINT`/`SIGTERM`/`SIGHUP`/`SIGQUIT`/`uncaughtException`/`unhandledRejection` синхронно сбрасываются
-  mouse tracking, Kitty keyboard, bracketed paste, alternate screen и raw mode.
-- Раз в 10 секунд во время долгого хода пишется телеметрия (`rss`, `heapUsed`, `external`, блоки, таймеры).
+- `Agent Hub` работает с live-субагентами через RPC (`get_subagents` / `get_subagent_messages` / `steer_subagent` / `cancel_subagent`); отдельного RPC для revive parked/killed агентов в `omp` нет.
+- `MCP: N servers` в инфобаре считает включённые серверы из `mcp.json`, а не живые соединения (`omp` не отдаёт список соединений в используемом RPC-контракте).
+- `% cached` и `cost` собираются из usage, но не выводятся в инфобар.
+- Часть TUI-only фич `omp` (например, отдельные панели marketplace/Agent definitions, voice/dictation, Vim mode, кастомные keybindings) в `shigma-code` пока не реализована; серверные slash-команды из каталога `omp` при этом могут пробрасываться как prompt.
