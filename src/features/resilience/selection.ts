@@ -319,7 +319,15 @@ export class TextSelection {
 			const chunk = line.text.slice(from, to);
 			if (chunk.length === 0) continue;
 			// Мягкий перенос: следующий ряд с softWrap — продолжение, а не новая строка.
-			if (text.length > 0 && !(row === previousRow + 1 && line.softWrap === true)) text += "\n";
+			// Пробел(ы), выпавшие на границе переноса, возвращаем при склейке.
+			const continuation = row === previousRow + 1 && line.softWrap === true;
+			if (text.length > 0) {
+				if (continuation) {
+					if (line.softWrapSeparator) text += line.softWrapSeparator;
+				} else {
+					text += "\n";
+				}
+			}
 			text += chunk;
 			spans.push({ row, start: from, end: to });
 			selectedLines += 1;

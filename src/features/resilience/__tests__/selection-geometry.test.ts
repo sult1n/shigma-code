@@ -9,6 +9,9 @@ import {
 	wrapLogicalLine,
 } from "../selection.ts";
 import type { TranscriptLine } from "../types.ts";
+import { buildTranscriptLines } from "../../../ui/transcript.ts";
+import { BUILTIN_THEMES } from "../../../themes/builtin.ts";
+import type { UiState } from "../../../state/types.ts";
 
 test("displayWidth: кириллица = 1, CJK и эмодзи = 2", () => {
 	assert.equal(displayWidth("привет"), 6);
@@ -105,4 +108,47 @@ test("isDragGesture: порог по максимальной оси", () => {
 	assert.equal(isDragGesture({ x: 0, y: 0 }, { x: 0, y: 2 }), true);
 	assert.equal(isDragGesture({ x: 0, y: 0 }, { x: 0, y: 3 }, 3), false);
 	assert.equal(isDragGesture({ x: 0, y: 0 }, { x: 1, y: 0 }, 0), true);
+});
+
+test("selection extract: пробел на границе мягкого переноса не теряется", () => {
+	const command =
+		"docker run --rm --device nvidia.com/gpu=all -p 8080:8080 -v /home/eywan/llms/models:/models:ro --entrypoint /app/llama-server my-llama:cuda -m /models/d1-Omni-2B-Q8_0.gguf --mmproj /models/mmproj-d1-Omni-2B-Q8_0.gguf -ngl 99 -c 8192 --host 0.0.0.0 --port 8080";
+	const state: UiState = {
+		blocks: [{ kind: "assistant", id: "a1", text: command, startedAt: 0 }],
+		session: {},
+		todos: [],
+		subagents: [],
+		jobs: [],
+		dockExpanded: false,
+		defaultToolsExpanded: false,
+		defaultThinkingExpanded: false,
+		steering: [],
+		followUp: [],
+	};
+	const lines = buildTranscriptLines(state, BUILTIN_THEMES["claude-dark"]!.colors, 80).filter(
+		(line) => line.kind === "assistant",
+	);
+	assert.ok(lines.length > 1, "команда должна переноситься");
+	const selection = new TextSelection();
+	selection.begin({ row: 0, col: 0 });
+	selection.update({ row: lines.length - 1, col: lines[lines.length - 1]!.text.length });
+	const extracted = selection.extract(lines);
+	assert.equal(extracted.text, command);
+	assert.ok(extracted.text.includes("--mmproj /models/"), extracted.text);
+});
+
+test("selection extract: softWrapSeparator сохраняется только внутри одного выделения", () => {
+	const lines: TranscriptLine[] = [
+		{ text: "alpha", gutter: 0 },
+		{ text: "beta", softWrap: true, softWrapSeparator: " " },
+	];
+	const whole = new TextSelection();
+	whole.begin({ row: 0, col: 0 });
+	whole.update({ row: 1, col: 4 });
+	assert.equal(whole.extract(lines).text, "alpha beta");
+
+	const tail = new TextSelection();
+	tail.begin({ row: 1, col: 0 });
+	tail.update({ row: 1, col: 4 });
+	assert.equal(tail.extract(lines).text, "beta");
 });
