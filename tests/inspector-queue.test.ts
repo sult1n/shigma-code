@@ -67,7 +67,7 @@ test("inspector: tabs, expand/collapse and switching between agents/todos/jobs",
 
 		const collapsed = await app.lines();
 		assert.ok(collapsed.some((line) => line.includes("▸ inspect")), collapsed.join("\n"));
-		assert.ok(collapsed.some((line) => /● 2 agents \(\d+s\)/.test(line)), collapsed.join("\n"));
+		assert.ok(collapsed.some((line) => /[◐◓◑◒] 2 agents \(\d+s\)/.test(line)), collapsed.join("\n"));
 		assert.ok(collapsed.some((line) => line.includes("/4 todos")), collapsed.join("\n"));
 		assert.ok(collapsed.some((line) => /● 1 bg job/.test(line)), collapsed.join("\n"));
 

@@ -530,6 +530,11 @@ export class ModalFrame {
 		this.destroyed = true;
 		this.renderer.off("resize", this.onResize);
 		try {
+			this.host?.remove(this.root);
+		} catch {
+			// уже вынут/хоста нет
+		}
+		try {
 			this.root.destroyRecursively();
 		} catch {
 			// renderer мог уже умереть

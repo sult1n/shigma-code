@@ -163,10 +163,30 @@ test("PTY: main frame, English chrome, info bar without bypass", async () => {
 		const text = screen.text();
 		assert.match(text, /deepseek\/deepseek-v4\.1-flash-1017-free · high/);
 		assert.match(text, /What is claudex/);
-		assert.match(text, new RegExp(`${basename(CWD)} \\| .*MCP: 0 servers \\| >> accept edits on \\| ctrl\\+o ctrl\\+t ctrl\\+f ctrl\\+h`), "clean second info line");
-		assert.doesNotMatch(text, /bypass permissions|plan mode/i);
+		assert.match(text, new RegExp(`${basename(CWD)} \\| .*MCP: 0 servers \\| ctrl\\+o ctrl\\+t ctrl\\+f ctrl\\+h`), "clean second info line");
+		assert.doesNotMatch(text, /accept edits|bypass permissions|plan mode/i);
 		assert.doesNotMatch(text, CYRILLIC, "main frame chrome is English");
 		app.dump("main");
+	} finally {
+		await app.close();
+	}
+});
+
+test("PTY: /plan and Alt+Shift+P toggle real plan mode indicator", async () => {
+	const app = await boot();
+	try {
+		await app.wait((s) => s.has("Read"));
+		assert.doesNotMatch((await app.wait((s) => s.has("Read"))).text(), /plan mode/i);
+		await app.write("/plan\r");
+		const enabled = await app.wait((s) => s.has(">> plan mode"));
+		assert.match(enabled.text(), />> plan mode/);
+		await app.key("alt+shift+p");
+		await app.wait((s) => !s.text().includes(">> plan mode"));
+		await app.key("alt+shift+p");
+		await app.wait((s) => s.has(">> plan mode"));
+		await app.write("/plan off\r");
+		await app.wait((s) => !s.text().includes(">> plan mode"));
+		assert.doesNotMatch((await app.screen()).text(), />> plan mode/);
 	} finally {
 		await app.close();
 	}
@@ -357,7 +377,7 @@ test("PTY: tabbed inspector, shell, prompt history and scroll indicators", async
 		const collapsed = await app.wait(
 			(s) => s.lines().some((line) => line.includes("▸ inspect")) && s.lines().some((line) => line.includes("todos")),
 		);
-		assert.ok(collapsed.lines().some((line) => /● 1 agent \(\d+s\)/.test(line)), collapsed.text());
+		assert.ok(collapsed.lines().some((line) => /[◐◓◑◒] 1 agent \(\d+s\)/.test(line)), collapsed.text());
 		assert.ok(collapsed.lines().some((line) => /✓ 2\/4 todos/.test(line)), collapsed.text());
 		assert.ok(collapsed.lines().some((line) => /● 1 bg job/.test(line)), collapsed.text());
 

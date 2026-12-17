@@ -5,6 +5,7 @@ type Builtin = { name: string; aliases?: string[]; description: string };
 
 const BUILTINS: readonly Builtin[] = [
 	{ name: "model", aliases: ["models", "switch"], description: "select model and thinking level (Alt+P)" },
+	{ name: "plan", description: "toggle plan mode (agent plans before executing)" },
 	{ name: "thinking", aliases: ["effort"], description: "reasoning effort level" },
 	{ name: "sessions", aliases: ["resume"], description: "list and switch sessions" },
 	{ name: "name", description: "rename current session" },

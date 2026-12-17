@@ -6,7 +6,7 @@ import { sleep, startPty } from "./harness/pty.ts";
 const CWD = fileURLToPath(new URL("..", import.meta.url));
 
 function thinkingDuration(lines: readonly string[]): string | undefined {
-	const line = lines.find((entry) => entry.includes("✻ Thinking"));
+	const line = lines.find((entry) => /[·✢✳✶✻✽] Thinking/.test(entry));
 	return line?.match(/Thinking · ([\d.]+s)/)?.[1];
 }
 

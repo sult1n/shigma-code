@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startPty } from "./harness/pty.ts";
+import { sleep, startPty } from "./harness/pty.ts";
 import { encodeSessionCwd } from "../src/features/management/services/session-store.ts";
 
 const CWD = fileURLToPath(new URL("..", import.meta.url));
@@ -41,6 +41,58 @@ test("sessions PTY: sorted by last prompt and Enter replaces the feed", { timeou
 		assert.ok(screen.some((line) => line.includes("History reply")), screen.join("\n"));
 		assert.ok(!screen.some((line) => line.includes("claudex launches")), "old feed cleared");
 		assert.ok(screen[screen.length - 1]!.includes("MCP:"), screen.join("\n"));
+	} finally {
+		await app.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("sessions PTY: command autocomplete opens after the first session switch", { timeout: 90_000 }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "shigma-ac-switch-"));
+	writeSession(root, "one", "2026-12-02T12:00:00.000Z", "Switch autocomplete prompt", Date.now());
+	const app = startPty({
+		cols: 120,
+		rows: 36,
+		cwd: CWD,
+		delayScale: 0.1,
+		// Как реальный omp: во время switch_session приходит presentation
+		// extension_ui_request (notify), который не должен ломать sheet/modal state.
+		extraEnv: { PI_CODING_AGENT_DIR: root, SHIGMA_MOCK_EXTENSION_ON_SWITCH: "1" },
+	});
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("/resume");
+		await app.key("enter");
+		await app.waitForText("Switch autocomplete prompt", 20_000);
+		await app.key("enter");
+		await app.waitForText("Loaded session history", 20_000);
+		await app.waitFor((lines) => !lines.some((line) => line.includes("Sessions")), 10_000);
+		await app.type("/");
+		const popup = await app.waitFor((lines) =>
+			lines.some((line) => line.includes("Tab complete · Enter run · Esc hide")) &&
+			lines.some((line) => line.includes("▸ /models")),
+		5_000,
+		);
+		assert.ok(popup.some((line) => line.includes("▸ /models")), popup.join("\n"));
+		// Меню не должно исчезать после первого же тика/перерисовки.
+		for (const ms of [50, 150, 400]) {
+			await sleep(ms);
+			const stable = await app.lines();
+			assert.ok(stable.some((line) => line.includes("Tab complete · Enter run · Esc hide")), `popup vanished after ${ms}ms:\n${stable.join("\n")}`);
+		}
+		await app.key("escape");
+		await app.key("ctrl+u");
+
+		// После закрытия /model меню `/` должно возвращаться (иначе
+		// autocompleteDock остаётся отцепленным от layout).
+		await app.type("/model");
+		await app.key("enter");
+		await app.waitForText("Models", 10_000);
+		await app.key("escape");
+		await app.waitFor((lines) => !lines.some((line) => line.includes("Models")), 10_000);
+		await app.type("/");
+		const afterModel = await app.waitFor((lines) => lines.some((line) => line.includes("Tab complete · Enter run · Esc hide")), 5_000);
+		assert.ok(afterModel.some((line) => line.includes("▸ /models")), afterModel.join("\n"));
 	} finally {
 		await app.close();
 		rmSync(root, { recursive: true, force: true });

@@ -24,8 +24,7 @@ test("футер примыкает к ответу, следующему user-t
 		const footerContext = screen.findIndex((line) => line.includes("9.2k / 1049k context"));
 		assert.ok(footerContext > 0, screen.join("\n"));
 		assert.equal(screen[footerContext - 1]?.includes("shigma code"), true, "footer follows the answer without a blank line");
-		assert.equal((screen[footerContext + 1] ?? "").replace(/[▀▄█]/g, "").trim(), "", "one blank row between footer and composer rule");
-		assert.match(screen[footerContext + 2] ?? "", /^─+$/, `composer rule follows the blank row:\n${screen.join("\n")}`);
+		assert.match(screen[footerContext + 1] ?? "", /^─+$/, `composer rule follows the footer without a blank row:\n${screen.join("\n")}`);
 
 		await app.type("second turn");
 		await app.key("enter");

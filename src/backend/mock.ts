@@ -671,6 +671,57 @@ function stallWaitScript(): Step[] {
 export const LONG_THINKING_TEXT =
 	"The user asks about greeting and presentation and implementation details that should wrap across several lines without breaking any individual word such as greeting or presentation or implementation into meaningless fragments.";
 
+/** Много мелких дельт + два Thinking-блока: проверка синхронизации токенов. */
+function tokenSyncScript(): Step[] {
+	const steps: Step[] = [
+		{ delay: 0, event: { type: "user_message", id: "token-sync-user", text: "token sync" } },
+		{
+			delay: 0,
+			event: {
+				type: "state_update",
+				state: {
+					model: "deepseek/deepseek-v4.1-flash-1017-free",
+					thinkingLevel: "high",
+					contextUsed: 1200,
+					contextWindow: 128_000,
+					mcpServers: 0,
+				},
+			},
+		},
+	];
+	let t = 5;
+	steps.push({ delay: t, event: { type: "thinking_start", id: "sync-th-1", at: Date.now() } });
+	for (let index = 0; index < 60; index += 1) {
+		t += 8;
+		steps.push({ delay: t, event: { type: "thinking_delta", id: "sync-th-1", at: Date.now(), delta: "ab" } });
+	}
+	t += 500;
+	steps.push({ delay: t, event: { type: "thinking_end", id: "sync-th-1", at: Date.now() } });
+	t += 30;
+	steps.push({ delay: t, event: { type: "thinking_start", id: "sync-th-2", at: Date.now() } });
+	for (let index = 0; index < 30; index += 1) {
+		t += 8;
+		steps.push({ delay: t, event: { type: "thinking_delta", id: "sync-th-2", at: Date.now(), delta: "cd" } });
+	}
+	t += 1500;
+	steps.push({ delay: t, event: { type: "thinking_end", id: "sync-th-2", at: Date.now() } });
+	t += 30;
+	steps.push({
+		delay: t,
+		event: {
+			type: "turn_metrics",
+			agent: "shigma code",
+			mode: "build",
+			model: "deepseek/deepseek-v4.1-flash-1017-free",
+			durationMs: t,
+			outputTokens: 45,
+			contextUsed: 1200,
+			contextLimit: 128_000,
+		},
+	});
+	return steps;
+}
+
 function script(): Step[] {
 	const longThinking = process.env.SHIGMA_MOCK_LONG_THINKING === "1" ? LONG_THINKING_TEXT : undefined;
 	let t = 0;
@@ -849,6 +900,7 @@ export class MockBackend implements Backend {
 	private steering: string[] = [];
 	private streaming = false;
 	private turnCounter = 0;
+	private lastPrompt = "";
 
 	start(): void {
 		this.started = true;
@@ -865,6 +917,7 @@ export class MockBackend implements Backend {
 
 	sendPrompt(text: string): void {
 		if (!this.started) this.start();
+		if (text.trim()) this.lastPrompt = text.trim();
 		this.aborted = false;
 		this.streaming = true;
 		this.clearTimers();
@@ -877,6 +930,8 @@ export class MockBackend implements Backend {
 						? longTurnScript()
 					: process.env.SHIGMA_MOCK_STALL === "1" && text.trim()
 						? stallScript()
+						: process.env.SHIGMA_MOCK_TOKEN_SYNC === "1" && text.trim()
+							? tokenSyncScript()
 						: process.env.SHIGMA_MOCK_STALL_TOOL === "1" && text.trim()
 							? stallToolScript()
 							: process.env.SHIGMA_MOCK_STALL_WAIT === "1" && text.trim()
@@ -970,6 +1025,51 @@ export class MockBackend implements Backend {
 		if (id) {
 			this.emit({ type: "compaction_end", id, mode: "manual", aborted: true, error: "cancelled", at: Date.now() });
 		}
+	}
+
+	/** Перегенерация после stall: старый поток закрываем и отдаём свежий ответ. */
+	resume(): Promise<void> {
+		this.clearTimers();
+		this.aborted = false;
+		this.streaming = true;
+		const base = Date.now();
+		const answer = `Regenerated response${this.lastPrompt ? ` for: ${this.lastPrompt}` : ""}.`;
+		const emitAfter = (delay: number, event: BackendEvent): void => {
+			this.timers.push(
+				setTimeout(() => {
+					if (!this.aborted) this.emit(event);
+				}, delay),
+			);
+		};
+		emitAfter(0, { type: "thinking_end", id: "stall-th", at: base });
+		emitAfter(40, { type: "turn_started", at: base });
+		emitAfter(180, { type: "thinking_start", id: "stall-retry-th", at: base });
+		emitAfter(220, { type: "thinking_delta", id: "stall-retry-th", delta: "Regenerating the response after a silent stream. ", at: Date.now() });
+		emitAfter(260, { type: "thinking_end", id: "stall-retry-th", at: Date.now() });
+		emitAfter(270, { type: "assistant_start", id: "stall-retry-a", at: Date.now() });
+		emitAfter(300, { type: "assistant_text", id: "stall-retry-a", delta: answer });
+		emitAfter(340, { type: "assistant_end", id: "stall-retry-a", at: Date.now() });
+		emitAfter(360, {
+			type: "turn_metrics",
+			assistantId: "stall-retry-a",
+			agent: "shigma code",
+			mode: "build",
+			model: "deepseek/deepseek-v4.1-flash-1017-free",
+			durationMs: 360,
+			streamMs: 120,
+			outputTokens: 10,
+			contextUsed: 1200,
+			contextLimit: 128_000,
+		});
+		emitAfter(370, { type: "state_update", state: { pendingAsyncWork: false } });
+		this.timers.push(
+			setTimeout(() => {
+				if (this.aborted) return;
+				this.streaming = false;
+				this.deliverQueued();
+			}, 375),
+		);
+		return Promise.resolve();
 	}
 
 	/** `!cmd` в mock: тулз-строка + детерминированный результат. */
@@ -1152,6 +1252,14 @@ export class MockBackend implements Backend {
 				case "open_session":
 				case "switch_session":
 					fresh = false;
+					if (process.env.SHIGMA_MOCK_EXTENSION_ON_SWITCH === "1") {
+						emit({
+							type: "extension_ui_request",
+							id: "mock-switch-status",
+							method: "notify",
+							message: "session switched",
+						});
+					}
 					reply({});
 					return;
 				case "set_thinking_level": {

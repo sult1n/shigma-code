@@ -13,6 +13,10 @@ export interface Backend {
 	steerPrompt?(text: string): void;
 	/** Отправить slash-команду как prompt и дождаться локального ответа omp. */
 	runPrompt?(text: string): Promise<Record<string, unknown>>;
+	/** Включить/выключить plan mode (реализация зависит от бэкенда). */
+	setPlanMode?(enabled: boolean): Promise<void>;
+	/** Продолжить/перегенерировать прерванный ответ без дублирования промпта. */
+	resume?(): Promise<void>;
 	/** Прерывание текущей генерации. */
 	abort(): void;
 	/** Прямой шелл `!` / `!!`. */

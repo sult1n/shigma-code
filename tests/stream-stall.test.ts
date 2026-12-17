@@ -5,7 +5,7 @@ import { startPty, sleep } from "./harness/pty.ts";
 
 const CWD = fileURLToPath(new URL("..", import.meta.url));
 
-test("PTY stall watchdog: Thinking без тулзов -> Stalled -> Error Stream stalled", { timeout: 30_000 }, async () => {
+test("PTY stall watchdog: Thinking без тулзов -> Stalled -> auto-перегенерация", { timeout: 30_000 }, async () => {
 	const app = startPty({
 		cols: 120,
 		rows: 36,
@@ -22,10 +22,15 @@ test("PTY stall watchdog: Thinking без тулзов -> Stalled -> Error Strea
 		await app.writeRaw("stall now\r");
 		const stalled = await app.waitForText("Stalled (no tokens for", 10_000);
 		assert.ok(stalled.some((line) => /Stalled \(no tokens for \d+s\) · esc to cancel/.test(line)), stalled.join("\n"));
-		const screen = await app.waitForText("● Error: Stream stalled", 10_000);
+		const retrying = await app.waitForText("Retrying (1/3)", 10_000);
+		assert.match(retrying.join("\n"), /Retrying \(1\/3\) · stream stalled/);
+		const screen = await app.waitFor(
+			(lines) => lines.some((line) => line.includes("Regenerated response for: stall now.")) && !lines.some((line) => line.includes("esc to cancel")),
+			10_000,
+		);
 		const text = screen.join("\n");
-		assert.match(text, /● Error: Stream stalled \(no tokens for \d+s\)/);
-		assert.ok(!text.includes("Stalled (no tokens for"), "Gen Bar очищен после abort");
+		assert.match(text, /Regenerated response for: stall now\./);
+		assert.ok(!text.includes("● Error: Stream stalled"), text);
 		assert.ok(!text.includes("esc to cancel"), "генерация завершена");
 
 		// Фокус/композер снова рабочие: можно отправить следующий промпт.

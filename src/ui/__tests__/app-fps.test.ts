@@ -16,8 +16,6 @@ const HANDLERS = {
 	onToggleTurnGroup() {},
 	onToggleThinkingVisibility() {},
 	onToggleAll() {},
-	onCycleMode() {},
-	onModeClick() {},
 	onToggleDock() {},
 	onKillJob() {},
 	onNewOutput() {},
@@ -31,7 +29,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 test(
-	"App real FPS: Gen Bar ~20 FPS, стрим Thinking/текста без секундной задержки",
+	"App real FPS: Gen Bar 0.60x (~12 FPS), стрим Thinking/текста без секундной задержки",
 	{ timeout: 15_000 },
 	async () => {
 		const { renderer, renderOnce, captureCharFrame, captureSpans, dispose } = await createTestRenderer({
@@ -129,9 +127,8 @@ test(
 			const uniqueLines = new Set(framesDuringSecond.map((frame) => frame.line));
 			const uniqueVisual = new Set(framesDuringSecond.map((frame) => frame.visual).filter(Boolean));
 			const spinnerChars = new Set(framesDuringSecond.map((frame) => frame.spinner).filter(Boolean));
-			// За окно 1s: спиннер + shimmer должны дать >= 18 уникальных
-			// визуальных кадров (при 50ms тике ожидается ~20).
-			assert.ok(framesDuringSecond.length >= 18, `ожидалось >= 18 кадров Gen Bar за 1s, увидели ${framesDuringSecond.length}`);
+			// За окно 1s при дефолтном 0.60x (тик ~83ms) ожидается ~12 кадров.
+			assert.ok(framesDuringSecond.length >= 10, `ожидалось >= 10 кадров Gen Bar за 1s, увидели ${framesDuringSecond.length}`);
 			assert.ok(
 				uniqueVisual.size >= 8,
 				`ожидалось >= 8 уникальных визуальных состояний Gen Bar за 1s, увидели ${uniqueVisual.size}`,

@@ -54,7 +54,6 @@ export class ExtensionDialogModal {
 				this.options.onEditorText?.(request.text);
 			}
 			this.closed = true;
-			this.options.onClose?.();
 			return;
 		}
 

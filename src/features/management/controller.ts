@@ -25,7 +25,7 @@ import {
 	buildFileIndex,
 	type AutocompleteState,
 } from "./services/autocomplete.ts";
-import { normalizeUiRequest } from "./services/extension-ui.ts";
+import { isPresentationRequest, normalizeUiRequest, presentationText } from "./services/extension-ui.ts";
 import type { McpConfigPaths } from "./services/mcp-manager.ts";
 import { SKILLS_USAGE, SkillManager, type SkillReport } from "./services/skill-manager.ts";
 import type { RpcActions } from "./services/rpc-actions.ts";
@@ -59,6 +59,8 @@ export type ManagementControllerOptions = {
 	onEditorText?: (text: string) => void;
 	/** Колбэк перед открытием любой шторки: скрыть autocomplete App. */
 	onSheetOpen?: () => void;
+	/** Колбэк после закрытия шторки: вернуть autocomplete/инспектор в layout. */
+	onSheetClose?: () => void;
 	/** `ask`/`form` начался или получил ответ — для ленты и bell. */
 	onAskEvent?: (event: AskEvent) => void;
 	/** Called after a session is opened/created; undefined = new session. */
@@ -473,11 +475,24 @@ export class ManagementController {
 			if (this.extension?.request.id === request.targetId) this.closeExtension();
 			return;
 		}
+		// Presentation-запросы (notify/setStatus/setWidget/...) не открывают
+		// шторку и не должны трогать modalKind/activeModal уже открытой модалки.
+		if (isPresentationRequest(request)) {
+			this.handlePresentation(request);
+			return;
+		}
 		if (this.extension) {
 			this.extensionQueue.push(request);
 			return;
 		}
 		this.openExtension(request);
+	}
+
+	private handlePresentation(request: ExtensionUiRequest): void {
+		this.options.onNotice?.(presentationText(request));
+		if (request.method === "set_editor_text" && typeof request.text === "string") {
+			this.options.onEditorText?.(request.text);
+		}
 	}
 
 	private openExtension(request: ExtensionUiRequest): void {
@@ -511,6 +526,7 @@ export class ManagementController {
 		if (this.modalKind === "extension") this.modalKind = undefined;
 		const next = this.extensionQueue.shift();
 		if (next) this.openExtension(next);
+		else this.options.onSheetClose?.();
 	}
 
 	private closeExtension(): void {
@@ -523,6 +539,7 @@ export class ManagementController {
 		if (this.modalKind === kind) {
 			this.modal = undefined;
 			this.modalKind = undefined;
+			this.options.onSheetClose?.();
 		}
 	}
 

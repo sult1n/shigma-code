@@ -11,6 +11,7 @@ import {
 	type ManagementSettings,
 	type SettingsChange,
 } from "../services/settings-store.ts";
+import { formatAnimationSpeed, nextAnimationSpeed } from "../../../ui/animation.ts";
 import { ModalPicker } from "./modal-picker.ts";
 import type { Part } from "./styled.ts";
 
@@ -35,7 +36,7 @@ export class SettingsModal extends ModalPicker {
 			title: "Settings",
 			items: [],
 			height: 16,
-			footer: "↑/↓ select · Enter/Space toggle · ←/→ theme · Esc close",
+			footer: "↑/↓ select · Enter/Space toggle · ←/→ change · Esc close",
 			onActivate: (item) => void this.apply(item, 1),
 			onCancel: () => options.onClose?.(),
 			onKey: (key, picker) => this.customKey(key, picker),
@@ -49,7 +50,8 @@ export class SettingsModal extends ModalPicker {
 		if (key.ctrl || key.meta || key.option) return false;
 		if (key.name === "left" || key.name === "right") {
 			const item = picker.selectedItem;
-			if (item?.id === "theme") void this.apply(item, key.name === "right" ? 1 : -1);
+			const row = SETTING_ROWS.find((setting) => setting.key === item?.id);
+			if (row?.kind === "theme" || row?.kind === "speed") void this.apply(item, key.name === "right" ? 1 : -1);
 			return true;
 		}
 		if ((key.name === "space" || key.sequence === " ") && picker.query === "") {
@@ -69,6 +71,12 @@ export class SettingsModal extends ModalPicker {
 			this.update({ theme: next });
 			this.modalOptions.onTheme?.(next);
 			this.modalOptions.onNotice?.(`Theme: ${next}`);
+			return;
+		}
+		if (row.kind === "speed") {
+			const next = nextAnimationSpeed(current.animationSpeed, direction);
+			this.update({ animationSpeed: next });
+			this.modalOptions.onNotice?.(`Animation speed: ${formatAnimationSpeed(next)}`);
 			return;
 		}
 		const key = row.key as keyof ManagementSettings;
@@ -110,11 +118,17 @@ function itemsFor(settings: ManagementSettings): PickerItem[] {
 	return SETTING_ROWS.map((row) => {
 		const value = settings[row.key];
 		const isBoolean = typeof value === "boolean";
+		const badge =
+			row.kind === "speed"
+				? formatAnimationSpeed(Number(value))
+				: isBoolean
+					? value ? "on" : "off"
+					: String(value);
 		return {
 			id: row.key,
 			title: row.label,
 			description: row.hint,
-			badge: isBoolean ? (value ? "on" : "off") : String(value),
+			badge,
 			current: isBoolean ? Boolean(value) : false,
 		};
 	});

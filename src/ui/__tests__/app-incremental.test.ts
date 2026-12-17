@@ -14,8 +14,6 @@ const HANDLERS = {
 	onToggleTool() {},
 	onToggleThinkingVisibility() {},
 	onToggleAll() {},
-	onCycleMode() {},
-	onModeClick() {},
 	onRewind() {},
 	onJump() {},
 	onToggleDock() {},

@@ -185,8 +185,8 @@ export class ModalPicker extends ModalFrame {
 	close(): void {
 		if (this.closed) return;
 		this.closed = true;
-		this.pickerOptions.onCancel();
 		this.destroy();
+		this.pickerOptions.onCancel();
 	}
 
 	protected requestClose(): void {

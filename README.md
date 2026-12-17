@@ -62,13 +62,26 @@ npm run test:live     # живой omp + модель: bash-вызов, клик
 - Ответ: нейтральная точка `●` (`--fg`) + Markdown (OpenTUI); под каждым ответом футер
   `└ mode · model · duration · tok/s` слева и `N% context used` справа. Зелёная точка — только тулзы.
 - Композер: две линии `#343432`, `> ` без плейсхолдера, Enter — отправка, `Shift+Enter`/`Ctrl+J` — перенос,
-  `Esc`/`Ctrl+C` — выход или abort. Переключателя plan/bypass нет: RPC 19.4.0 им не управляет.
+  `Esc`/`Ctrl+C` — выход или abort.
+- **Анимации (сдержанные)**: вращающаяся звезда активного `Thinking` (`· ✢ ✳ ✶ ✻ ✽`, каждые 2 базовых тика;
+  у завершённого — статичный оранжевый `✻`), пульс `●` выполняющегося тулза и `~400ms` `--success`-вспышка
+  строки резюме после успеха (упавшие остаются `--warn`), мини-спиннеры `◐ ◓ ◑ ◒` активных субагентов
+  в инспекторе (после завершения — статичная зелёная `●`), `~420ms` подсветка выбранной плашки промпта
+  при `Ctrl+↑`/`Ctrl+↓` и `/prompts` jump, плавное `--warn → --rule` затухание верхней линии композера
+  при отмене по `Esc`. В полном простое анимационный таймер остановлен. Скорость:
+  `/settings → Animation speed` (`animationSpeed` в `config.json`,
+  диапазон `0.20–2.00`, по умолчанию `0.60x` ≈ `83ms`; `1.00x` = `50ms`, пресеты `0.35x / 0.60x / 1.00x / 1.60x`),
+  применяется на лету без перезапуска.
+- **Plan mode**: `/plan [on|off]` или `Alt+Shift+P`. omp 19.4.0 не отдаёт plan mode в RPC, поэтому
+  shigma-code подключает собственное расширение (`src/backend/plan-mode-extension.ts`): на время режима
+  write/edit/ast_edit/eval убираются из активных тулзов и блокируются хуком, а в системный промпт
+  добавляется read-only инструкция планирования. В инфобаре появляется `>> plan mode`.
 - Нижний 2-строчный инфобар из реального состояния: `model • thinking | ▓░░░░░░░░░░░ pct / окно`
   (бар всегда 12 клеток: заполнено `▓`, пусто `░`; при 1% — ровно одна клетка, без `(auto)`, `% cached` и `$cost`)
-  и `проект | MCP: N servers | ctrl+o ctrl+t ctrl+f ctrl+h`. Весь UI-хром — на английском.
+  и `проект | MCP: N servers [| >> plan mode] | ctrl+o ctrl+t ctrl+f ctrl+h`. Весь UI-хром — на английском.
 - Диффы `edit`/`write`: из `result.details.diff` omp (` 1|…`, `-2|…`, `+2|…`) с номерами строк,
   `-` красным (`--warn`), `+` зелёным (`--success`); у `write` без diff показывается содержимое файла.
-- `/theme <name>`, `/clear`, `/help`, `/quit`; `/model` и `/models` открывают пикер моделей;
+- `/plan [on|off]` (Alt+Shift+P) — настоящий plan mode; `/theme <name>`, `/clear`, `/help`, `/quit`; `/settings` меняет `Animation speed`; `/model` и `/models` открывают пикер моделей;
   `/thinking [level]` меняет/циклит уровень; `/sessions`/`/resume`, `/tree`, `/mcp`, `/skills`, `/settings`,
   `/fork`, `/handoff`, `/export` — модалки и RPC-команды модуля `features/management`.
 - **Автокомплит `/`**: как только ввод начинается с `/`, над композером появляется список команд
@@ -117,6 +130,10 @@ npm run test:live     # живой omp + модель: bash-вызов, клик
 - `/prompts`: список своих промптов, `Enter` — к сообщению, `R` — `navigate_tree`-откат с возвратом текста в инпут.
 
 ## Диагностика и падения
+
+- **Stall watchdog**: если чистый LLM-стрим молчит 45 с — в Gen Bar появляется `Stalled (no tokens for Ns)`;
+  через 90 с shigma автоматически перегенерирует ответ через `omp resume` (до 3 попыток), не завершая ход
+  ошибкой `Stream stalled`. Активные тулзы/`wait`/субагенты и auto-retry таймер не запускают.
 
 - Лог: `$XDG_STATE_HOME/shigma-code/shigma.log` (fallback `/tmp/shigma-code.log`), ротация ~1.5 MB в `.1`.
 - Crash-dump: `/tmp/shigma-crash.log` (переопределяется `SHIGMA_CRASH_LOG`), содержит stack, cause,

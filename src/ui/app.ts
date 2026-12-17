@@ -34,16 +34,18 @@ import {
 } from "./transcript.ts";
 import { TextSelection, type SelectionSpan } from "../features/resilience/selection.ts";
 import { generationLineSegments, type GenerationStatus } from "./generation-status.ts";
+import {
+	DEFAULT_ANIMATION_SPEED,
+	animationTickMs,
+	composerRuleFlashColor,
+	normalizeAnimationSpeed,
+	subagentSpinnerColor,
+	subagentSpinnerForTick,
+	thinkingStarForTick,
+	toolPulseColor,
+} from "./animation.ts";
 import { withArgumentSuffix } from "./input-keymap.ts";
 import { isSheetHosted, setSheetHost } from "../features/management/ui/sheet.ts";
-
-export type PermissionMode = "bypass permissions on" | "accept edits on" | "plan mode";
-
-export const PERMISSION_MODES: readonly PermissionMode[] = [
-	"accept edits on",
-	"plan mode",
-	"bypass permissions on",
-];
 
 export type AppHandlers = {
 	onSubmit(text: string, behavior?: "followUp" | "steer"): void;
@@ -54,8 +56,6 @@ export type AppHandlers = {
 	onToggleTurnGroup(id: string): void;
 	onToggleThinkingVisibility(): void;
 	onToggleAll(): void;
-	onCycleMode(): void;
-	onModeClick(): void;
 	onToggleDock(): void;
 	onKillJob(jobId: string): void;
 	onNewOutput(): void;
@@ -77,6 +77,11 @@ const MASCOT = [" ▄▀▀▄ ", " █  █ ", " █▄▄█ ", " ▀  ▀ "];
 
 /** Максимальная высота textarea композера в строках. */
 export const COMPOSER_MAX_ROWS = 8;
+
+const TOOL_FLASH_MS = 400;
+const PROMPT_FLASH_MS = 420;
+const COMPOSER_FLASH_MS = 650;
+const COMPOSER_FADE_FRAME_MS = 30;
 
 /**
  * Сколько визуальных строк нужно композеру для текста при заданной ширине.
@@ -192,15 +197,30 @@ export class App {
 		steering: [],
 		followUp: [],
 	};
-	private modeValue: PermissionMode = PERMISSION_MODES[0]!;
+	private planMode = false;
 	/** Следующий submit должен уйти как steer (Alt/Ctrl+Enter). */
 	private nextSubmitSteer = false;
 	private readonly info: AppInfo;
 	private readonly handlers: AppHandlers;
 	private cwd: string;
-	private ticker?: ReturnType<typeof setInterval>;
-	private maintenanceTicker?: ReturnType<typeof setInterval>;
-	private lastThinkingTick = 0;
+	private animationSpeed = DEFAULT_ANIMATION_SPEED;
+	private animationTick = 0;
+	private animationTimer?: ReturnType<typeof setTimeout>;
+	private animationTimerDelay = 0;
+	private animationsPaused = false;
+	private readonly flashTimers = new Set<ReturnType<typeof setTimeout>>();
+	private toolFlashIds = new Set<string>();
+	private readonly toolFlashTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	private promptFlashId?: string;
+	private promptFlashTimer?: ReturnType<typeof setTimeout>;
+	private composerFlashStartedAt?: number;
+	private composerFlashTimer?: ReturnType<typeof setTimeout>;
+	private promptJumpIndex?: number;
+	private inspectorAgentsTab?: { node: TextRenderable; count: number; oldest: number; selected: boolean };
+	private readonly inspectorAgentSpinners = new Map<
+		string,
+		{ node: TextRenderable; parts: LinePart[]; marker: LinePart; running: boolean }
+	>();
 	private readonly onResize = (): void => this.handleResize();
 
 	// ── выделение ────────────────────────────────────────────────────────────
@@ -482,29 +502,10 @@ export class App {
 		this.syncComposerHeight();
 		this.renderComposerRule();
 		this.renderTranscript();
-		// Gen Bar: 50ms (~20 FPS) двигает только спиннер строки генерации.
-		// ScrollBox, блоки ленты и остальные панели не трогаются.
-		this.ticker = setInterval(() => {
-			if (!this.generation) return;
-			this.renderGeneration(Date.now(), true);
-		}, 50);
-		// Медленные служебные обновления (инспектор, заголовки Thinking, шторка).
-		this.maintenanceTicker = setInterval(() => {
-			this.syncSheetOpen();
-			const now = Date.now();
-			if (now - this.lastInspectorTick >= 1000 && this.inspectorAttached) {
-				this.lastInspectorTick = now;
-				this.renderInspector();
-			}
-			if (now - this.lastThinkingTick >= 100 && this.hasRunningThinking() && !this.selection.active) {
-				this.lastThinkingTick = now;
-				// Обновляем только текстовые узлы заголовков Thinking, не
-				// пересобирая весь transcript (иначе 4-минутный ход = утечка).
-				this.refreshThinkingLines(now);
-			}
-		}, 100);
-		void this.ticker;
-		void this.maintenanceTicker;
+		// Анимационный цикл стартует только при активной работе (генерация,
+		// Thinking, pending-тулз, субагент или inspector) и полностью
+		// останавливается в простое; базовый тик зависит от animationSpeed.
+		this.syncAnimationLoop();
 	}
 
 	/** Прокрутить ленту к блоку (Enter в /prompts). */
@@ -526,6 +527,31 @@ export class App {
 		this.applyWindow(true);
 		this.renderNewOutputRow();
 		this.renderer.requestRender?.();
+	}
+
+	/** Jump к промпту с короткой подсветкой выбранной плашки. */
+	jumpToPrompt(id: string): void {
+		this.scrollToBlock(id);
+		this.flashUserPrompt(id);
+	}
+
+	/** Ctrl+↑ / Ctrl+↓: перейти к предыдущему/следующему промпту. */
+	jumpPrompt(direction: -1 | 1): boolean {
+		const prompts = this.stateValue.blocks.filter(
+			(block): block is { kind: "user"; id: string; text: string } => block.kind === "user",
+		);
+		if (prompts.length === 0) return false;
+		let index = this.promptJumpIndex;
+		if (index === undefined || index < 0 || index >= prompts.length) {
+			index = direction < 0 ? prompts.length - 1 : 0;
+		} else {
+			index = Math.max(0, Math.min(prompts.length - 1, index + direction));
+		}
+		this.promptJumpIndex = index;
+		const prompt = prompts[index];
+		if (!prompt) return false;
+		this.jumpToPrompt(prompt.id);
+		return true;
 	}
 
 	/** Есть ли непустое выделение мышью. */
@@ -781,14 +807,17 @@ export class App {
 		this.renderer.requestRender?.();
 	}
 
-	/** Верхняя граница композера: обычный `─` на общем фоне `--bg`. */
-	private renderComposerRule(): void {
+	/** Верхняя граница композера: обычный `─`; на Esc плавно гаснет из `--warn` в `--rule`. */
+	private renderComposerRule(now = Date.now()): void {
 		if (!this.composerTopRule || !this.composerTopRuleText) return;
 		const width = Math.max(1, this.renderer.width);
-		this.composerTopRule.backgroundColor = this.themeValue.colors.bg;
-		this.composerTopRuleText.content = styled([
-			{ text: "─".repeat(width), fg: this.themeValue.colors.rule },
-		]);
+		const colors = this.themeValue.colors;
+		let fg = colors.rule;
+		if (this.composerFlashStartedAt !== undefined) {
+			fg = composerRuleFlashColor(colors, (now - this.composerFlashStartedAt) / COMPOSER_FLASH_MS);
+		}
+		this.composerTopRule.backgroundColor = colors.bg;
+		this.composerTopRuleText.content = styled([{ text: "─".repeat(width), fg }]);
 		this.renderer.requestRender?.();
 	}
 
@@ -1015,14 +1044,106 @@ export class App {
 		this.renderer.requestRender?.();
 	}
 
-	setMode(mode: PermissionMode): void {
-		this.modeValue = mode;
+	setPlanMode(enabled: boolean): void {
+		if (this.planMode === enabled) return;
+		this.planMode = enabled;
 		this.renderStatus();
+	}
+
+	/** Живая скорость анимаций 0.20–2.00 (1.00x = 50ms, 0.60x ≈ 83ms). */
+	setAnimationSpeed(speed: number): void {
+		const next = normalizeAnimationSpeed(speed);
+		if (next === this.animationSpeed) return;
+		this.animationSpeed = next;
+		this.stopAnimationTimer();
+		this.syncAnimationLoop();
+	}
+
+	/** Плавная --warn-вспышка верхней линии композера при отмене по Esc. */
+	flashComposerRule(): void {
+		if (this.composerFlashTimer) {
+			clearTimeout(this.composerFlashTimer);
+			this.flashTimers.delete(this.composerFlashTimer);
+			this.composerFlashTimer = undefined;
+		}
+		this.composerFlashStartedAt = Date.now();
+		this.renderComposerRule();
+		const schedule = (): void => {
+			const timer = setTimeout(() => {
+				this.flashTimers.delete(timer);
+				if (this.composerFlashTimer === timer) this.composerFlashTimer = undefined;
+				if (this.composerFlashStartedAt === undefined) return;
+				const now = Date.now();
+				this.renderComposerRule(now);
+				if (now - this.composerFlashStartedAt >= COMPOSER_FLASH_MS) {
+					this.composerFlashStartedAt = undefined;
+					this.renderComposerRule(now);
+					return;
+				}
+				schedule();
+			}, COMPOSER_FADE_FRAME_MS);
+			timer.unref?.();
+			this.composerFlashTimer = timer;
+			this.flashTimers.add(timer);
+		};
+		schedule();
+	}
+
+	/** Погасить все вспышки и остановить анимационный цикл (abort/new/resume/clear). */
+	cancelTransientAnimations(): void {
+		this.clearTransientAnimations(true);
+	}
+
+	private clearTransientAnimations(repaint: boolean): void {
+		this.animationsPaused = true;
+		this.stopAnimationTimer();
+		const affected = new Set<string>(this.toolFlashIds);
+		if (this.promptFlashId) affected.add(this.promptFlashId);
+		for (const timer of this.flashTimers) clearTimeout(timer);
+		this.flashTimers.clear();
+		this.toolFlashTimers.clear();
+		this.toolFlashIds.clear();
+		this.promptFlashId = undefined;
+		this.promptFlashTimer = undefined;
+		this.composerFlashStartedAt = undefined;
+		this.composerFlashTimer = undefined;
+		this.promptJumpIndex = undefined;
+		if (!repaint) return;
+		for (const id of affected) this.refreshBlockById(id);
+		this.renderComposerRule();
+		this.renderer.requestRender?.();
+	}
+
+	private flashUserPrompt(id: string): void {
+		const exists = this.stateValue.blocks.some((block) => block.kind === "user" && block.id === id);
+		if (!exists) return;
+		const previous = this.promptFlashId;
+		if (this.promptFlashTimer) {
+			clearTimeout(this.promptFlashTimer);
+			this.flashTimers.delete(this.promptFlashTimer);
+			this.promptFlashTimer = undefined;
+		}
+		this.promptFlashId = id;
+		if (previous && previous !== id) this.refreshBlockById(previous);
+		this.refreshBlockById(id);
+		const timer = setTimeout(() => {
+			this.flashTimers.delete(timer);
+			if (this.promptFlashTimer === timer) this.promptFlashTimer = undefined;
+			if (this.promptFlashId !== id) return;
+			this.promptFlashId = undefined;
+			this.refreshBlockById(id);
+			this.renderer.requestRender?.();
+		}, PROMPT_FLASH_MS);
+		timer.unref?.();
+		this.flashTimers.add(timer);
+		this.promptFlashTimer = timer;
 	}
 
 	setState(state: UiState): void {
 		const previous = this.stateValue;
 		this.stateValue = state;
+		if (previous.blocks.length !== state.blocks.length) this.promptJumpIndex = undefined;
+		this.trackToolCompletions(previous.blocks, state.blocks);
 		const hadNewBlocks = previous.blocks.length !== state.blocks.length;
 		const firstChanged = firstChangedBlock(previous.blocks, state.blocks);
 		const lastChanged = lastChangedBlock(previous.blocks, state.blocks, firstChanged);
@@ -1056,18 +1177,21 @@ export class App {
 		}
 		if (full || previous.session !== state.session) this.renderStatus();
 		this.trackScroll(hadNewBlocks, grew);
+		this.syncAnimationLoop();
 	}
 
 	/** Живая строка над композером; undefined — скрыть. */
 	setGeneration(status: GenerationStatus | undefined): void {
 		const wasVisible = this.generation !== undefined;
 		this.generation = status;
+		if (status) this.animationsPaused = false;
 		if (!status) {
 			this.generationRow.height = 0;
 			this.generationText.content = "";
 			this.generationRenderKey = "";
 			if (wasVisible) this.syncShortHistoryToViewport();
 			this.renderer.requestRender?.();
+			this.syncAnimationLoop();
 			return;
 		}
 		if (!wasVisible || this.generationRow.height !== 1) {
@@ -1075,12 +1199,170 @@ export class App {
 			this.syncShortHistoryToViewport();
 		}
 		this.renderGeneration(Date.now(), false);
+		this.syncAnimationLoop();
+	}
+
+	private hasPendingTool(): boolean {
+		return this.stateValue.blocks.some((block) => block.kind === "tool" && block.status === "pending");
+	}
+
+	private hasRunningSubagents(): boolean {
+		return this.stateValue.subagents.some((agent) => agent.status === "running");
+	}
+
+	private hasActiveAnimations(): boolean {
+		if (this.animationsPaused) return false;
+		return (
+			this.generation !== undefined ||
+			this.hasRunningThinking() ||
+			this.hasPendingTool() ||
+			this.hasRunningSubagents()
+		);
+	}
+
+	private stopAnimationTimer(): void {
+		if (this.animationTimer) {
+			clearTimeout(this.animationTimer);
+			this.animationTimer = undefined;
+		}
+		this.animationTimerDelay = 0;
+	}
+
+	private syncAnimationLoop(): void {
+		const animations = this.hasActiveAnimations();
+		const needLoop = animations || this.inspectorAttached;
+		if (!needLoop) {
+			this.stopAnimationTimer();
+			return;
+		}
+		const delay = animations ? animationTickMs(this.animationSpeed) : 1000;
+		if (this.animationTimer && this.animationTimerDelay === delay) return;
+		this.stopAnimationTimer();
+		this.animationTimerDelay = delay;
+		this.animationTimer = setTimeout(() => {
+			this.animationTimer = undefined;
+			this.animationTimerDelay = 0;
+			this.onAnimationTick();
+		}, delay);
+	}
+
+	private onAnimationTick(): void {
+		const now = Date.now();
+		const animations = this.hasActiveAnimations();
+		if (animations) this.animationTick += 1;
+		let changed = false;
+		if (this.generation) {
+			this.renderGeneration(now, animations);
+			changed = true;
+		}
+		if (this.hasRunningThinking() && !this.selection.active) {
+			this.refreshThinkingLines(now);
+			changed = true;
+		}
+		if (this.hasPendingTool()) {
+			this.refreshPendingToolDots();
+			changed = true;
+		}
+		if (this.inspectorAttached) {
+			if (now - this.lastInspectorTick >= 1000) {
+				this.lastInspectorTick = now;
+				this.renderInspector();
+			} else {
+				this.refreshInspectorAnimations();
+			}
+			changed = true;
+		}
+		if (changed) this.renderer.requestRender?.();
+		this.syncAnimationLoop();
+	}
+
+	private refreshPendingToolDots(): void {
+		const colors = this.themeValue.colors;
+		const pulse = toolPulseColor(colors, this.animationTick);
+		for (const render of this.blockRenders) {
+			const block = this.stateValue.blocks.find((entry) => entry.id === render.id);
+			if (!block || block.kind !== "tool" || block.status !== "pending") continue;
+			const line = render.lines.find((entry) => entry.click?.kind === "tool" && entry.click.id === block.id);
+			const dot = line?.parts[0];
+			if (!line || !dot || !dot.text.startsWith("●")) continue;
+			dot.fg = pulse;
+			this.updateBlockNode(render, render.lines, render.trimmed === true);
+		}
+	}
+
+	private refreshInspectorAnimations(): void {
+		if (!this.inspectorAgentsTab && this.inspectorAgentSpinners.size === 0) return;
+		const colors = this.themeValue.colors;
+		const glyph = subagentSpinnerForTick(this.animationTick);
+		const color = subagentSpinnerColor(colors, this.animationTick);
+		const tab = this.inspectorAgentsTab;
+		if (tab) {
+			tab.node.content = styled(this.inspectorAgentsTabParts(tab.count, tab.oldest, tab.selected, glyph, color));
+		}
+		for (const entry of this.inspectorAgentSpinners.values()) {
+			if (!entry.running) continue;
+			entry.marker.text = `${glyph} `;
+			entry.marker.fg = color;
+			entry.node.content = styled(entry.parts);
+		}
+	}
+
+	private trackToolCompletions(previous: readonly Block[], next: readonly Block[]): void {
+		const prevStatus = new Map<string, string>();
+		for (const block of previous) {
+			if (block.kind === "tool") prevStatus.set(block.id, block.status);
+			else if (block.kind === "turnGroup") {
+				for (const step of block.steps) {
+					if (step.kind === "tool") prevStatus.set(step.id, step.status);
+				}
+			}
+		}
+		const flash = (id: string): void => {
+			const existing = this.toolFlashTimers.get(id);
+			if (existing) {
+				clearTimeout(existing);
+				this.flashTimers.delete(existing);
+			}
+			this.toolFlashIds.add(id);
+			const timer = setTimeout(() => {
+				this.flashTimers.delete(timer);
+				this.toolFlashTimers.delete(id);
+				if (!this.toolFlashIds.delete(id)) return;
+				this.refreshBlockById(id);
+				this.renderer.requestRender?.();
+			}, TOOL_FLASH_MS);
+			timer.unref?.();
+			this.flashTimers.add(timer);
+			this.toolFlashTimers.set(id, timer);
+		};
+		for (const block of next) {
+			if (block.kind === "tool") {
+				if (block.status === "ok" && prevStatus.get(block.id) === "pending") flash(block.id);
+			} else if (block.kind === "turnGroup") {
+				for (const step of block.steps) {
+					if (step.kind === "tool" && step.status === "ok" && prevStatus.get(step.id) === "pending") flash(step.id);
+				}
+			}
+		}
+	}
+
+	private refreshBlockById(id: string): void {
+		const index = this.stateValue.blocks.findIndex((block) => block.id === id);
+		if (index < 0) return;
+		const block = this.stateValue.blocks[index]!;
+		const render = this.blockRenders[index];
+		if (!render || render.id !== block.id) {
+			this.renderTranscript();
+			return;
+		}
+		this.updateBlockIncremental(index, block);
+		this.renderer.requestRender?.();
 	}
 
 	private renderGeneration(now: number, advanceFrame: boolean): void {
 		const status = this.generation;
 		if (!status) return;
-		// Кадр спиннера двигает только 50ms-тикер. Стриминговые обновления
+		// Кадр спиннера двигает только базовый animationSpeed-тикер. Стриминговые обновления
 		// меняют текст/токены, но не дёргают анимацию рывками.
 		if (advanceFrame) this.generationFrame = (this.generationFrame + 1) % 10;
 		const segments = generationLineSegments({
@@ -1256,16 +1538,20 @@ export class App {
 
 	destroy(): void {
 		this.renderer.off("resize", this.onResize);
-		clearInterval(this.ticker);
-		clearInterval(this.maintenanceTicker);
+		this.clearTransientAnimations(false);
 		clearTimeout(this.inspectorTimer);
 		clearTimeout(this.noticeTimer);
+		for (const timer of this.flashTimers) clearTimeout(timer);
+		this.flashTimers.clear();
+		this.stopAnimationTimer();
 		setSheetHost(undefined);
 	}
 
 	// ── tabbed inspector + queue strips ────────────────────────────────────────
 
 	private detachInspector(): void {
+		this.inspectorAgentsTab = undefined;
+		this.inspectorAgentSpinners.clear();
 		for (const child of this.inspectorBox.getChildren()) child.destroy();
 		this.inspectorBox.height = 0;
 		if (this.inspectorAttached) {
@@ -1363,14 +1649,32 @@ export class App {
 		this.inspectorTimer.unref?.();
 	}
 
+	private inspectorAgentsTabParts(
+		count: number,
+		oldest: number,
+		selected: boolean,
+		glyph: string,
+		color: string,
+	): LinePart[] {
+		const t = this.themeValue.colors;
+		return [
+			{ text: `${glyph} `, fg: color },
+			{ text: `${count} agent${count === 1 ? "" : "s"} (${App.seconds(oldest)})`, fg: selected ? t.accent : t.muted, bold: selected },
+			{ text: "   ", fg: t.bg },
+		];
+	}
+
 	/** Одна строка вкладок + (при раскрытии) панель выбранной секции. */
 	private renderInspector(): void {
 		const t = this.themeValue.colors;
 		const state = this.stateValue;
+		this.inspectorAgentsTab = undefined;
+		this.inspectorAgentSpinners.clear();
 		// Шторка/автокомплит получают всё место: нижние панели временно убираем
 		// из flex-потока, иначе лента/подсказки вылезают за экран.
 		if (this.sheetDock.getChildren().length > 0 || this.autocomplete?.state) {
 			this.detachInspector();
+			this.syncAnimationLoop();
 			return;
 		}
 		const runningAgents = state.subagents.filter((agent) => agent.status === "running");
@@ -1383,10 +1687,13 @@ export class App {
 			const oldest = Math.min(...runningAgents.map((agent) => agent.startedAt));
 			tabs.push({
 				id: "agents",
-				label: [
-					{ text: "● ", fg: t.accent },
-					{ text: `${runningAgents.length} agent${runningAgents.length === 1 ? "" : "s"} (${App.seconds(oldest)})`, fg: t.muted },
-				],
+				label: this.inspectorAgentsTabParts(
+					runningAgents.length,
+					oldest,
+					false,
+					subagentSpinnerForTick(this.animationTick),
+					subagentSpinnerColor(t, this.animationTick),
+				),
 			});
 		}
 		if (todos.length > 0 && doneTodos < todos.length) {
@@ -1412,6 +1719,7 @@ export class App {
 			this.detachInspector();
 			this.syncShortHistoryToViewport();
 			this.renderer.requestRender?.();
+			this.syncAnimationLoop();
 			return;
 		}
 		this.ensureInspector();
@@ -1440,25 +1748,43 @@ export class App {
 		});
 		for (const tab of tabs) {
 			const selected = tab.id === active.id;
+			const parts: LinePart[] =
+				tab.id === "agents"
+					? this.inspectorAgentsTabParts(
+							runningAgents.length,
+							Math.min(...runningAgents.map((agent) => agent.startedAt)),
+							selected,
+							subagentSpinnerForTick(this.animationTick),
+							subagentSpinnerColor(t, this.animationTick),
+						)
+					: [
+							...tab.label.map((part) => {
+								// Активный таб: белый жирный текст и нижняя accent-полоса.
+								// Цветной остаётся только сам маркер (●/✓), как в макете.
+								const marker = part.text.trimStart().startsWith("●") || part.text.trimStart().startsWith("✓");
+								return {
+									...part,
+									// Никакого underline: он наезжал на линию панели. Активный таб
+									// выделяется цветом/жирностью, маркер сохраняет свой цвет.
+									fg: selected ? (marker ? part.fg : t.accent) : part.fg,
+									bold: selected || part.text.startsWith("✓"),
+								};
+							}),
+							{ text: "   ", fg: t.bg },
+						];
 			const node = new TextRenderable(this.renderer, {
-				content: styled([
-					...tab.label.map((part) => {
-						// Активный таб: белый жирный текст и нижняя accent-полоса.
-						// Цветной остаётся только сам маркер (●/✓), как в макете.
-						const marker = part.text.trimStart().startsWith("●") || part.text.trimStart().startsWith("✓");
-						return {
-							...part,
-							// Никакого underline: он наезжал на линию панели. Активный таб
-							// выделяется цветом/жирностью, маркер сохраняет свой цвет.
-							fg: selected ? (marker ? part.fg : t.accent) : part.fg,
-							bold: selected || part.text.startsWith("✓"),
-						};
-					}),
-					{ text: "   ", fg: t.bg },
-				]),
+				content: styled(parts),
 				truncate: true,
 				selectable: false,
 			});
+			if (tab.id === "agents") {
+				this.inspectorAgentsTab = {
+					node,
+					count: runningAgents.length,
+					oldest: Math.min(...runningAgents.map((agent) => agent.startedAt)),
+					selected,
+				};
+			}
 			node.onMouseDown = () => {
 				if (selected) {
 					this.handlers.onToggleDock();
@@ -1488,10 +1814,15 @@ export class App {
 			this.inspectorRows = 2;
 			this.syncShortHistoryToViewport();
 			this.renderer.requestRender?.();
+			this.syncAnimationLoop();
 			return;
 		}
 
-		type PanelLine = { parts: LinePart[]; click?: () => void };
+		type PanelLine = {
+			parts: LinePart[];
+			click?: () => void;
+			agentSpinner?: { id: string; marker: LinePart };
+		};
 		const lines: PanelLine[] = [];
 		if (active.id === "agents" && runningAgents.length > 0) {
 			const agents = [...state.subagents].sort((a, b) => {
@@ -1515,6 +1846,9 @@ export class App {
 				}
 				const running = agent.status === "running";
 				const dot = agent.status === "error" ? t.warn : running ? t.accent : t.success;
+				const marker: LinePart = running
+					? { text: `${subagentSpinnerForTick(this.animationTick)} `, fg: subagentSpinnerColor(t, this.animationTick) }
+					: { text: "● ", fg: dot };
 				const age = App.seconds(agent.startedAt, running ? undefined : agent.finishedAt ?? agent.updatedAt);
 				// В omp role — тип агента (`task`), а name/id — конкретный запуск
 				// (DemoScout2). Показываем идентификатор запуска.
@@ -1527,7 +1861,7 @@ export class App {
 				const step = App.clip(agent.action ?? "working", Math.max(1, leftWidth - prefixWidth - suffixWidth));
 				const leftParts: LinePart[] = [
 					{ text: agent.id === selected?.id ? "▸ " : "  ", fg: t.accent },
-					{ text: "● ", fg: dot },
+					marker,
 					{ text: role, fg: t.fg, bold: true },
 					{ text: `  ${step}`, fg: t.muted },
 					{ text: `   ${tools} tools · ${age}`, fg: t.dim },
@@ -1541,11 +1875,15 @@ export class App {
 						? [{ text: " │ ", fg: t.rule } as LinePart, { text: App.clip(index >= selectedIndex ? logs[index - selectedIndex] ?? "" : "", rightWidth), fg: t.dim } as LinePart]
 						: []),
 				];
-				lines.push({ parts, click: () => {
-					this.selectedAgentId = agent.id;
-					this.inspectorScroll = 0;
-					this.renderInspector();
-				} });
+				lines.push({
+					parts,
+					click: () => {
+						this.selectedAgentId = agent.id;
+						this.inspectorScroll = 0;
+						this.renderInspector();
+					},
+					...(running ? { agentSpinner: { id: agent.id, marker } } : {}),
+				});
 			}
 		} else if (active.id === "todos") {
 			for (const task of todos) {
@@ -1614,6 +1952,14 @@ export class App {
 				height: 1,
 			});
 			if (line.click) row.onMouseDown = line.click;
+			if (line.agentSpinner) {
+				this.inspectorAgentSpinners.set(line.agentSpinner.id, {
+					node: row,
+					parts: line.parts,
+					marker: line.agentSpinner.marker,
+					running: true,
+				});
+			}
 			this.inspectorPanel.add(row);
 		}
 		this.inspectorBox.add(this.inspectorPanel);
@@ -1630,6 +1976,7 @@ export class App {
 		this.inspectorBox.height = this.inspectorRows;
 		this.syncShortHistoryToViewport();
 		this.renderer.requestRender?.();
+		this.syncAnimationLoop();
 	}
 
 	/** Полосы `[steer]` / `[queue]` прямо над верхней линией композера. */
@@ -1836,15 +2183,14 @@ export class App {
 		}
 		this.infoLine1.content = styled(parts);
 
-		// Строка 2: полный путь | ветка | MCP [| режим] | хоткеи. Путь — не
+		// Строка 2: полный путь | ветка | MCP [| >> plan mode] | хоткеи. Путь — не
 		// basename: на узком экране усекаем его середину, конечная папка
-		// остаётся. Обязательные сегменты не режем: сначала убираем режим,
-		// затем ветку — хоткеи всегда остаются целиком.
+		// остаётся. Индикатор plan mode важнее ветки/MCP — его не скрываем,
+		// пока он активен; хоткеи всегда остаются целиком.
 		const cwd = session.cwd ?? this.info.cwd;
 		const branch = session.branch;
 		const mcpText = `MCP: ${session.mcpServers ?? 0} servers`;
-		const mode = this.modeValue;
-		const modeColor = mode === "plan mode" ? t.modePlan : mode === "accept edits on" ? t.modeEdit : t.warn;
+		const plan = this.planMode;
 		const hints2: Array<{ text: string; fg: string }> = [
 			{ text: " | ", fg: t.dim },
 			{ text: "ctrl+o ctrl+t ctrl+f ctrl+h", fg: t.dim },
@@ -1853,7 +2199,7 @@ export class App {
 		const widthOf = (parts: readonly { text: string }[]) => parts.reduce((sum, part) => sum + part.text.length, 0);
 		const buildLine2 = (
 			pathWidth: number | undefined,
-			options: { branch: boolean; mcp: boolean; mode: boolean },
+			options: { branch: boolean; mcp: boolean; plan: boolean },
 		): Array<{ text: string; fg: string }> => {
 			const parts: Array<{ text: string; fg: string }> = [
 				{ text: formatCwd(cwd, pathWidth === undefined ? {} : { width: pathWidth }), fg: t.muted },
@@ -1868,20 +2214,17 @@ export class App {
 					{ text: "[R] Restart on same session · [L] Logs", fg: t.dim },
 				);
 			}
-			if (options.mode) parts.push({ text: " | ", fg: t.dim }, { text: `>> ${mode}`, fg: modeColor });
+			if (options.plan) parts.push({ text: " | ", fg: t.dim }, { text: ">> plan mode", fg: t.modePlan });
 			parts.push(...hints2);
 			return parts;
 		};
-		let line2 = buildLine2(undefined, { branch: true, mcp: true, mode: true });
-		if (widthOf(line2) > width2) line2 = buildLine2(undefined, { branch: true, mcp: true, mode: false });
-		if (widthOf(line2) > width2 && branch) line2 = buildLine2(undefined, { branch: false, mcp: true, mode: false });
+		let line2 = buildLine2(undefined, { branch: true, mcp: true, plan });
+		if (widthOf(line2) > width2 && branch) line2 = buildLine2(undefined, { branch: false, mcp: true, plan });
 		if (widthOf(line2) > width2) {
-			// Совсем узко: MCP уступает место пути и хоткеям, путь усекается
-			// посередине, конечная папка остаётся.
-			line2 = buildLine2(undefined, { branch: false, mcp: false, mode: false });
+			line2 = buildLine2(undefined, { branch: false, mcp: false, plan });
 		}
 		if (widthOf(line2) > width2) {
-			line2 = buildLine2(Math.max(6, width2 - widthOf(hints2)), { branch: false, mcp: false, mode: false });
+			line2 = buildLine2(Math.max(6, width2 - widthOf(hints2)), { branch: false, mcp: false, plan });
 		}
 		this.infoLine2.content = styled(line2);
 	}
@@ -1909,7 +2252,12 @@ export class App {
 			if (!block || block.kind !== "thinking" || !running.has(block.id)) continue;
 			const offset = render.lines.findIndex((line) => line.click?.kind === "thinking");
 			if (offset < 0) continue;
-			const header = formatThinkingHeader(block, this.themeValue.colors, now);
+			const header = formatThinkingHeader(
+				block,
+				this.themeValue.colors,
+				now,
+				thinkingStarForTick(this.animationTick, true),
+			);
 			const line = render.lines[offset]!;
 			line.parts = header.parts;
 			line.text = header.text;
@@ -1942,15 +2290,20 @@ export class App {
 		const index = this.stateValue.blocks.findIndex((entry) => entry.id === block.id);
 		const previous = index > 0 ? this.stateValue.blocks[index - 1] : undefined;
 		const afterAssistantFooter = previous?.kind === "assistant" && previous.metrics !== undefined;
+		const colors = this.themeValue.colors;
 		const lines = buildTranscriptLines(
 			{ ...this.stateValue, blocks: [block] },
-			this.themeValue.colors,
+			colors,
 			this.contentWidth(),
 			Date.now(),
 			{
 				hasTodoTool,
 				hasTaskActivity,
 				afterAssistantFooter,
+				thinkingStar: thinkingStarForTick(this.animationTick, true),
+				toolPulseColor: toolPulseColor(colors, this.animationTick),
+				toolFlashIds: this.toolFlashIds,
+				highlightUserId: this.promptFlashId,
 				renderMarkdown: (assistant, text, colors) => {
 					let cache = this.markdownCaches.get(assistant.id);
 					if (!cache) {
@@ -1964,6 +2317,9 @@ export class App {
 		// Блоки рисуются отдельными нодами: ведущий spacer каждой ноды
 		// складывался с хвостовым spacer предыдущей в две пустые строки.
 		if (lines[0]?.kind === "spacer") lines.shift();
+		// У последнего блока хвостовой spacer не нужен: он давал лишнюю
+		// пустую строку между лентой и композером.
+		if (index === this.stateValue.blocks.length - 1 && lines[lines.length - 1]?.kind === "spacer") lines.pop();
 		return lines;
 	}
 
@@ -2295,6 +2651,17 @@ export class App {
 		const added: Array<{ block: Block; lines: ViewLine[] }> = [];
 		let addedLines = 0;
 		let addedHeight = 0;
+		// Бывший последний блок получает обратно хвостовой spacer: до этого
+		// он был последним и его отступ перед композером был убран.
+		if (from > 0) {
+			const previousBlock = this.stateValue.blocks[from - 1];
+			const previousRender = this.blockRenders[from - 1];
+			if (previousBlock && previousRender) {
+				const deltas = this.updateBlockIncremental(from - 1, previousBlock);
+				addedLines += deltas.lineDelta;
+				addedHeight += deltas.heightDelta;
+			}
+		}
 		for (let index = from; index < this.stateValue.blocks.length; index += 1) {
 			const block = this.stateValue.blocks[index]!;
 			const lines = this.computeBlockLines(block);

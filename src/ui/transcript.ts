@@ -8,8 +8,10 @@
 import type { AssistantBlock, Block, ThinkingBlock, TurnGroupBlock, UiState } from "../state/types.ts";
 import { turnGroupSummarySegments } from "../state/turn-groups.ts";
 import type { ThemeColors } from "../themes/index.ts";
-import { formatContext, formatDuration, formatRate, formatThinkingDuration, tokensPerSecond } from "../state/metrics.ts";
+import { formatContext, formatDuration, formatRate, formatThinkingDuration, formatTokens, tokensPerSecond } from "../state/metrics.ts";
 import { contentRows, formatToolDuration, parseOmpDiff, summarizeTool } from "../format/tools.ts";
+import { mixHex } from "./styled.ts";
+import { STATIC_THINKING_STAR } from "./animation.ts";
 
 export type LinePart = { text: string; fg: string; bg?: string; bold?: boolean };
 
@@ -837,7 +839,12 @@ function assistantFooter(block: Extract<Block, { kind: "assistant" }>, colors: T
  * Заголовок блока reasoning. Вынесен отдельно, чтобы тикер мог обновлять
  * только одну текстовую строку, не пересобирая всё дерево OpenTUI.
  */
-export function formatThinkingHeader(block: ThinkingBlock, colors: ThemeColors, now = Date.now()): ViewLine {
+export function formatThinkingHeader(
+	block: ThinkingBlock,
+	colors: ThemeColors,
+	now = Date.now(),
+	star = STATIC_THINKING_STAR,
+): ViewLine {
 	const elapsed =
 		block.durationMs !== undefined
 			? block.durationMs
@@ -845,15 +852,16 @@ export function formatThinkingHeader(block: ThinkingBlock, colors: ThemeColors, 
 				? Math.max(0, block.endedAt - block.startedAt)
 				: Math.max(1, now - block.startedAt);
 	const duration = elapsed > 0 ? ` · ${formatThinkingDuration(elapsed)}` : "";
-	const tokens = Math.max(0, Math.round(block.text.length / 4));
+	const tokens = formatTokens(Math.max(0, Math.round(block.text.length / 4)));
+	const glyph = block.endedAt === undefined ? star : STATIC_THINKING_STAR;
 	return {
 		parts: [
-			{ text: "✻ ", fg: colors.accent },
+			{ text: `${glyph} `, fg: colors.accent },
 			{ text: "Thinking", fg: colors.thinking },
 			{ text: `${duration} · ${tokens} tokens · `, fg: colors.muted },
 			{ text: block.expanded ? "▾ collapse" : "▸ expand", fg: colors.dim },
 		],
-		text: `✻ Thinking${duration} · ${tokens} tokens · ${block.expanded ? "▾ collapse" : "▸ expand"}`,
+		text: `${glyph} Thinking${duration} · ${tokens} tokens · ${block.expanded ? "▾ collapse" : "▸ expand"}`,
 		gutter: 0,
 		selectable: true,
 		softWrap: false,
@@ -876,6 +884,14 @@ export type TranscriptFlags = {
 	afterAssistantFooter?: boolean;
 	/** Инкрементальный Markdown-рендер активного assistant-блока. */
 	renderMarkdown?: (block: AssistantBlock, text: string, colors: ThemeColors) => LinePart[][];
+	/** Текущий кадр звёздочки активного Thinking. */
+	thinkingStar?: string;
+	/** Цвет пульсации точки выполняющегося тулза. */
+	toolPulseColor?: string;
+	/** Тулзы, чья строка резюме сейчас вспыхивает --success после завершения. */
+	toolFlashIds?: ReadonlySet<string>;
+	/** Плашка пользователя, подсвеченная после jump. */
+	highlightUserId?: string;
 };
 
 /** Заголовок свёрнутой серии шагов: одна строка без переносов. */
@@ -954,24 +970,29 @@ export function buildTranscriptLines(
 				// не добавляем вторую пустую строку перед серой плашкой.
 				if (!previousHadFooter && !flags.afterAssistantFooter) pushSpacer(lines);
 				const bodyWidth = Math.max(1, textWidth - 4);
+				const highlighted = flags.highlightUserId === block.id;
+				const lineBg = highlighted ? mixHex(colors.userBg, colors.accent, 0.18) : colors.userBg;
 				// Серая плашка ровно по высоте текста: без пустых строк сверху/снизу.
 				const logical = block.text.split("\n");
 				logical.forEach((source, index) => {
 					for (const [segmentIndex, segment] of wrapWordSegments(source, bodyWidth).entries()) {
 						const firstLine = index === 0 && segmentIndex === 0;
 						const prefix = firstLine ? "> " : "  ";
+						const prefixParts: LinePart[] = highlighted
+							? [
+									{ text: prefix.slice(0, 1), fg: colors.bg, bg: colors.accent },
+									{ text: prefix.slice(1), fg: colors.accent },
+								]
+							: [{ text: prefix, fg: firstLine ? colors.accent : colors.muted }];
 						lines.push({
-							parts: [
-								{ text: prefix, fg: firstLine ? colors.accent : colors.muted },
-								{ text: segment.text, fg: colors.fg },
-							],
+							parts: [...prefixParts, { text: segment.text, fg: colors.fg }],
 							text: `${prefix}${segment.text}`,
 							gutter: 2,
 							selectable: true,
 							softWrap: segmentIndex > 0,
 							blockId: block.id,
 							kind: "user",
-							bg: colors.userBg,
+							bg: lineBg,
 						});
 					}
 				});
@@ -979,7 +1000,7 @@ export function buildTranscriptLines(
 			}
 			case "thinking": {
 				pushSpacer(lines);
-				lines.push(formatThinkingHeader(block, colors, now));
+				lines.push(formatThinkingHeader(block, colors, now, flags.thinkingStar ?? STATIC_THINKING_STAR));
 				if (block.expanded) {
 					const bodyWidth = Math.max(8, textWidth - 4);
 					for (const source of block.text.split("\n")) {
@@ -1014,17 +1035,22 @@ export function buildTranscriptLines(
 				const todoTool = ["todo", "todo_write", "todowrite"].includes(block.name.toLowerCase());
 				const todoMatch = todoTool ? /^\((\d+)\/(\d+)/.exec(summary.detail ?? "") : null;
 				const todoIncomplete = Boolean(todoMatch && Number(todoMatch[1]) < Number(todoMatch[2]));
+				const pulseColor = flags.toolPulseColor ?? colors.accent;
+				const flashing = block.status === "ok" && (flags.toolFlashIds?.has(block.id) ?? false);
 				const dot =
 					block.status === "error"
 						? colors.warn
-						: todoIncomplete || block.status === "pending"
+						: todoIncomplete
 							? colors.accent
-							: colors.success;
+							: block.status === "pending"
+								? pulseColor
+								: colors.success;
+				const labelFg = block.status === "error" ? colors.warn : flashing ? colors.success : colors.fg;
 				const exclude = (block.args as Record<string, unknown> | undefined)?.excludeFromContext === true;
 				lines.push({
 					parts: [
 						{ text: "● ", fg: dot },
-						{ text: summary.label, fg: colors.fg, bold: true },
+						{ text: summary.label, fg: labelFg, bold: true },
 						...(summary.detail ? [{ text: `  ${summary.detail}`, fg: colors.muted }] : []),
 						...(exclude ? [{ text: "  no-context", fg: colors.dim }] : []),
 					],

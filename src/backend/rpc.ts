@@ -197,6 +197,8 @@ export class OmpRpcBackend implements Backend {
 	private modelId?: string;
 	private mcpServers = 0;
 	private supportsExclude = false;
+	/** Желаемое состояние plan mode: переживает рестарт и применяется на ready. */
+	private planModeDesired = false;
 	/** Кольцевой лог/watchdog: ставится снаружи до start(). */
 	watchdog?: RpcWatchdog;
 	/** Файл текущей сессии из get_state — для рестарта на той же сессии. */
@@ -229,6 +231,12 @@ export class OmpRpcBackend implements Backend {
 		{ status: JobInfo["status"]; command: string; startedAt: number; output?: string; type?: string; agentId?: string }
 	>();
 	private readonly promptPending = new Map<string, { resolve: (data: Frame) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }>();
+	/** id локальных `/plan on|off`: их prompt_result не должен сбрасывать текущий ход. */
+	private readonly planPromptIds = new Set<string>();
+	/** Команда `resume` (авто-перегенерация после stall): ждём ответа по id. */
+	private readonly resumePending = new Map<string, { resolve: () => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }>();
+	/** Подавляем stopReason:"aborted" от внутреннего abort внутри omp resume. */
+	private stallResume = false;
 	private disposed = false;
 	/** Последняя активность LLM/тула/субагента/retry для диагностики stall. */
 	private lastStreamActivityAt = Date.now();
@@ -299,6 +307,7 @@ export class OmpRpcBackend implements Backend {
 		this.retrying = false;
 		this.retryAttempt = 0;
 		this.abortRequested = false;
+		this.stallResume = false;
 		this.lastErrorKey = undefined;
 		this.send({ type: "prompt", message: text, id: this.nextId("prompt") });
 	}
@@ -337,8 +346,61 @@ export class OmpRpcBackend implements Backend {
 		});
 	}
 
+	/** Включить/выключить plan mode через локальную команду расширения `/plan`. */
+	setPlanMode(enabled: boolean): Promise<void> {
+		this.planModeDesired = enabled;
+		if (!this.readyReceived) return Promise.resolve();
+		return this.syncPlanMode(enabled);
+	}
+
+	private syncPlanMode(enabled: boolean): Promise<void> {
+		const id = this.nextId("plan");
+		this.planPromptIds.add(id);
+		return new Promise((resolve, reject) => {
+			const timer = setTimeout(() => {
+				if (!this.promptPending.delete(id)) return;
+				this.planPromptIds.delete(id);
+				reject(new Error("plan mode timeout"));
+			}, 10_000);
+			timer.unref?.();
+			this.promptPending.set(id, {
+				resolve: () => resolve(),
+				reject: (error) => {
+					this.planPromptIds.delete(id);
+					reject(error);
+				},
+				timer,
+			});
+			this.send({ type: "prompt", message: `/plan ${enabled ? "on" : "off"}`, id });
+		});
+	}
+
+	/** `resume`: прервать зависший ход и попросить модель продолжить/перегенерировать ответ. */
+	resume(): Promise<void> {
+		const id = this.nextId("resume");
+		this.stallResume = true;
+		return new Promise((resolve, reject) => {
+			const timer = setTimeout(() => {
+				if (!this.resumePending.delete(id)) return;
+				this.stallResume = false;
+				reject(new Error("resume timeout"));
+			}, 10_000);
+			timer.unref?.();
+			this.resumePending.set(id, {
+				resolve: () => resolve(),
+				reject: (error) => {
+					this.stallResume = false;
+					reject(error);
+				},
+				timer,
+			});
+			this.send({ type: "resume", id });
+		});
+	}
+
 	abort(): void {
 		this.abortRequested = true;
+		this.stallResume = false;
 		this.turnStartedAt = undefined;
 		// runStartedAt не сбрасываем: терминальный agent_end после Esc должен
 		// показать реальное время хода, а не 0ms.
@@ -581,6 +643,11 @@ export class OmpRpcBackend implements Backend {
 				// не пушат его сами, поэтому просим явно.
 				this.send({ type: "get_available_commands", id: this.nextId("commands") });
 				this.send({ type: "get_state", id: this.nextId("state") });
+				if (this.planModeDesired) {
+					void this.syncPlanMode(true).catch((error: unknown) => {
+						this.options.log?.(`plan mode sync failed: ${error instanceof Error ? error.message : String(error)}`);
+					});
+				}
 				return;
 			case "message_start": {
 				const message = (frame.message ?? {}) as Frame;
@@ -790,6 +857,8 @@ export class OmpRpcBackend implements Backend {
 				return;
 			}
 			case "prompt_result": {
+				const id = typeof frame.id === "string" ? frame.id : undefined;
+				if (id && this.planPromptIds.delete(id)) return;
 				const agentInvoked = frame.agentInvoked === true;
 				// Локальная команда не запускает агента: не оставляем ложный
 				// старт хода до следующего prompt.
@@ -1079,7 +1148,7 @@ export class OmpRpcBackend implements Backend {
 		const stopReason = typeof message.stopReason === "string" ? message.stopReason : undefined;
 		const raw = typeof message.errorMessage === "string" ? message.errorMessage.trim() : "";
 		// Esc пользователя — это не ошибка сети/модели, не засоряем ленту.
-		if (stopReason === "aborted" && this.abortRequested) return;
+		if (stopReason === "aborted" && (this.abortRequested || this.stallResume)) return;
 		if (stopReason !== "error" && stopReason !== "aborted" && !raw) return;
 		const text = raw || (stopReason === "aborted" ? "Request aborted" : "Model stopped with error");
 		const key = `${stopReason ?? ""}\u0000${text}`;
@@ -1439,6 +1508,13 @@ export class OmpRpcBackend implements Backend {
 				this.emit({ type: "shell_result", id: String(frame.id ?? ""), ok: false, output: `${command}: ${message}` });
 			}
 			const id = String(frame.id ?? "");
+			const pendingResume = this.resumePending.get(id);
+			if (pendingResume) {
+				this.resumePending.delete(id);
+				if (pendingResume.timer) clearTimeout(pendingResume.timer);
+				pendingResume.reject(new Error(message));
+				return;
+			}
 			const pendingPrompt = this.promptPending.get(id);
 			if (pendingPrompt) {
 				this.promptPending.delete(id);
@@ -1464,6 +1540,14 @@ export class OmpRpcBackend implements Backend {
 			return;
 		}
 		const data = (frame.data ?? {}) as Frame;
+		const pendingResume = this.resumePending.get(String(frame.id ?? ""));
+		if (pendingResume) {
+			this.resumePending.delete(String(frame.id ?? ""));
+			if (pendingResume.timer) clearTimeout(pendingResume.timer);
+			this.stallResume = false;
+			pendingResume.resolve();
+			return;
+		}
 		const pendingPrompt = this.promptPending.get(String(frame.id ?? ""));
 		if (pendingPrompt) {
 			this.promptPending.delete(String(frame.id ?? ""));

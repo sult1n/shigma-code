@@ -130,11 +130,13 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
 
 // ── конфиг ──────────────────────────────────────────────────────────────────
 
-export type PermissionMode = "default" | "accept edits on" | "plan mode" | "bypass permissions on";
+export type PermissionMode = "default" | "plan mode";
 
 export type ShigmaConfig = {
 	theme?: string;
 	permissionMode?: PermissionMode;
+	/** Скорость анимаций: 1.00x = 50ms тик, 0.60x ≈ 83ms. */
+	animationSpeed: number;
 	hideThinking: boolean;
 	autoCollapseThinking: boolean;
 	copyOnSelect: boolean;
@@ -144,6 +146,7 @@ export type ShigmaConfig = {
 };
 
 export const DEFAULT_CONFIG: ShigmaConfig = {
+	animationSpeed: 0.6,
 	hideThinking: false,
 	autoCollapseThinking: true,
 	copyOnSelect: false,
@@ -177,7 +180,7 @@ export function configPath(env: NodeJS.ProcessEnv = process.env, home = homedir(
 	return join(base, "shigma-code", "config.json");
 }
 
-const PERMISSION_MODES = new Set(["default", "accept edits on", "plan mode", "bypass permissions on"]);
+const PERMISSION_MODES = new Set(["default", "plan mode"]);
 
 function sanitize(raw: unknown): Partial<ShigmaConfig> {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
@@ -186,6 +189,10 @@ function sanitize(raw: unknown): Partial<ShigmaConfig> {
 	if (typeof record.theme === "string" && record.theme.trim()) out.theme = record.theme.trim();
 	if (typeof record.permissionMode === "string" && PERMISSION_MODES.has(record.permissionMode)) {
 		out.permissionMode = record.permissionMode as PermissionMode;
+	}
+	if (typeof record.animationSpeed === "number" && Number.isFinite(record.animationSpeed)) {
+		const clamped = Math.max(0.2, Math.min(2, record.animationSpeed));
+		out.animationSpeed = Number(clamped.toFixed(2));
 	}
 	for (const key of ["hideThinking", "autoCollapseThinking", "copyOnSelect", "dockExpanded", "keepMenusOpen", "collapseLongTurns"] as const) {
 		if (typeof record[key] === "boolean") out[key] = record[key] as boolean;

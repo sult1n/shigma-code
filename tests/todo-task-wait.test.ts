@@ -26,7 +26,7 @@ test("todo + task + wait: один todo, один task, wait с именем и 
 		assert.equal((text.match(/Task DemoScout2/g) ?? []).length, 1, text);
 		assert.ok(!text.includes("proc://"), "no raw omp proc:// service text");
 		assert.ok(screen.some((line) => line.includes("✓ 0/3 todos")), "todos tab appears");
-		assert.ok(screen.some((line) => /● 1 agent \(\d+s\)/.test(line)), "agents tab appears");
+		assert.ok(screen.some((line) => /[◐◓◑◒] 1 agent \(\d+s\)/.test(line)), "agents tab appears");
 
 		// Свёрнутые todo/wait — ровно одна строка, без простыни.
 		assert.ok(!text.includes("Inspect rpc-types.ts"), text);

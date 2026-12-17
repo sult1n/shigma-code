@@ -329,6 +329,11 @@ export class LogsModal {
 		this.closed = true;
 		this.renderer.off("resize", this.onResize);
 		try {
+			this.host?.remove(this.root);
+		} catch {
+			// уже вынут/хоста нет
+		}
+		try {
 			this.root.destroyRecursively();
 		} catch {
 			// renderer уже закрыт

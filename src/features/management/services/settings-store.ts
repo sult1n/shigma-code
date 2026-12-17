@@ -4,9 +4,12 @@
  * колбэк интеграции, чтобы модуль не спавнил процессы сам.
  */
 import type { SettingRow } from "../types.ts";
+import { DEFAULT_ANIMATION_SPEED, formatAnimationSpeed, normalizeAnimationSpeed } from "../../../ui/animation.ts";
 
 export type ManagementSettings = {
 	theme: string;
+	/** Скорость анимаций: 0.60x baseline, допустимо 0.20–2.00. */
+	animationSpeed: number;
 	autoCompaction: boolean;
 	autoRetry: boolean;
 	/** Скрывать thinking-блоки в ленте (Ctrl+T). */
@@ -25,6 +28,7 @@ export type ManagementSettings = {
 
 export const DEFAULT_SETTINGS: ManagementSettings = {
 	theme: "claude-dark",
+	animationSpeed: DEFAULT_ANIMATION_SPEED,
 	autoCompaction: true,
 	autoRetry: true,
 	hideThinking: false,
@@ -57,6 +61,7 @@ export class SettingsStore {
 		}
 		this.storage = storage;
 		this.value = { ...DEFAULT_SETTINGS, ...fromDisk, ...initial };
+		this.value.animationSpeed = normalizeAnimationSpeed(this.value.animationSpeed);
 	}
 
 	get current(): ManagementSettings {
@@ -99,9 +104,10 @@ export const SETTING_ROWS: ReadonlyArray<{
 	key: keyof ManagementSettings;
 	label: string;
 	hint: string;
-	kind: "boolean" | "theme";
+	kind: "boolean" | "theme" | "speed";
 }> = [
 	{ key: "theme", label: "Theme", hint: "←/→ change theme", kind: "theme" },
+	{ key: "animationSpeed", label: "Animation speed", hint: "←/→ change speed", kind: "speed" },
 	{ key: "autoCompaction", label: "Auto-compaction", hint: "set_auto_compaction", kind: "boolean" },
 	{ key: "autoRetry", label: "Auto-retry", hint: "set_auto_retry", kind: "boolean" },
 	{ key: "keepMenusOpen", label: "Keep menus open", hint: "stay open after choosing", kind: "boolean" },
@@ -115,7 +121,12 @@ export function describeSettings(settings: ManagementSettings): SettingRow[] {
 		return {
 			key: row.key,
 			label: row.label,
-			value: typeof value === "boolean" ? (value ? "on" : "off") : String(value),
+			value:
+				row.kind === "speed"
+					? formatAnimationSpeed(Number(value))
+					: typeof value === "boolean"
+						? value ? "on" : "off"
+						: String(value),
 			hint: row.hint,
 		};
 	});

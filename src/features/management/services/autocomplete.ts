@@ -12,6 +12,7 @@ import { fuzzyRank, fuzzyScore } from "./fuzzy.ts";
 /** Встроенные команды omp, которые имеет смысл показывать в `/`. */
 export const BUILTIN_COMMANDS: readonly SlashCommandInfo[] = [
 	{ name: "model", source: "builtin", aliases: ["switch"], description: "select model and thinking level (Alt+P)" },
+	{ name: "plan", source: "builtin", description: "toggle plan mode (agent plans before executing)" },
 	{ name: "sessions", source: "builtin", aliases: ["resume"], description: "list and switch sessions" },
 	{ name: "tree", source: "builtin", description: "conversation branch tree" },
 	{ name: "mcp", source: "builtin", description: "MCP servers: toggle and reconnect" },

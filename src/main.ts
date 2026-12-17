@@ -9,7 +9,7 @@
  */
 import { CliRenderEvents, createCliRenderer, type CliRenderer } from "@opentui/core";
 import { writeFileSync } from "node:fs";
-import { App, PERMISSION_MODES, type PermissionMode } from "./ui/app.ts";
+import { App } from "./ui/app.ts";
 import { MockBackend } from "./backend/mock.ts";
 import { OmpRpcBackend, StreamStallWatchdog } from "./backend/rpc.ts";
 import { TransportProxy } from "./backend/transport-proxy.ts";
@@ -52,9 +52,10 @@ import {
 } from "./features/management/ui/thinking-picker.ts";
 import { BELL } from "./format/osc52.ts";
 import { isRealBackgroundJob } from "./format/dock.ts";
-import { estimateStreamTokens, type GenerationRetry, type GenerationStatus } from "./ui/generation-status.ts";
+import type { GenerationRetry, GenerationStatus } from "./ui/generation-status.ts";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DEFAULT_THEME, loadThemes, type Theme } from "./themes/index.ts";
 import {
 	ConfigStore,
@@ -75,6 +76,7 @@ import { cleanupTerminal, configureTerminalCleanup } from "./terminal/cleanup.ts
 import type { BackendEvent, UiState } from "./state/types.ts";
 
 const VERSION = "19.5.0";
+const PLAN_MODE_EXTENSION = fileURLToPath(new URL("./backend/plan-mode-extension.ts", import.meta.url));
 
 type Args = {
 	mock: boolean;
@@ -243,6 +245,10 @@ async function main(): Promise<void> {
 			? new MockBackend()
 			: new OmpRpcBackend({
 					cwd: args.cwd,
+					// omp 19.4.0 не умеет нативный plan mode через RPC: расширение
+					// даёт локальную команду `/plan on|off`, ограничивает тулзы и
+					// добавляет read-only инструкцию в системный промпт.
+					args: ["--mode", "rpc-ui", "-e", PLAN_MODE_EXTENSION],
 					// Диалоги расширений обрабатывает ManagementController через
 					// raw-кадры; backend не должен отвечать за него автоматически.
 					onUiRequest: () => undefined,
@@ -256,7 +262,7 @@ async function main(): Promise<void> {
 	let state: UiState = { ...initialState(), collapseLongTurns: configStore.config.collapseLongTurns };
 	// Реальная git-ветка рабочей директории: если не репозиторий — сегмента не будет.
 	const branch = readGitBranch(args.cwd);
-	let modeIndex = 0;
+	let planMode = configStore.config.permissionMode === "plan mode";
 
 	const renderer = await createCliRenderer({
 		screenMode: "alternate-screen",
@@ -323,11 +329,6 @@ async function main(): Promise<void> {
 				syncSearch();
 			app.setState(state);
 			},
-			onCycleMode: () => {
-				modeIndex = (modeIndex + 1) % PERMISSION_MODES.length;
-				app.setMode(PERMISSION_MODES[modeIndex] as PermissionMode);
-			},
-			onModeClick: () => undefined,
 			onRewind: (blockId) => {
 				void backend
 					.rewind?.(blockId)
@@ -340,7 +341,7 @@ async function main(): Promise<void> {
 						app.setNotice(`Rewind failed: ${error instanceof Error ? error.message : String(error)}`);
 					});
 			},
-			onJump: (blockId) => app.scrollToBlock(blockId),
+			onJump: (blockId) => app.jumpToPrompt(blockId),
 			onToggleDock: () => {
 				state = toggleDock(state);
 				syncSearch();
@@ -374,6 +375,8 @@ async function main(): Promise<void> {
 		},
 	);
 	appRef = app;
+	app.setPlanMode(planMode);
+	app.setAnimationSpeed(configStore.config.animationSpeed);
 
 	let catalog = builtinCatalog();
 	app.initAutocomplete(catalog, args.cwd);
@@ -386,22 +389,26 @@ async function main(): Promise<void> {
 		{
 			keepMenusOpen: configStore.config.keepMenusOpen,
 			collapseLongTurns: configStore.config.collapseLongTurns,
+			animationSpeed: configStore.config.animationSpeed,
 		},
 		{
 			load: () => ({
 				keepMenusOpen: configStore.config.keepMenusOpen,
 				collapseLongTurns: configStore.config.collapseLongTurns,
+				animationSpeed: configStore.config.animationSpeed,
 			}),
 			save: (value) => {
 				configStore.set({
 					keepMenusOpen: value.keepMenusOpen,
 					collapseLongTurns: value.collapseLongTurns,
+					animationSpeed: value.animationSpeed,
 				});
 			},
 		},
 	);
 
 	settings.subscribe((value, changed) => {
+		if ("animationSpeed" in changed) app.setAnimationSpeed(value.animationSpeed);
 		if (!("collapseLongTurns" in changed)) return;
 		state = { ...state, collapseLongTurns: value.collapseLongTurns };
 		state = value.collapseLongTurns ? collapseCompletedTurns(state) : expandTurnGroups(state);
@@ -410,6 +417,12 @@ async function main(): Promise<void> {
 	});
 
 	let reconnectMcp: (() => Promise<McpReconnectResult>) | undefined;
+
+	const syncAfterSheetClose = (): void => {
+		// ModalPicker.close might still be unwinding; repeat on next tick.
+		app.syncSheetOpen();
+		setTimeout(() => app.syncSheetOpen(), 0);
+	};
 
 	// Модуль управления: модалки сессий/дерева/MCP/настроек и «тяжёлые» команды.
 	// Свой автокомплит он не использует — список `/` рисует App.
@@ -429,6 +442,7 @@ async function main(): Promise<void> {
 			// layout сразу после её добавления, не дожидаясь тика.
 			setTimeout(() => app.syncSheetOpen(), 0);
 		},
+		onSheetClose: () => syncAfterSheetClose(),
 		onAskEvent: (event) => handleAskEvent(event),
 		onSessionChanged: (summary) => void loadSession(summary),
 		isGenerating: () => isBusy(),
@@ -460,6 +474,7 @@ async function main(): Promise<void> {
 			},
 			onClose: () => {
 				modelPicker = undefined;
+				syncAfterSheetClose();
 				app.requestRender();
 			},
 			onChanged: (row) => app.setNotice(`Model: ${row.provider}/${row.id}`),
@@ -501,6 +516,7 @@ async function main(): Promise<void> {
 
 	/** Replace the feed with the selected session history. */
 	async function loadSession(summary?: SessionSummary): Promise<void> {
+		app.cancelTransientAnimations();
 		const previousSession = state.session;
 		const collapseLongTurns = state.collapseLongTurns;
 		state = {
@@ -671,6 +687,10 @@ async function main(): Promise<void> {
 	let generationActive = false;
 	let generationStartedAt = 0;
 	let generationTokens = 0;
+	/** Текущий стримящийся блок (thinking/assistant): токены = round(chars/4), как в заголовке. */
+	let generationChars = 0;
+	let generationStreamKind: "thinking" | "assistant" | undefined;
+	let generationStreamId: string | undefined;
 	let generationAction = "Thinking";
 	let generationRetry: GenerationRetry | undefined;
 	let shellOnly = false;
@@ -681,6 +701,10 @@ async function main(): Promise<void> {
 		warnMs: envDurationMs(["SHIGMA_STREAM_STALL_WARN_MS", "SHIGMA_STALL_WARN_MS"], 45_000),
 		abortMs: envDurationMs(["SHIGMA_STREAM_STALL_ABORT_MS", "SHIGMA_STALL_ABORT_MS"], 90_000),
 	});
+	const STALL_MAX_RETRIES = 3;
+	let stallRetryPending = false;
+	let stallRetryLabel = false;
+	let stallAttempts = 0;
 
 	function isBusy(): boolean {
 		return generationActive || streaming || shellRunning || compacting || forwardingCommand;
@@ -689,8 +713,14 @@ async function main(): Promise<void> {
 	/** Чистый LLM-стрим: без выполняющихся тулзов/wait/task и без auto-retry. */
 	function isPureLlmStream(): boolean {
 		if (!generationActive || compacting || shellRunning || forwardingCommand) return false;
-		if (generationRetry) return false;
-		if (generationAction !== "Thinking" && generationAction !== "Generating") return false;
+		if (generationRetry && !stallRetryPending && !stallRetryLabel) return false;
+		if (
+			generationAction !== "Thinking" &&
+			generationAction !== "Generating" &&
+			!((stallRetryPending || stallRetryLabel) && generationAction === "Retrying")
+		) {
+			return false;
+		}
 		if (state.subagents.some((agent) => agent.status === "running")) return false;
 		for (const block of flattenTurnGroups(state.blocks)) {
 			if (block.kind === "tool" && block.status === "pending") return false;
@@ -702,8 +732,14 @@ async function main(): Promise<void> {
 		generationActive = true;
 		generationStartedAt = Date.now();
 		generationTokens = 0;
+		generationChars = 0;
+		generationStreamKind = undefined;
+		generationStreamId = undefined;
 		generationAction = action;
 		generationRetry = undefined;
+		stallRetryPending = false;
+		stallRetryLabel = false;
+		stallAttempts = 0;
 		shellOnly = action === "Running bash";
 		generationStalled = false;
 		stallSilenceMs = 0;
@@ -751,14 +787,16 @@ async function main(): Promise<void> {
 		});
 	}
 
-	function addGenerationTokens(text: string | undefined): void {
-		if (!text) return;
-		generationTokens += estimateStreamTokens(text);
-	}
-
 	function endGeneration(): void {
 		generationActive = false;
+		generationTokens = 0;
+		generationChars = 0;
+		generationStreamKind = undefined;
+		generationStreamId = undefined;
 		generationRetry = undefined;
+		stallRetryPending = false;
+		stallRetryLabel = false;
+		stallAttempts = 0;
 		shellOnly = false;
 		generationStalled = false;
 		stallSilenceMs = 0;
@@ -795,6 +833,7 @@ async function main(): Promise<void> {
 
 	function cancelWork(): void {
 		lastEsc = 0;
+		app.cancelTransientAnimations();
 		// Forwarded slash-command мог оставить флаг навсегда: после abort
 		// isBusy() обязан сброситься, иначе смена сессии залочена.
 		forwardingCommand = false;
@@ -835,11 +874,51 @@ async function main(): Promise<void> {
 		app.setNotice("Cancelled");
 	}
 
+	/** Авто-перегенерация после зависшего LLM-стрима (omp `resume`). */
+	function retryStalledStream(silenceMs: number): void {
+		if (stallAttempts >= STALL_MAX_RETRIES || !backend.resume) {
+			abortStalledStream(silenceMs);
+			return;
+		}
+		const seconds = Math.max(1, Math.round(silenceMs / 1000));
+		stallAttempts += 1;
+		stallRetryPending = true;
+		stallRetryLabel = true;
+		generationStalled = false;
+		stallSilenceMs = 0;
+		lastStalledSeconds = 0;
+		flushTokenStream?.();
+		logger.log("turn", "stream_stall_retry", {
+			silenceMs,
+			seconds,
+			attempt: stallAttempts,
+			maxAttempts: STALL_MAX_RETRIES,
+		});
+		generationRetry = {
+			attempt: stallAttempts,
+			maxAttempts: STALL_MAX_RETRIES,
+			errorMessage: "stream stalled",
+			startedAt: Date.now(),
+		};
+		generationAction = "Retrying";
+		streamStall.reset();
+		updateGeneration();
+		app.setNotice(`Regenerating response after stall (${stallAttempts}/${STALL_MAX_RETRIES})`);
+		void backend.resume().catch((error: unknown) => {
+			if (!stallRetryPending) return;
+			stallRetryPending = false;
+			generationRetry = undefined;
+			watchdogLog.push("error", `stream stall retry: ${error instanceof Error ? error.message : String(error)}`);
+			abortStalledStream(silenceMs);
+		});
+	}
+
 	/** Авто-прерывание зависшего LLM-стрима с возвратом очереди в инпут. */
 	function abortStalledStream(silenceMs: number): void {
 		const seconds = Math.max(1, Math.round(silenceMs / 1000));
 		const message = `Stream stalled (no tokens for ${seconds}s)`;
 		logger.log("turn", "stream_stall_abort", { silenceMs, seconds });
+		app.cancelTransientAnimations();
 		forwardingCommand = false;
 		forwardedCommandId = undefined;
 		earlyCommandResult = undefined;
@@ -852,6 +931,9 @@ async function main(): Promise<void> {
 		streamStall.reset();
 		generationActive = false;
 		generationRetry = undefined;
+		stallRetryPending = false;
+		stallRetryLabel = false;
+		stallAttempts = 0;
 		app.setGeneration(undefined);
 		state = finishOpenBlocks(state, Date.now());
 		state = applyEvent(state, { type: "turn_error", message, stopReason: "error", terminal: true, at: Date.now() });
@@ -1017,6 +1099,7 @@ async function main(): Promise<void> {
 			onSelect: (choice) => applyThemeName(choice.id),
 			onClose: () => {
 				themePicker = undefined;
+				syncAfterSheetClose();
 				app.requestRender();
 			},
 		});
@@ -1035,6 +1118,7 @@ async function main(): Promise<void> {
 				onSelect: (level) => void applyThinkingLevel(level),
 				onClose: () => {
 					thinkingPicker = undefined;
+					syncAfterSheetClose();
 					app.requestRender();
 				},
 			});
@@ -1048,6 +1132,7 @@ async function main(): Promise<void> {
 				onSelect: (level) => void applyThinkingLevel(level),
 				onClose: () => {
 					thinkingPicker = undefined;
+					syncAfterSheetClose();
 					app.requestRender();
 				},
 			});
@@ -1055,6 +1140,31 @@ async function main(): Promise<void> {
 			app.setNotice(error instanceof Error ? error.message : String(error));
 		}
 	};
+
+	async function setPlanMode(enabled: boolean): Promise<void> {
+		if (enabled === planMode) return;
+		if (backend.setPlanMode) {
+			try {
+				await backend.setPlanMode(enabled);
+			} catch (error) {
+				app.setNotice(`Plan mode failed: ${error instanceof Error ? error.message : String(error)}`);
+				return;
+			}
+		}
+		planMode = enabled;
+		app.setPlanMode(planMode);
+		configStore.set({ permissionMode: planMode ? "plan mode" : "default" });
+		app.setNotice(planMode ? "Plan mode enabled" : "Plan mode disabled");
+	}
+
+	async function togglePlanMode(argument = ""): Promise<void> {
+		const raw = argument.trim().toLowerCase();
+		if (raw && raw !== "on" && raw !== "off") {
+			app.setNotice("Usage: /plan [on|off]");
+			return;
+		}
+		await setPlanMode(raw === "on" ? true : raw === "off" ? false : !planMode);
+	}
 
 	async function commandFrom(name: string, argument: string): Promise<void> {
 		switch (name) {
@@ -1068,6 +1178,7 @@ async function main(): Promise<void> {
 				return;
 			case "clear": {
 				// Чистим ленту и контекст, но сохраняем модель/сессию/инфобар.
+				app.cancelTransientAnimations();
 				try {
 					const previous = state.session;
 					const collapseLongTurns = state.collapseLongTurns;
@@ -1127,6 +1238,9 @@ async function main(): Promise<void> {
 				app.setNotice(result.status);
 				return;
 			}
+			case "plan":
+				await togglePlanMode(argument);
+				return;
 			case "model":
 			case "models":
 				// Открываем в следующем тике: внутри обработчика клавиши сцена
@@ -1180,6 +1294,7 @@ async function main(): Promise<void> {
 				return;
 			case "new": {
 				// Смена сессии всегда безопасна: сначала abort и сброс таймеров.
+				app.cancelTransientAnimations();
 				await abortGeneration();
 				if (isBusy()) {
 					app.setNotice("Current turn did not stop; press Esc and retry");
@@ -1412,6 +1527,11 @@ async function main(): Promise<void> {
 			key.preventDefault();
 			return;
 		}
+		// Alt+Shift+P — переключить plan mode (как в omp).
+		if ((key.meta || key.option) && pressed === "p" && (key.shift || key.name === "P" || key.sequence === "\x1bP")) {
+			void togglePlanMode();
+			return;
+		}
 		// Alt+P — пикер моделей (как /model).
 		if ((key.meta || key.option) && pressed === "p") {
 			setTimeout(openModelPicker, 0);
@@ -1454,6 +1574,12 @@ async function main(): Promise<void> {
 		if (logs) {
 			key.preventDefault();
 			logs.handleKey(key as never);
+			return;
+		}
+		// Ctrl+↑ / Ctrl+↓ — прыжок к предыдущему/следующему промпту.
+		if (key.ctrl && (pressed === "up" || pressed === "down")) {
+			key.preventDefault();
+			app.jumpPrompt(pressed === "up" ? -1 : 1);
 			return;
 		}
 		if (app.autocompleteOpen) {
@@ -1531,6 +1657,7 @@ async function main(): Promise<void> {
 			}
 			if (isBusy()) {
 				cancelWork();
+				app.flashComposerRule();
 				lastEsc = 0;
 				return;
 			}
@@ -1613,11 +1740,6 @@ async function main(): Promise<void> {
 		if (pressed === "end") {
 			// End в непустом инпуте — конец текущей строки (обрабатывает textarea).
 			if (app.getInput().length === 0) app.scrollToEnd();
-			return;
-		}
-		if (pressed === "tab" && key.shift) {
-			modeIndex = (modeIndex + 1) % PERMISSION_MODES.length;
-			app.setMode(PERMISSION_MODES[modeIndex] as PermissionMode);
 			return;
 		}
 		if (pressed === "backspace" || (key.sequence?.length === 1 && key.sequence >= " ")) {
@@ -1845,8 +1967,6 @@ async function main(): Promise<void> {
 					lastStalledSeconds = 0;
 				}
 			}
-			if (event.type === "thinking_delta") addGenerationTokens(event.delta);
-			if (event.type === "assistant_text") addGenerationTokens(event.delta);
 			if (event.type === "command_result") {
 				if (!forwardingCommand) return;
 				if (!forwardedCommandId) {
@@ -1883,18 +2003,37 @@ async function main(): Promise<void> {
 
 			// Фаза живой строки: мышление → текст → инструмент.
 			switch (event.type) {
-				case "turn_started":
+				case "turn_started": {
 					// Новый turn_start всегда начинает новый отсчёт Gen Bar.
 					generationStartedAt = Date.now();
 					generationTokens = 0;
-					generationRetry = undefined;
+					generationChars = 0;
+					generationStreamKind = undefined;
+					generationStreamId = undefined;
+					if (stallRetryPending) {
+						stallRetryPending = false;
+						streaming = true;
+						if (!stallRetryLabel) {
+							generationRetry = undefined;
+							generationAction = "Thinking";
+						}
+					} else {
+						generationRetry = undefined;
+						stallRetryLabel = false;
+					}
 					if (!generationActive && (streaming || state.followUp.length > 0 || state.steering.length > 0)) {
 						streaming = true;
 						lastTurnStartedAt = Date.now();
 						beginGeneration("Thinking");
 					}
 					break;
+				}
 				case "retry_start":
+					stallRetryLabel = false;
+					generationTokens = 0;
+					generationChars = 0;
+					generationStreamKind = undefined;
+					generationStreamId = undefined;
 					generationRetry = {
 						attempt: event.attempt,
 						maxAttempts: event.maxAttempts,
@@ -1937,18 +2076,55 @@ async function main(): Promise<void> {
 					}
 					break;
 				case "thinking_start":
+					generationRetry = undefined;
+					stallRetryLabel = false;
+					generationAction = "Thinking";
+					generationStreamKind = "thinking";
+					generationStreamId = event.id;
+					generationChars = 0;
+					generationTokens = 0;
+					break;
 				case "thinking_delta":
 					generationRetry = undefined;
+					stallRetryLabel = false;
 					generationAction = "Thinking";
+					if (generationStreamKind !== "thinking" || generationStreamId !== event.id) {
+						generationStreamKind = "thinking";
+						generationStreamId = event.id;
+						generationChars = 0;
+					}
+					generationChars += event.delta.length;
+					generationTokens = Math.max(0, Math.round(generationChars / 4));
 					break;
 				case "assistant_start":
+					generationRetry = undefined;
+					stallRetryLabel = false;
+					generationAction = "Generating";
+					generationStreamKind = "assistant";
+					generationStreamId = event.id;
+					generationChars = 0;
+					generationTokens = 0;
+					break;
 				case "assistant_text":
 					generationRetry = undefined;
+					stallRetryLabel = false;
 					generationAction = "Generating";
+					if (generationStreamKind !== "assistant" || generationStreamId !== event.id) {
+						generationStreamKind = "assistant";
+						generationStreamId = event.id;
+						generationChars = 0;
+					}
+					generationChars += event.delta.length;
+					generationTokens = Math.max(0, Math.round(generationChars / 4));
 					break;
 				case "tool_call":
 					generationRetry = undefined;
+					stallRetryLabel = false;
 					generationAction = `Running ${event.name}`;
+					generationStreamKind = undefined;
+					generationStreamId = undefined;
+					generationChars = 0;
+					generationTokens = 0;
 					break;
 				case "tool_result": {
 					const pending = [...state.blocks].reverse().find((block) => block.kind === "tool" && block.status === "pending");
@@ -1964,7 +2140,9 @@ async function main(): Promise<void> {
 					// Текст закончился; сам ход ещё может идти (tools/retry).
 					// Очередь смотрит на generationActive, а streaming нужен
 					// командам вроде /new, чтобы не ждать до самого agent_end.
-					streaming = false;
+					// При stall-retry это может быть aborted-сообщение старого
+					// потока — не гасим ожидание перегенерации.
+					if (!stallRetryPending) streaming = false;
 					break;
 				case "compaction_start": {
 					compacting = true;
@@ -2033,7 +2211,6 @@ async function main(): Promise<void> {
 					break;
 				}
 				case "turn_metrics":
-					streaming = false;
 					// Единый источник правды для футера и инфобара: контекст
 					// последнего ответа/хода из метрик turn_end.
 					state = {
@@ -2045,13 +2222,15 @@ async function main(): Promise<void> {
 						},
 					};
 					state = finishOpenBlocks(state, Date.now());
+					if (stallRetryPending) break;
+					streaming = false;
 					endGeneration();
 					break;
 				default:
 					break;
 			}
 
-			if (event.type === "turn_metrics" && lastTurnStartedAt !== undefined) {
+			if (event.type === "turn_metrics" && lastTurnStartedAt !== undefined && !stallRetryPending) {
 				const elapsed = Date.now() - lastTurnStartedAt;
 				lastTurnStartedAt = undefined;
 				// Bell только для долгих ходов (>5s), чтобы не пищать на каждый чих.
@@ -2157,6 +2336,7 @@ async function main(): Promise<void> {
 			onCopy: (text) => copyText(text),
 			onClose: () => {
 				logs = undefined;
+				syncAfterSheetClose();
 				app.requestRender();
 			},
 		});
@@ -2175,6 +2355,9 @@ async function main(): Promise<void> {
 				if (next instanceof OmpRpcBackend) next.watchdog = watchdog;
 				bindBackend(next);
 				next.start();
+				void next.setPlanMode?.(planMode).catch((error: unknown) => {
+					watchdogLog.push("error", `plan mode after restart: ${error instanceof Error ? error.message : String(error)}`);
+				});
 				return next as unknown as Parameters<typeof restartOnSameSession>[0]["current"];
 			},
 			log: watchdogLog,
@@ -2207,7 +2390,7 @@ async function main(): Promise<void> {
 		if (!generationActive) return;
 		const result = streamStall.poll(Date.now(), isPureLlmStream());
 		if (result.abort) {
-			abortStalledStream(result.silenceMs);
+			retryStalledStream(result.silenceMs);
 			return;
 		}
 		if (result.stalled) {
@@ -2280,6 +2463,9 @@ async function main(): Promise<void> {
 
 	state = { ...state, session: { ...state.session, branch, cwd: args.cwd } };
 	backend.start();
+	void backend.setPlanMode?.(planMode).catch((error: unknown) => {
+		watchdogLog.push("error", `plan mode sync: ${error instanceof Error ? error.message : String(error)}`);
+	});
 	app.setState(state);
 	void applyStartupOptions();
 	if (
@@ -2288,6 +2474,7 @@ async function main(): Promise<void> {
 		process.env.SHIGMA_MOCK_LONG_TURN !== "1" &&
 		process.env.SHIGMA_MOCK_STEPS !== "1" &&
 		process.env.SHIGMA_MOCK_STALL !== "1" &&
+		process.env.SHIGMA_MOCK_TOKEN_SYNC !== "1" &&
 		process.env.SHIGMA_MOCK_STALL_TOOL !== "1" &&
 		process.env.SHIGMA_MOCK_STALL_WAIT !== "1" &&
 		!args.continueSession &&
