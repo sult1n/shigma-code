@@ -82,6 +82,8 @@ const TOOL_FLASH_MS = 400;
 const PROMPT_FLASH_MS = 420;
 const COMPOSER_FLASH_MS = 650;
 const COMPOSER_FADE_FRAME_MS = 30;
+/** Высота шапки в content: mascot 4 строки + marginTop/marginBottom. */
+const HEADER_ROWS = 6;
 
 /**
  * Сколько визуальных строк нужно композеру для текста при заданной ширине.
@@ -100,6 +102,12 @@ export function desiredComposerRows(text: string, width: number, maxRows: number
 }
 
 type LineNode = { box: BoxRenderable; text: TextRenderable; line: ViewLine; offset: number };
+type ScrollAnchor = {
+	id: string;
+	blockIndex: number;
+	offset: number;
+};
+
 type BlockRender = {
 	id: string;
 	box: BoxRenderable;
@@ -235,6 +243,8 @@ export class App {
 	private windowStart = 0;
 	private windowEnd = 0;
 	private windowKey = "";
+	/** Поколение отложенного scroll-запроса (afterLayout): старые колбэки игнорируются. */
+	private scrollRequestId = 0;
 	/** Реальная высота content без topSpacer для короткой истории. */
 	private shortBaseHeight = 0;
 	private headerNode?: BoxRenderable;
@@ -518,6 +528,7 @@ export class App {
 		const target = this.blockRenders.find((render) => render.id === id);
 		this.follow = false;
 		this.pendingOutput = false;
+		this.scrollRequestId += 1;
 		this.scroll.scrollTop =
 			lineIndex >= 0
 				? Math.max(0, lineIndex - 2)
@@ -1141,6 +1152,7 @@ export class App {
 
 	setState(state: UiState): void {
 		const previous = this.stateValue;
+		const anchor = this.follow ? undefined : this.captureScrollAnchor();
 		this.stateValue = state;
 		if (previous.blocks.length !== state.blocks.length) this.promptJumpIndex = undefined;
 		this.trackToolCompletions(previous.blocks, state.blocks);
@@ -1153,14 +1165,14 @@ export class App {
 		let full = false;
 		let grew = false;
 		if (firstChanged === 0 || state.blocks.length < previous.blocks.length) {
-			this.renderTranscript();
+			this.renderTranscript(anchor);
 			full = true;
 		} else if (firstChanged === previous.blocks.length && state.blocks.length > previous.blocks.length) {
 			// Дописывание в конец: не пересобираем всю ленту (на длинной
 			// истории каждый tool-блок стоил full rebuild и раздувал RSS).
 			grew = this.appendTranscriptBlocks(firstChanged);
 		} else if (firstChanged > 0 && lastChanged >= firstChanged) {
-			grew = this.renderTranscriptRange(firstChanged, lastChanged, previous.blocks.length);
+			grew = this.renderTranscriptRange(firstChanged, lastChanged, previous.blocks.length, anchor);
 		}
 		if (!full && previous.session !== state.session) this.refreshHeader();
 		if (
@@ -2077,6 +2089,7 @@ export class App {
 	private onWheel(event: MouseEvent): void {
 		const direction = event.scroll?.direction === "up" ? -1 : event.scroll?.direction === "down" ? 1 : 0;
 		if (direction === 0) return;
+		this.scrollRequestId += 1;
 		this.scroll.scrollBy(direction * 3);
 		this.applyWindow(true);
 		const viewport = this.scroll.viewport?.height ?? 0;
@@ -2089,6 +2102,7 @@ export class App {
 
 	/** PageUp/PageDown: листание ленты и пауза/возврат автоскролла. */
 	pageScroll(direction: "up" | "down", lines = 10): void {
+		this.scrollRequestId += 1;
 		const viewport = this.scroll.viewport?.height ?? 10;
 		this.scroll.scrollBy(direction === "up" ? -Math.max(lines, viewport - 1) : Math.max(lines, viewport - 1));
 		this.applyWindow(true);
@@ -2100,12 +2114,76 @@ export class App {
 		this.renderer.requestRender?.();
 	}
 
+	/** Логическая позиция начала ленты, попавшая в верхнюю строку viewport. */
+	private captureScrollAnchor(): ScrollAnchor | undefined {
+		if (this.blockRenders.length === 0) return undefined;
+		const top = Math.max(0, this.scroll.scrollTop - HEADER_ROWS);
+		const lineIndex = Math.min(this.lineViews.length - 1, Math.floor(top));
+		if (lineIndex < 0) return undefined;
+		for (let index = 0; index < this.blockRenders.length; index += 1) {
+			const render = this.blockRenders[index]!;
+			const end = render.start + render.lines.length;
+			if (lineIndex < render.start) break;
+			if (lineIndex < end) return { id: render.id, blockIndex: index, offset: lineIndex - render.start };
+		}
+		const last = this.blockRenders.length - 1;
+		const render = this.blockRenders[last]!;
+		return { id: render.id, blockIndex: last, offset: Math.max(0, render.lines.length - 1) };
+	}
+
+	/** Поставить scroll после ближайшего layout: до него native знает старую высоту. */
+	private applyScrollAfterLayout(target: number): void {
+		const requestId = ++this.scrollRequestId;
+		this.scroll.afterLayout(() => {
+			if (requestId !== this.scrollRequestId) return;
+			this.scroll.scrollTo({ x: 0, y: target });
+			if (this.lineViews.length > 1500) this.applyWindow(true, target);
+			this.renderer.requestRender?.();
+		});
+	}
+
+	/** Восстановить верхнюю видимую строку после изменения высоты блоков. */
+	private restoreScrollAnchor(anchor: ScrollAnchor): void {
+		let render = this.blockRenders.find((entry) => entry.id === anchor.id);
+		if (!render) render = this.blockRenders[Math.min(anchor.blockIndex, this.blockRenders.length - 1)];
+		if (!render) {
+			this.applyWindow(true);
+			return;
+		}
+		const offset = Math.min(anchor.offset, Math.max(0, render.lines.length - 1));
+		const target = Math.max(0, render.start + offset + HEADER_ROWS);
+		// Окно монтируем сразу, иначе после layout высота content будет старой;
+		// точный offset доводим в afterLayout, когда layout уже видит новую ленту.
+		this.applyWindow(true, target);
+		this.scroll.scrollTo({ x: 0, y: target });
+		this.applyScrollAfterLayout(target);
+	}
+
+	/** Прижать ленту к низу: для длинной истории сначала монтируем нижнее окно. */
+	private scrollToFollowBottom(): void {
+		const windowed = this.lineViews.length > 1500;
+		const bottomTarget = (): number => {
+			const viewport = Math.max(8, this.scrollViewportHeight());
+			return Math.max(0, this.lineViews.length + HEADER_ROWS - viewport);
+		};
+		this.applyWindow(true, windowed ? bottomTarget() : undefined);
+		this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
+		const requestId = ++this.scrollRequestId;
+		this.scroll.afterLayout(() => {
+			if (requestId !== this.scrollRequestId) return;
+			const isWindowed = this.lineViews.length > 1500;
+			this.applyWindow(true, isWindowed ? bottomTarget() : undefined);
+			this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
+			this.renderer.requestRender?.();
+		});
+	}
+
 	/** Возврат к низу ленты и включение автоскролла (кнопка «↓ New output» / End). */
 	scrollToEnd(): void {
 		this.follow = true;
 		this.pendingOutput = false;
-		this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
-		this.applyWindow(true);
+		this.scrollRequestId += 1;
+		this.scrollToFollowBottom();
 		this.renderNewOutputRow();
 		this.renderer.requestRender?.();
 	}
@@ -2136,7 +2214,7 @@ export class App {
 		if (this.follow) {
 			// Scroll only when высота ленты реально выросла/добавились строки:
 			// переписывание того же числа строк не должно дёргать скролл и layout.
-			if (changed) this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
+			if (changed) this.scrollToFollowBottom();
 			this.pendingOutput = false;
 		} else if (changed && !this.pendingOutput) {
 			// Пользователь открутил вверх: не прыгаем вниз, показываем «↓ New output».
@@ -2492,30 +2570,12 @@ export class App {
 		this.renderer.requestRender?.();
 	}
 
-	/** Переключить окно/спейсеры после изменения числа строк в блоках. */
-	private syncWindowAfterBlockChange(lineDelta: number, heightDelta: number): void {
-		if (lineDelta === 0 && heightDelta === 0) return;
-		if (this.lineViews.length <= 1500) {
-			if (this.windowKey !== "all") {
-				this.applyWindow(true);
-				return;
-			}
-			this.adjustShortHistorySpacer(heightDelta);
-			return;
-		}
-		if (lineDelta === 0) return;
-		if (this.windowKey === "all") {
-			this.applyWindow(true);
-			return;
-		}
-		let topHeight = 0;
-		for (let index = 0; index < this.windowStart; index += 1) topHeight += this.blockRenders[index]!.count;
-		let bottomHeight = 0;
-		for (let index = this.windowEnd; index < this.blockRenders.length; index += 1) bottomHeight += this.blockRenders[index]!.count;
-		if (this.topSpacer.height !== topHeight) this.topSpacer.height = topHeight;
-		if (this.bottomSpacer.height !== bottomHeight) this.bottomSpacer.height = bottomHeight;
-		// Пересчитываем границы окна, но не пересобираем детей, если key тот же.
-		this.applyWindow(false);
+	/** Сохранить позицию ленты (или остаться внизу) после изменения высоты блоков. */
+	private applyLayoutScroll(anchor: ScrollAnchor | undefined): void {
+		this.scrollRequestId += 1;
+		if (this.follow) this.scrollToFollowBottom();
+		else if (anchor) this.restoreScrollAnchor(anchor);
+		else this.applyWindow(true);
 	}
 
 	private rebuildLineIndex(): void {
@@ -2534,7 +2594,7 @@ export class App {
 	}
 
 	/** Монтируем только видимые блоки (+буфер), остальное — два spacer'а. */
-	private applyWindow(force = false): void {
+	private applyWindow(force = false, scrollTop = this.scroll.scrollTop): void {
 		if (this.blockRenders.length === 0) {
 			this.topSpacer.height = 0;
 			this.bottomSpacer.height = 0;
@@ -2577,8 +2637,8 @@ export class App {
 			return;
 		}
 		const viewport = Math.max(8, this.scroll.viewport?.height ?? this.renderer.height - 10);
-		// Header уже часть content; его высота примерно 6 строк с margin.
-		const top = Math.max(0, this.scroll.scrollTop - 6);
+		// Header уже часть content; его высота 6 строк с margin.
+		const top = Math.max(0, scrollTop - HEADER_ROWS);
 		const bottom = top + viewport;
 		const buffer = viewport;
 		let first = 0;
@@ -2619,8 +2679,9 @@ export class App {
 		this.renderer.requestRender?.();
 	}
 
-	private renderTranscript(): void {
+	private renderTranscript(anchor?: ScrollAnchor): void {
 		const keep = this.scroll.scrollTop;
+		const preserve = anchor ?? (this.follow ? undefined : this.captureScrollAnchor());
 		this.markdownCaches.clear();
 		for (const child of this.content.getChildren()) {
 			if (child !== this.topSpacer && child !== this.bottomSpacer) child.destroy();
@@ -2639,11 +2700,17 @@ export class App {
 			this.blockRenders.push(this.createBlockNode(block, lines, windowed));
 		}
 		this.rebuildLineIndex();
-		this.applyWindow(true);
+		this.windowKey = "";
+		if (this.follow) {
+			this.scrollToFollowBottom();
+		} else if (preserve) {
+			this.restoreScrollAnchor(preserve);
+		} else {
+			this.applyWindow(true);
+			this.scroll.scrollTop = keep;
+			this.applyWindow(true);
+		}
 		this.applySelectionHighlight();
-		if (this.follow) this.scroll.scrollTo({ x: 0, y: Number.MAX_SAFE_INTEGER });
-		else this.scroll.scrollTop = keep;
-		this.applyWindow(true);
 	}
 
 	/** Дописать новые блоки, сохранив уже созданные Box/Text старых. */
@@ -2701,9 +2768,14 @@ export class App {
 	}
 
 	/** Обновить только изменившиеся блоки, не пересоздавая их Box/Text. */
-	private renderTranscriptRange(firstChanged: number, lastChanged: number, previousBlockCount: number): boolean {
+	private renderTranscriptRange(
+		firstChanged: number,
+		lastChanged: number,
+		previousBlockCount: number,
+		anchor?: ScrollAnchor,
+	): boolean {
 		if (this.stateValue.blocks.length !== previousBlockCount) {
-			this.renderTranscript();
+			this.renderTranscript(anchor);
 			return true;
 		}
 		const blocks = this.stateValue.blocks;
@@ -2713,14 +2785,14 @@ export class App {
 			const block = blocks[index]!;
 			const render = this.blockRenders[index];
 			if (!render || render.id !== block.id) {
-				this.renderTranscript();
+				this.renderTranscript(anchor);
 				return true;
 			}
 			const deltas = this.updateBlockIncremental(index, block);
 			lineDelta += deltas.lineDelta;
 			heightDelta += deltas.heightDelta;
 		}
-		if (lineDelta !== 0 || heightDelta !== 0) this.syncWindowAfterBlockChange(lineDelta, heightDelta);
+		if (lineDelta !== 0 || heightDelta !== 0) this.applyLayoutScroll(anchor);
 		this.applySelectionHighlight();
 		this.renderer.requestRender?.();
 		return lineDelta > 0;
