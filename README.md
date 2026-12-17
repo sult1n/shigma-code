@@ -76,6 +76,9 @@ npm run test:live     # живой omp + модель: bash-вызов, клик
   shigma-code подключает собственное расширение (`src/backend/plan-mode-extension.ts`): на время режима
   write/edit/ast_edit/eval убираются из активных тулзов и блокируются хуком, а в системный промпт
   добавляется read-only инструкция планирования. В инфобаре появляется `>> plan mode`.
+- **Agent Hub**: `/agents` (`/subagents`), `Alt+A`, `Ctrl+S` — живой ростер субагентов через RPC
+  `get_subagents`: статус, задача, текущий инструмент, preview, `Enter` — транскрипт
+  (`get_subagent_messages`), `m` — steer (`steer_subagent`), `x` — kill (`cancel_subagent`), `r` — refresh.
 - Нижний 2-строчный инфобар из реального состояния: `model • thinking | ▓░░░░░░░░░░░ pct / окно`
   (бар всегда 12 клеток: заполнено `▓`, пусто `░`; при 1% — ровно одна клетка, без `(auto)`, `% cached` и `$cost`)
   и `проект | MCP: N servers [| >> plan mode] | ctrl+o ctrl+t ctrl+f ctrl+h`. Весь UI-хром — на английском.

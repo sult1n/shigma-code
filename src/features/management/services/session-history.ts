@@ -182,6 +182,39 @@ export function sessionStateFromSnapshot(data: unknown, fallbackCwd?: string): S
 	if (typeof usage?.contextWindow === "number") result.contextWindow = usage.contextWindow;
 	else if (typeof model?.contextWindow === "number") result.contextWindow = model.contextWindow;
 	if (typeof snapshot.autoCompactionEnabled === "boolean") result.autoCompaction = snapshot.autoCompactionEnabled;
+	if (typeof snapshot.sessionName === "string") result.sessionName = snapshot.sessionName;
+	if (typeof snapshot.sessionId === "string") result.sessionId = snapshot.sessionId;
+	if (typeof snapshot.isSettled === "boolean") result.isSettled = snapshot.isSettled;
+	if (snapshot.goal && typeof snapshot.goal === "object") {
+		const goal = snapshot.goal as Rec;
+		result.goal = {
+			...(
+				typeof goal.objective === "string"
+					? { objective: goal.objective }
+					: typeof goal.title === "string"
+						? { objective: goal.title }
+						: {}
+			),
+			...(typeof goal.state === "string" ? { state: goal.state } : {}),
+			...(typeof goal.tokenBudget === "number" ? { tokenBudget: goal.tokenBudget } : {}),
+			...(typeof goal.tokensUsed === "number" ? { tokensUsed: goal.tokensUsed } : {}),
+		};
+	} else if (snapshot.goal === null) result.goal = null;
+	if (typeof snapshot.fastModeEnabled === "boolean") result.fastModeEnabled = snapshot.fastModeEnabled;
+	if (typeof snapshot.fastModeActive === "boolean") result.fastModeActive = snapshot.fastModeActive;
+	if (typeof snapshot.slowModeSupported === "boolean") result.slowModeSupported = snapshot.slowModeSupported;
+	if (typeof snapshot.slowModeEnabled === "boolean") result.slowModeEnabled = snapshot.slowModeEnabled;
+	if (snapshot.usageLimit && typeof snapshot.usageLimit === "object") {
+		const limit = snapshot.usageLimit as Rec;
+		result.usageLimit = {
+			...(typeof limit.stage === "string" ? { stage: limit.stage } : {}),
+			...(typeof limit.resetsAtSec === "number" ? { resetsAtSec: limit.resetsAtSec } : {}),
+			...(typeof limit.allowanceLeftPercent === "number" ? { allowanceLeftPercent: limit.allowanceLeftPercent } : {}),
+			...(typeof limit.extraUsage === "boolean" ? { extraUsage: limit.extraUsage } : {}),
+		};
+	} else if (snapshot.usageLimit === null) result.usageLimit = null;
+	if (typeof snapshot.continueShortcuts === "boolean") result.continueShortcuts = snapshot.continueShortcuts;
+	if (typeof snapshot.tokensPerSecond === "number") result.tokensPerSecond = snapshot.tokensPerSecond;
 	if (fallbackCwd) result.cwd = fallbackCwd;
 	return result;
 }

@@ -16,6 +16,7 @@ export const BUILTIN_COMMANDS: readonly SlashCommandInfo[] = [
 	{ name: "sessions", source: "builtin", aliases: ["resume"], description: "list and switch sessions" },
 	{ name: "tree", source: "builtin", description: "conversation branch tree" },
 	{ name: "mcp", source: "builtin", description: "MCP servers: toggle and reconnect" },
+	{ name: "agents", source: "builtin", aliases: ["subagents"], description: "live subagent hub (Alt+A)" },
 	{ name: "settings", source: "builtin", description: "theme, compaction, thinking, display" },
 	{ name: "new", source: "builtin", description: "new session" },
 	{ name: "fork", source: "builtin", description: "fork current session" },
@@ -61,6 +62,7 @@ const BUILTIN_ORDER = [
 	"sessions",
 	"thinking",
 	"mcp",
+	"agents",
 	"prompts",
 	"tree",
 	"theme",
@@ -80,6 +82,7 @@ const BUILTIN_ALIAS_TARGETS: Readonly<Record<string, string>> = {
 	q: "quit",
 	resume: "sessions",
 	rewind: "prompts",
+	subagents: "agents",
 	switch: "model",
 };
 

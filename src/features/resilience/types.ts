@@ -49,6 +49,8 @@ export type TranscriptLine = {
 	gutter?: number;
 	/** true — строка является продолжением предыдущей после мягкого переноса. */
 	softWrap?: boolean;
+	/** Пробелы исходной строки, выпавшие на границе мягкого переноса. */
+	softWrapSeparator?: string;
 	blockId?: string;
 	kind?: string;
 	meta?: Record<string, unknown>;

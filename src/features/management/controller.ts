@@ -12,6 +12,7 @@ import type {
 	SlashCommandInfo,
 	ThemeTokens,
 } from "./types.ts";
+import { AgentHubModal } from "./ui/agent-hub.ts";
 import { AutocompletePopup } from "./ui/autocomplete-popup.ts";
 import { ExtensionDialogModal } from "./ui/extension-dialog.ts";
 import { McpModal, type McpReconnectResult } from "./ui/mcp-modal.ts";
@@ -31,7 +32,7 @@ import { SKILLS_USAGE, SkillManager, type SkillReport } from "./services/skill-m
 import type { RpcActions } from "./services/rpc-actions.ts";
 import { SettingsStore } from "./services/settings-store.ts";
 
-export type ManagementModal = "model" | "sessions" | "tree" | "mcp" | "settings" | "skills" | "extension";
+export type ManagementModal = "model" | "sessions" | "tree" | "mcp" | "settings" | "skills" | "extension" | "agents";
 
 /** Lifecycle `ask`/`form` для строки в ленте. */
 export type AskEvent =
@@ -93,6 +94,7 @@ export class ManagementController {
 	private themeValue: ThemeTokens;
 	private modal: AnyModal | undefined;
 	private modalKind: ManagementModal | undefined;
+	private agentsHub: AgentHubModal | undefined;
 	private extension: ExtensionDialogModal | undefined;
 	private extensionQueue: ExtensionUiRequest[] = [];
 	private autocompleteState: AutocompleteState | null = null;
@@ -167,6 +169,10 @@ export class ManagementController {
 				return true;
 			case "settings":
 				this.openSettings();
+				return true;
+			case "agents":
+			case "subagents":
+				this.openAgents();
 				return true;
 			case "new":
 				return this.run(async () => {
@@ -436,6 +442,18 @@ export class ManagementController {
 		this.modalKind = "skills";
 	}
 
+	openAgents(): void {
+		this.resetModal();
+		const modal = new AgentHubModal(this.options.renderer, this.themeValue, {
+			actions: this.actions,
+			onNotice: (message) => this.notice(message),
+			onClose: () => this.clearModal("agents"),
+		});
+		this.agentsHub = modal;
+		this.modal = modal;
+		this.modalKind = "agents";
+	}
+
 	openSettings(): void {
 		this.resetModal();
 		const store = this.options.settings ?? new SettingsStore();
@@ -453,6 +471,10 @@ export class ManagementController {
 
 	/** `extension_ui_request` из транспорта. */
 	handleFrame(frame: RpcFrame): void {
+		if (frame.type.startsWith("subagent_")) {
+			this.agentsHub?.onSubagentFrame(frame);
+			return;
+		}
 		if (frame.type === "available_commands_update" && Array.isArray(frame.commands)) {
 			this.catalog = frame.commands as SlashCommandInfo[];
 			this.autocomplete.setCatalog(this.catalog);
@@ -537,6 +559,7 @@ export class ManagementController {
 
 	private clearModal(kind: ManagementModal): void {
 		if (this.modalKind === kind) {
+			if (kind === "agents") this.agentsHub = undefined;
 			this.modal = undefined;
 			this.modalKind = undefined;
 			this.options.onSheetClose?.();
@@ -549,6 +572,7 @@ export class ManagementController {
 			this.modal.dismiss();
 			this.modal = undefined;
 		}
+		if (this.modalKind === "agents") this.agentsHub = undefined;
 		this.modalKind = undefined;
 		this.hideAutocomplete();
 	}

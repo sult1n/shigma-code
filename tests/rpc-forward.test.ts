@@ -423,3 +423,104 @@ test("omp todo_reminder: плоский todos оборачивается в фа
 	assert.ok(cleared);
 	assert.deepEqual(cleared.phases, []);
 });
+
+test("omp prompt_result: error и sessionSettled доходят до command_result", () => {
+	const { events, dispatch } = fakeBackend();
+	dispatch({
+		type: "prompt_result",
+		id: "p-err",
+		agentInvoked: true,
+		status: "error",
+		sessionSettled: false,
+		error: { message: "overloaded", provider: "p", model: "m", retryable: true, code: "cost_cap" },
+	});
+	const result = events.find((event) => event.type === "command_result") as Extract<BackendEvent, { type: "command_result" }>;
+	assert.ok(result);
+	assert.equal(result.status, "error");
+	assert.equal(result.error, "overloaded");
+	assert.equal(result.sessionSettled, false);
+});
+
+test("omp session_settled: событие и сброс фоновой работы", () => {
+	const { events, dispatch } = fakeBackend();
+	dispatch({ type: "session_settled" });
+	const settled = events.find((event) => event.type === "session_settled");
+	assert.ok(settled);
+	const state = events.findLast((event) => event.type === "state_update") as Extract<BackendEvent, { type: "state_update" }>;
+	assert.ok(state);
+	assert.equal(state.state.isSettled, true);
+	assert.equal(state.state.pendingAsyncWork, false);
+});
+
+test("omp extension_error, rpc_frame_error, ttsr, goal и смена модели", () => {
+	const { events, sent, dispatch } = fakeBackend();
+	dispatch({ type: "extension_error", extensionPath: "/x/ext.ts", event: "tool_call", error: "boom" });
+	const ext = events.find((event) => event.type === "extension_error") as Extract<BackendEvent, { type: "extension_error" }>;
+	assert.equal(ext.error, "boom");
+	assert.equal(ext.extensionPath, "/x/ext.ts");
+	dispatch({ type: "rpc_frame_error", message: "too large" });
+	dispatch({ type: "ttsr_triggered", rules: [{ name: "no-leak" }] });
+	const notices = events.filter((event) => event.type === "notice").map((event) => (event as Extract<BackendEvent, { type: "notice" }>).text);
+	assert.ok(notices.some((text) => text.includes("too large")));
+	assert.ok(notices.some((text) => text.includes("no-leak")));
+	dispatch({ type: "model_changed", model: { provider: "p", id: "m" } });
+	assert.ok(sent.some((frame) => frame.type === "get_state"));
+	dispatch({ type: "goal_updated", goal: { objective: "finish", state: "active", tokenBudget: 100, tokensUsed: 3 } });
+	const state = events.findLast((event) => event.type === "state_update") as Extract<BackendEvent, { type: "state_update" }>;
+	assert.equal(state.state.goal?.objective, "finish");
+	assert.equal(state.state.goal?.state, "active");
+});
+
+test("omp get_state: новые поля сессии доходят до state_update", () => {
+	const { events, dispatch } = fakeBackend();
+	dispatch({
+		id: "s1",
+		type: "response",
+		command: "get_state",
+		success: true,
+		data: {
+			sessionName: "Demo",
+			sessionId: "id-1",
+			isSettled: false,
+			tokensPerSecond: 42,
+			continueShortcuts: true,
+			fastModeEnabled: true,
+			fastModeActive: false,
+			slowModeSupported: true,
+			slowModeEnabled: true,
+			usageLimit: { stage: "wrap_up", resetsAtSec: 100, allowanceLeftPercent: 5, extraUsage: true },
+		},
+	});
+	const state = events.findLast((event) => event.type === "state_update") as Extract<BackendEvent, { type: "state_update" }>;
+	assert.ok(state);
+	assert.equal(state.state.sessionName, "Demo");
+	assert.equal(state.state.sessionId, "id-1");
+	assert.equal(state.state.isSettled, false);
+	assert.equal(state.state.tokensPerSecond, 42);
+	assert.equal(state.state.continueShortcuts, true);
+	assert.equal(state.state.fastModeEnabled, true);
+	assert.equal(state.state.fastModeActive, false);
+	assert.equal(state.state.slowModeSupported, true);
+	assert.equal(state.state.slowModeEnabled, true);
+	assert.equal(state.state.usageLimit?.stage, "wrap_up");
+});
+
+test("omp ready: подписывается на субагентов и delta message_update", () => {
+	const { sent, dispatch } = fakeBackend();
+	dispatch({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1, 2] });
+	assert.ok(sent.some((frame) => frame.type === "set_subagent_subscription" && frame.level === "events"));
+	const filter = sent.find((frame) => frame.type === "set_event_filter");
+	assert.ok(filter);
+	assert.equal(filter.events, null);
+	assert.equal(filter.messageUpdates, "delta");
+});
+
+test("omp message_update delta: стриминг работает без partial", () => {
+	const { events, dispatch } = fakeBackend();
+	dispatch({ type: "message_update", messageId: "m1", message: { role: "assistant" }, assistantMessageEvent: { type: "text_start", contentIndex: 0 } });
+	dispatch({ type: "message_update", messageId: "m1", message: { role: "assistant" }, assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "hello" } });
+	dispatch({ type: "message_update", messageId: "m1", message: { role: "assistant" }, assistantMessageEvent: { type: "text_end", contentIndex: 0 } });
+	const text = events.filter((event) => event.type === "assistant_text").map((event) => (event as Extract<BackendEvent, { type: "assistant_text" }>).delta).join("");
+	assert.equal(text, "hello");
+	assert.ok(events.some((event) => event.type === "assistant_end"));
+});

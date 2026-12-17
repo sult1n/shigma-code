@@ -39,7 +39,7 @@ test("fuzzy: subsequence, границы слов и регистр", () => {
 test("каталог: все слэш-команды и алиасы, которые обещает README", () => {
 	const expected = [
 		"model", "models", "switch", "thinking", "sessions", "resume", "name", "new", "fork", "tree",
-		"prompts", "rewind", "mcp", "skills", "theme", "settings", "compact", "handoff", "export",
+		"prompts", "rewind", "mcp", "agents", "subagents", "skills", "theme", "settings", "compact", "handoff", "export",
 		"clear", "copy", "find", "logs", "help", "quit", "exit",
 	];
 	const names = new Set(builtinCatalog().map((command) => command.name));
@@ -133,10 +133,10 @@ test("autocomplete: мёртвые TUI-команды omp не попадают 
 test("autocomplete: shigma-code builtins идут первыми в заданном порядке", () => {
 	const index = buildCommandIndex(builtinCatalog());
 	assert.deepEqual(
-		index.commands.map((command) => command.name).slice(0, 20),
+		index.commands.map((command) => command.name).slice(0, 22),
 		[
-			"models", "model", "switch", "sessions", "resume", "thinking", "effort", "mcp", "prompts", "rewind",
-			"tree", "theme", "settings", "logs", "clear", "copy", "find", "new", "quit", "exit",
+			"models", "model", "switch", "sessions", "resume", "thinking", "effort", "mcp", "agents", "subagents",
+			"prompts", "rewind", "tree", "theme", "settings", "logs", "clear", "copy", "find", "new", "quit", "exit",
 		],
 	);
 });

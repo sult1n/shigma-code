@@ -25,6 +25,8 @@ export type ViewLine = {
 	selectable: boolean;
 	/** true — визуальное продолжение предыдущей логической строки. */
 	softWrap: boolean;
+	/** Пробелы между словами, выпавшие на границе мягкого переноса. */
+	softWrapSeparator?: string;
 	blockId?: string;
 	kind: string;
 	/** Фон всей строки (плашка пользователя). */
@@ -367,6 +369,7 @@ function addWrapped(
 	segments.forEach((segment, index) => {
 		const isContinuation = index > 0;
 		const segmentParts = clipParts(parts, segment.start, segment.end);
+		const separator = isContinuation && index > 0 ? text.slice(segments[index - 1]!.end, segment.start) : "";
 		if (options.prefix) {
 			target.push({
 				parts: [...options.prefix, ...segmentParts],
@@ -374,6 +377,7 @@ function addWrapped(
 				gutter: prefixWidth,
 				selectable: options.selectable ?? true,
 				softWrap: isContinuation,
+				...(separator ? { softWrapSeparator: separator } : {}),
 				blockId: options.blockId,
 				kind: options.kind,
 				bg: options.bg,
@@ -391,6 +395,7 @@ function addWrapped(
 			gutter: isContinuation ? indent : (options.gutter ?? 0),
 			selectable: options.selectable ?? true,
 			softWrap: isContinuation,
+			...(separator ? { softWrapSeparator: separator } : {}),
 			blockId: options.blockId,
 			kind: options.kind,
 			bg: options.bg,
@@ -975,8 +980,10 @@ export function buildTranscriptLines(
 				// Серая плашка ровно по высоте текста: без пустых строк сверху/снизу.
 				const logical = block.text.split("\n");
 				logical.forEach((source, index) => {
-					for (const [segmentIndex, segment] of wrapWordSegments(source, bodyWidth).entries()) {
+					const userSegments = wrapWordSegments(source, bodyWidth);
+					for (const [segmentIndex, segment] of userSegments.entries()) {
 						const firstLine = index === 0 && segmentIndex === 0;
+						const separator = segmentIndex > 0 ? source.slice(userSegments[segmentIndex - 1]!.end, segment.start) : "";
 						const prefix = firstLine ? "> " : "  ";
 						const prefixParts: LinePart[] = highlighted
 							? [
@@ -990,6 +997,7 @@ export function buildTranscriptLines(
 							gutter: 2,
 							selectable: true,
 							softWrap: segmentIndex > 0,
+							...(separator ? { softWrapSeparator: separator } : {}),
 							blockId: block.id,
 							kind: "user",
 							bg: lineBg,
@@ -1005,7 +1013,10 @@ export function buildTranscriptLines(
 					const bodyWidth = Math.max(8, textWidth - 4);
 					for (const source of block.text.split("\n")) {
 						if (!source.trim()) continue;
-						for (const [index, wrapped] of wrapWordText(source, bodyWidth).entries()) {
+						const thinkingSegments = wrapWordSegments(source, bodyWidth);
+						for (const [index, segment] of thinkingSegments.entries()) {
+							const wrapped = segment.text;
+							const separator = index > 0 ? source.slice(thinkingSegments[index - 1]!.end, segment.start) : "";
 							lines.push({
 								parts: [
 									{ text: "  │ ", fg: colors.rule },
@@ -1015,6 +1026,7 @@ export function buildTranscriptLines(
 								gutter: 4,
 								selectable: true,
 								softWrap: index > 0,
+								...(separator ? { softWrapSeparator: separator } : {}),
 								blockId: block.id,
 								kind: "thinking",
 							});
