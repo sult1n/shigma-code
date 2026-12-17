@@ -106,6 +106,7 @@ type ScrollAnchor = {
 	id: string;
 	blockIndex: number;
 	offset: number;
+	lineKind?: ViewLine["kind"];
 };
 
 type BlockRender = {
@@ -2124,11 +2125,24 @@ export class App {
 			const render = this.blockRenders[index]!;
 			const end = render.start + render.lines.length;
 			if (lineIndex < render.start) break;
-			if (lineIndex < end) return { id: render.id, blockIndex: index, offset: lineIndex - render.start };
+			if (lineIndex < end) {
+				return {
+					id: render.id,
+					blockIndex: index,
+					offset: lineIndex - render.start,
+					lineKind: this.lineViews[lineIndex]?.kind,
+				};
+			}
 		}
 		const last = this.blockRenders.length - 1;
 		const render = this.blockRenders[last]!;
-		return { id: render.id, blockIndex: last, offset: Math.max(0, render.lines.length - 1) };
+		const offset = Math.max(0, render.lines.length - 1);
+		return {
+			id: render.id,
+			blockIndex: last,
+			offset,
+			lineKind: render.lines[offset]?.kind,
+		};
 	}
 
 	/** Поставить scroll после ближайшего layout: до него native знает старую высоту. */
@@ -2150,7 +2164,12 @@ export class App {
 			this.applyWindow(true);
 			return;
 		}
-		const offset = Math.min(anchor.offset, Math.max(0, render.lines.length - 1));
+		// Если строка-якорь исчезла (например, раскрытая серия шагов свернулась),
+		// держим начало блока, а не последнюю строку: у свёрнутой группы это
+		// заголовок, а не пустой spacer под ним.
+		const clamped = Math.min(anchor.offset, Math.max(0, render.lines.length - 1));
+		const sameKind = !anchor.lineKind || render.lines[clamped]?.kind === anchor.lineKind;
+		const offset = anchor.offset >= render.lines.length || !sameKind ? 0 : clamped;
 		const target = Math.max(0, render.start + offset + HEADER_ROWS);
 		// Окно монтируем сразу, иначе после layout высота content будет старой;
 		// точный offset доводим в afterLayout, когда layout уже видит новую ленту.
