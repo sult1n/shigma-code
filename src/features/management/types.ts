@@ -57,6 +57,47 @@ export interface RpcTransport {
 	subscribe(listener: (frame: RpcFrame) => void): () => void;
 }
 
+/** Snapshot записи субагента из `get_subagents`. */
+export type RpcSubagentSnapshot = {
+	id: string;
+	index?: number;
+	agent?: string;
+	agentSource?: string;
+	description?: string;
+	status?: string;
+	task?: string;
+	assignment?: string;
+	sessionFile?: string;
+	lastUpdate?: number;
+	parentToolCallId?: string;
+	progress?: {
+		id?: string;
+		status?: string;
+		currentTool?: string;
+		currentToolArgs?: unknown;
+		currentToolArgsKey?: string;
+		currentToolIntent?: string;
+		lastIntent?: string;
+		stage?: string;
+		toolCount?: number;
+		requests?: number;
+		recentOutput?: string[];
+		recentTools?: Array<{ tool?: string; name?: string; args?: unknown; argsKey?: string; isError?: boolean }>;
+		durationMs?: number;
+		[key: string]: unknown;
+	};
+	[key: string]: unknown;
+};
+
+export type RpcSubagentMessagesResult = {
+	sessionFile?: string;
+	fromByte?: number;
+	nextByte?: number;
+	reset?: boolean;
+	entries?: unknown[];
+	messages?: unknown[];
+};
+
 /** Команда stdin. Конкретные формы описаны в `services/rpc-actions.ts`. */
 export type RpcCommand = {
 	id?: string;

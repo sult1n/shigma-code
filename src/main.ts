@@ -806,10 +806,11 @@ async function main(): Promise<void> {
 	}
 
 	/** Завершить forwarded slash-команду (локальную или aborted). */
-	function finishForwarded(result: { agentInvoked?: boolean; status?: string }): void {
+	function finishForwarded(result: { agentInvoked?: boolean; status?: string; error?: string }): void {
 		forwardingCommand = false;
 		forwardedCommandId = undefined;
 		earlyCommandResult = undefined;
+		if (result.error) app.setNotice(`Command failed: ${result.error}`);
 		if (result.agentInvoked === false || result.status === "aborted") {
 			streaming = false;
 			endGeneration();
@@ -1281,6 +1282,8 @@ async function main(): Promise<void> {
 			case "resume":
 			case "tree":
 			case "mcp":
+			case "agents":
+			case "subagents":
 			case "skills":
 			case "settings":
 			case "switch":
@@ -1525,6 +1528,12 @@ async function main(): Promise<void> {
 		// Открытая модалка модуля управления (сессии, дерево, MCP, настройки).
 		if ((management.activeModal || management.activeExtension) && management.handleKey(key)) {
 			key.preventDefault();
+			return;
+		}
+		// Alt+A / Ctrl+S — Agent Hub (как в omp: roster, transcript, steer, kill).
+		if (((key.meta || key.option) && pressed === "a" && !key.shift) || (key.ctrl && !key.shift && pressed === "s")) {
+			key.preventDefault();
+			management.openAgents();
 			return;
 		}
 		// Alt+Shift+P — переключить plan mode (как в omp).
@@ -1871,6 +1880,16 @@ async function main(): Promise<void> {
 				case "notice":
 					logger.log(event.level === "error" ? "error" : "info", "backend notice", { text: event.text });
 					break;
+				case "session_settled":
+					logger.log("turn", "session_settled", { at: event.at });
+					break;
+				case "extension_error":
+					logger.log("error", "extension_error", {
+						extensionPath: event.extensionPath,
+						event: event.event,
+						error: event.error,
+					});
+					break;
 				default:
 					break;
 			}
@@ -1968,7 +1987,10 @@ async function main(): Promise<void> {
 				}
 			}
 			if (event.type === "command_result") {
-				if (!forwardingCommand) return;
+				if (!forwardingCommand) {
+					if (event.status === "error" && event.error) app.setNotice(`Prompt failed: ${event.error}`);
+					return;
+				}
 				if (!forwardedCommandId) {
 					earlyCommandResult = event;
 					return;
@@ -2210,6 +2232,19 @@ async function main(): Promise<void> {
 					})();
 					break;
 				}
+				case "session_settled":
+					// Вся фоновая работа и очередь завершены: если Gen Bar ещё
+					// висел после non-terminal agent_end, гасим его.
+					if (generationActive && !streaming && !shellRunning && !compacting) {
+						streaming = false;
+						endGeneration();
+					}
+					break;
+				case "extension_error": {
+					const where = event.extensionPath ? ` (${event.extensionPath})` : "";
+					app.setNotice(`Extension error${where}: ${event.error}`);
+					break;
+				}
 				case "turn_metrics":
 					// Единый источник правды для футера и инфобара: контекст
 					// последнего ответа/хода из метрик turn_end.
@@ -2275,6 +2310,8 @@ async function main(): Promise<void> {
 			notice: true,
 			queue: true,
 			command_result: true,
+			session_settled: true,
+			extension_error: true,
 		};
 		const pendingSubagents: BackendEvent[] = [];
 		let subagentTimer: ReturnType<typeof setTimeout> | undefined;

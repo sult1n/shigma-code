@@ -6,7 +6,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { BackendEvent, JobInfo, SubagentInfo } from "../state/types.ts";
+import type { BackendEvent, JobInfo, SessionState, SubagentInfo } from "../state/types.ts";
 import { ThinkTagParser, truncateToolOutput } from "../features/resilience/index.ts";
 import type { RpcWatchdog } from "../features/resilience/index.ts";
 import type { Backend } from "./types.ts";
@@ -222,6 +222,17 @@ export class OmpRpcBackend implements Backend {
 	private streamStartedAt?: number;
 	/** `hasPendingAsyncWork` из последнего get_state. */
 	private pendingAsyncWork?: boolean;
+	private sessionName?: string;
+	private sessionId?: string;
+	private isSettled?: boolean;
+	private goalState?: SessionState["goal"];
+	private fastModeEnabled?: boolean;
+	private fastModeActive?: boolean;
+	private slowModeSupported?: boolean;
+	private slowModeEnabled?: boolean;
+	private usageLimit?: SessionState["usageLimit"];
+	private continueShortcuts?: boolean;
+	private tokensPerSecond?: number;
 	/** get_state запрошен после терминального agent_end: можно закрывать джобы. */
 	private settleOnState = false;
 	private settleStateId?: string;
@@ -639,6 +650,9 @@ export class OmpRpcBackend implements Backend {
 				this.mcpServers = countMcpServers(this.options.cwd);
 				// Живые кадры субагентов: без подписки omp их не шлёт.
 				this.send({ type: "set_subagent_subscription", level: "events", id: this.nextId("subagents") });
+				// Просим дельты без полного partial в message_update: старые omp
+				// просто вернут ошибку, которую handleResponse игнорирует.
+				this.send({ type: "set_event_filter", events: null, messageUpdates: "delta", id: this.nextId("filter") });
 				// Каталог слэш-команд/скиллов/MCP-промптов: некоторые версии omp
 				// не пушат его сами, поэтому просим явно.
 				this.send({ type: "get_available_commands", id: this.nextId("commands") });
@@ -866,12 +880,84 @@ export class OmpRpcBackend implements Backend {
 					this.turnStartedAt = undefined;
 					this.resetRun();
 				}
+				const errorRecord = frame.error && typeof frame.error === "object" ? (frame.error as Frame) : undefined;
+				const errorText = firstString(
+					typeof frame.error === "string" ? frame.error : undefined,
+					errorRecord?.message,
+					frame.errorMessage,
+				);
 				this.emit({
 					type: "command_result",
 					id: typeof frame.id === "string" ? frame.id : undefined,
 					agentInvoked,
 					status: typeof frame.status === "string" ? frame.status : undefined,
+					...(errorText ? { error: errorText } : {}),
+					...(typeof frame.sessionSettled === "boolean" ? { sessionSettled: frame.sessionSettled } : {}),
 				});
+				return;
+			}
+			case "session_settled": {
+				this.isSettled = true;
+				this.pendingAsyncWork = false;
+				this.settleKnownJobs();
+				const at = Date.now();
+				this.emit({ type: "session_settled", at });
+				this.publishState(true);
+				return;
+			}
+			case "extension_error": {
+				const error = firstString(
+					frame.error,
+					typeof frame.error === "object" && frame.error ? (frame.error as Frame).message : undefined,
+					frame.message,
+				) ?? "extension error";
+				this.emit({
+					type: "extension_error",
+					...(typeof frame.extensionPath === "string" ? { extensionPath: frame.extensionPath } : {}),
+					...(typeof frame.event === "string" ? { event: frame.event } : {}),
+					error,
+				});
+				return;
+			}
+			case "rpc_frame_error": {
+				const text = firstString(frame.message, frame.error, frame.code) ?? "RPC frame error";
+				this.emit({ type: "notice", level: "error", text: `rpc: ${text}` });
+				return;
+			}
+			case "model_changed":
+			case "thinking_level_changed":
+			case "config_warnings_changed":
+				if (type === "config_warnings_changed" && Array.isArray(frame.warnings) && frame.warnings.length > 0) {
+					this.emit({ type: "notice", level: "warn", text: `Config: ${firstString(...frame.warnings) ?? "warning"}` });
+				}
+				this.send({ type: "get_state", id: this.nextId("state") });
+				return;
+			case "ttsr_triggered": {
+				const rules = Array.isArray(frame.rules) ? frame.rules : [];
+				const names = rules
+					.map((rule) => (rule && typeof rule === "object" ? firstString((rule as Frame).name) : undefined))
+					.filter((name): name is string => Boolean(name));
+				if (names.length > 0) this.emit({ type: "notice", level: "warn", text: `Rule injected: ${names.join(", ")}` });
+				return;
+			}
+			case "goal_updated": {
+				const goal = frame.goal && typeof frame.goal === "object" ? (frame.goal as Frame) : null;
+				this.goalState = goal
+					? {
+						objective: firstString(goal.objective, goal.title),
+						state: firstString(goal.state, frame.state),
+						tokenBudget: firstNumber(goal.tokenBudget, goal.token_budget),
+						tokensUsed: firstNumber(goal.tokensUsed, goal.tokens_used),
+					}
+					: null;
+				this.publishState();
+				return;
+			}
+			case "cache_warming_end": {
+				if (frame.usage) this.accountUsage(frame.usage);
+				if (frame.outcome === "error") {
+					this.emit({ type: "notice", level: "warn", text: `Cache warming failed${firstString(frame.provider, frame.model) ? ` (${firstString(frame.provider, frame.model)})` : ""}` });
+				}
 				return;
 			}
 			case "config_update":
@@ -1097,6 +1183,38 @@ export class OmpRpcBackend implements Backend {
 		if (typeof context.contextWindow === "number") this.contextWindow = context.contextWindow;
 		else if (typeof model.contextWindow === "number") this.contextWindow = model.contextWindow;
 		this.autoCompaction = data.autoCompactionEnabled === true;
+		if (typeof data.sessionName === "string") this.sessionName = data.sessionName;
+		else if (data.sessionName === null) this.sessionName = undefined;
+		if (typeof data.sessionId === "string") this.sessionId = data.sessionId;
+		if (typeof data.isSettled === "boolean") this.isSettled = data.isSettled;
+		if (data.goal && typeof data.goal === "object") {
+			const goal = data.goal as Frame;
+			this.goalState = {
+				objective: firstString(goal.objective, goal.title),
+				state: firstString(goal.state),
+				tokenBudget: firstNumber(goal.tokenBudget, goal.token_budget),
+				tokensUsed: firstNumber(goal.tokensUsed, goal.tokens_used),
+			};
+		} else if (data.goal === null) {
+			this.goalState = null;
+		}
+		if (typeof data.fastModeEnabled === "boolean") this.fastModeEnabled = data.fastModeEnabled;
+		if (typeof data.fastModeActive === "boolean") this.fastModeActive = data.fastModeActive;
+		if (typeof data.slowModeSupported === "boolean") this.slowModeSupported = data.slowModeSupported;
+		if (typeof data.slowModeEnabled === "boolean") this.slowModeEnabled = data.slowModeEnabled;
+		if (data.usageLimit && typeof data.usageLimit === "object") {
+			const limit = data.usageLimit as Frame;
+			this.usageLimit = {
+				stage: firstString(limit.stage),
+				resetsAtSec: firstNumber(limit.resetsAtSec),
+				allowanceLeftPercent: firstNumber(limit.allowanceLeftPercent),
+				...(typeof limit.extraUsage === "boolean" ? { extraUsage: limit.extraUsage } : {}),
+			};
+		} else if (data.usageLimit === null) {
+			this.usageLimit = null;
+		}
+		if (typeof data.continueShortcuts === "boolean") this.continueShortcuts = data.continueShortcuts;
+		if (typeof data.tokensPerSecond === "number") this.tokensPerSecond = data.tokensPerSecond;
 		// settling — только ответ на get_state, запрошенный после agent_end:
 		// чужие/устаревшие get_state не должны закрывать живые джобы.
 		const settling = this.settleOnState && requestId !== undefined && requestId === this.settleStateId;
@@ -1137,6 +1255,17 @@ export class OmpRpcBackend implements Backend {
 				cachePercent,
 				cost: this.costTotal,
 				mcpServers: this.mcpServers,
+				sessionName: this.sessionName,
+				sessionId: this.sessionId,
+				isSettled: this.isSettled,
+				goal: this.goalState,
+				fastModeEnabled: this.fastModeEnabled,
+				fastModeActive: this.fastModeActive,
+				slowModeSupported: this.slowModeSupported,
+				slowModeEnabled: this.slowModeEnabled,
+				usageLimit: this.usageLimit,
+				continueShortcuts: this.continueShortcuts,
+				tokensPerSecond: this.tokensPerSecond,
 				// cwd не перетираем: /sessions может открыть сессию из другой папки.
 				...(includeAsync && this.pendingAsyncWork !== undefined ? { pendingAsyncWork: this.pendingAsyncWork } : {}),
 			},
@@ -1534,7 +1663,10 @@ export class OmpRpcBackend implements Backend {
 			}
 			// «Nothing to compact» — это не ошибка, а пропуск: UI уже получает
 			// compaction_end со skipped и не должен показывать красный failed.
-			if (!(command === "compact" && /nothing to compact/i.test(message))) {
+			if (
+				command !== "set_event_filter" &&
+				!(command === "compact" && /nothing to compact/i.test(message))
+			) {
 				this.emit({ type: "notice", level: "error", text: `${command}: ${message}` });
 			}
 			return;

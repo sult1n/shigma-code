@@ -71,7 +71,16 @@ export type BackendEvent =
 	  }
 	| { type: "shell_result"; id: string; ok: boolean; output: string; durationMs?: number; exitCode?: number }
 	| { type: "queue"; steering: string[]; followUp: string[] }
-	| { type: "command_result"; id?: string; agentInvoked?: boolean; status?: string }
+	| { type: "session_settled"; at: number }
+	| { type: "extension_error"; extensionPath?: string; event?: string; error: string }
+	| {
+			type: "command_result";
+			id?: string;
+			agentInvoked?: boolean;
+			status?: string;
+			error?: string;
+			sessionSettled?: boolean;
+	  }
 	| {
 			/** Началась автоматическая пауза перед повтором хода. */
 			type: "retry_start";
@@ -121,6 +130,28 @@ export type SessionState = {
 	branch?: string;
 	/** `hasPendingAsyncWork` из get_state: false — фоновых джоб/агентов больше нет. */
 	pendingAsyncWork?: boolean;
+	sessionName?: string;
+	sessionId?: string;
+	/** `get_state.isSettled` / `session_settled`: сессия полностью простаивает. */
+	isSettled?: boolean;
+	goal?: {
+		objective?: string;
+		state?: string;
+		tokenBudget?: number;
+		tokensUsed?: number;
+	} | null;
+	fastModeEnabled?: boolean;
+	fastModeActive?: boolean;
+	slowModeSupported?: boolean;
+	slowModeEnabled?: boolean;
+	usageLimit?: {
+		stage?: string;
+		resetsAtSec?: number;
+		allowanceLeftPercent?: number;
+		extraUsage?: boolean;
+	} | null;
+	continueShortcuts?: boolean;
+	tokensPerSecond?: number;
 };
 
 export type UserBlock = { kind: "user"; id: string; text: string };

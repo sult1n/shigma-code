@@ -1100,6 +1100,50 @@ export class MockBackend implements Backend {
 		const emit = (frame: Record<string, unknown>) => {
 			for (const listener of listeners) listener(frame);
 		};
+		const mockSubagents: Array<Record<string, unknown>> = [
+			{
+				id: "ScoutDemo",
+				index: 0,
+				agent: "task",
+				agentSource: "builtin",
+				status: "running",
+				task: "Inspect repository",
+				sessionFile: "/tmp/mock-subagent-scout.jsonl",
+				lastUpdate: Date.now(),
+				progress: {
+					id: "ScoutDemo",
+					status: "running",
+					currentTool: "read",
+					currentToolArgs: "src/main.ts",
+					currentToolArgsKey: "path",
+					toolCount: 2,
+					recentOutput: ["Reading entry point", "Found RPC wiring"],
+				},
+			},
+			{
+				id: "WorkerDemo",
+				index: 1,
+				agent: "task",
+				agentSource: "builtin",
+				status: "completed",
+				task: "Update tests",
+				sessionFile: "/tmp/mock-subagent-worker.jsonl",
+				lastUpdate: Date.now() - 5_000,
+				progress: { id: "WorkerDemo", status: "completed", toolCount: 1, recentOutput: ["Tests updated"] },
+			},
+		];
+		const mockSubagentMessages = new Map<string, Array<Record<string, unknown>>>([
+			[
+				"ScoutDemo",
+				[
+					{ role: "user", content: [{ type: "text", text: "Inspect repository" }] },
+					{ role: "assistant", content: [{ type: "thinking", thinking: "Check RPC wiring" }, { type: "toolCall", id: "c1", name: "read", arguments: { path: "src/main.ts" } }] },
+					{ role: "toolResult", toolName: "read", content: [{ type: "text", text: "src/main.ts loaded" }], isError: false },
+					{ role: "assistant", content: [{ type: "text", text: "RPC wiring looks good." }] },
+				],
+			],
+			["WorkerDemo", [{ role: "user", content: [{ type: "text", text: "Update tests" }] }, { role: "assistant", content: [{ type: "text", text: "Tests updated." }] }]],
+		]);
 		const respond = (command: Record<string, unknown>): void => {
 			const id = String(command.id ?? "");
 			const type = String(command.type ?? "");
@@ -1294,6 +1338,50 @@ export class MockBackend implements Backend {
 				case "fork":
 					reply({});
 					return;
+				case "get_subagents":
+					reply({ subagents: mockSubagents });
+					return;
+				case "get_subagent_messages": {
+					const id = String(command.subagentId ?? "");
+					const messages = mockSubagentMessages.get(id) ?? [];
+					reply({
+						sessionFile: String(mockSubagents.find((agent) => agent.id === id)?.sessionFile ?? ""),
+						fromByte: 0,
+						nextByte: JSON.stringify(messages).length,
+						reset: false,
+						entries: [],
+						messages,
+					});
+					return;
+				}
+				case "cancel_subagent": {
+					const id = String(command.subagentId ?? "");
+					const agent = mockSubagents.find((entry) => entry.id === id);
+					if (agent && String(agent.status) === "running") {
+						agent.status = "aborted";
+						if (agent.progress && typeof agent.progress === "object") {
+							(agent.progress as Record<string, unknown>).status = "aborted";
+						}
+						reply({ cancelled: true });
+					} else {
+						reply({ cancelled: false });
+					}
+					return;
+				}
+				case "steer_subagent": {
+					const id = String(command.subagentId ?? "");
+					const message = String(command.message ?? "");
+					const list = mockSubagentMessages.get(id) ?? [];
+					list.push({ role: "user", content: [{ type: "text", text: message }] });
+					mockSubagentMessages.set(id, list);
+					const agent = mockSubagents.find((entry) => entry.id === id);
+					if (agent && agent.progress && typeof agent.progress === "object") {
+						(agent.progress as Record<string, unknown>).lastIntent = `steer: ${message}`;
+					}
+					backend.emit({ type: "notice", level: "info", text: `Steer sent to ${id}` });
+					reply({});
+					return;
+				}
 				case "remove_queued_message": {
 					const message = String(command.message ?? "");
 					const queue = command.queue === "steering" ? "steering" : "followUp";

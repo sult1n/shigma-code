@@ -14,6 +14,8 @@ import {
 	type RpcCommand,
 	type RpcError as RpcErrorType,
 	type RpcFrame,
+	type RpcSubagentMessagesResult,
+	type RpcSubagentSnapshot,
 	type RpcTransport,
 	type SessionEntry,
 	type SessionTreePayload,
@@ -357,6 +359,35 @@ export class RpcActions {
 
 	setAutoRetry(enabled: boolean, options: RpcRequestOptions = {}): Promise<void> {
 		return this.request({ type: "set_auto_retry", enabled }, options);
+	}
+
+	// ── субагенты ────────────────────────────────────────────────────────────
+
+	getSubagents(options: RpcRequestOptions = {}): Promise<{ subagents: RpcSubagentSnapshot[] }> {
+		return this.request({ type: "get_subagents" }, options);
+	}
+
+	getSubagentMessages(
+		target: { subagentId?: string; sessionFile?: string; fromByte?: number },
+		options: RpcRequestOptions = {},
+	): Promise<RpcSubagentMessagesResult> {
+		return this.request(
+			{
+				type: "get_subagent_messages",
+				...(target.subagentId !== undefined ? { subagentId: target.subagentId } : {}),
+				...(target.sessionFile !== undefined ? { sessionFile: target.sessionFile } : {}),
+				...(target.fromByte !== undefined ? { fromByte: target.fromByte } : {}),
+			},
+			options,
+		);
+	}
+
+	cancelSubagent(subagentId: string, options: RpcRequestOptions = {}): Promise<{ cancelled: boolean }> {
+		return this.request({ type: "cancel_subagent", subagentId }, options);
+	}
+
+	steerSubagent(subagentId: string, message: string, options: RpcRequestOptions = {}): Promise<void> {
+		return this.request<void>({ type: "steer_subagent", subagentId, message }, options);
 	}
 
 	// ── сообщения и каталог ──────────────────────────────────────────────────

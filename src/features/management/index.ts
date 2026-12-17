@@ -119,6 +119,7 @@ export { fuzzyScore, fuzzyRank, fuzzyAllTokens, type FuzzyResult } from "./servi
 
 export { ModalFrame, type ModalFrameOptions, type RowView } from "./ui/frame.ts";
 export { AskSheet, type AskSheetOptions } from "./ui/ask-sheet.ts";
+export { AgentHubModal, agentStatusKey, formatSubagentTranscript, type AgentHubActions, type AgentHubModalOptions } from "./ui/agent-hub.ts";
 export { ModalPicker, fitParts, type ModalPickerOptions, type PickerActivation } from "./ui/modal-picker.ts";
 export { InputModal, type InputModalOptions } from "./ui/input-modal.ts";
 export { ModelPickerModal, type ModelPickerActions, type ModelPickerModalOptions } from "./ui/model-picker.ts";

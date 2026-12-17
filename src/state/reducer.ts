@@ -236,6 +236,9 @@ export function applyEvent(state: UiState, event: BackendEvent): UiState {
 		case "state_update":
 			return { ...state, session: { ...state.session, ...event.state } };
 
+		case "session_settled":
+			return { ...state, session: { ...state.session, isSettled: true, pendingAsyncWork: false } };
+
 		case "turn_metrics": {
 			if (event.assistantId) {
 				// Ответ мог оказаться внутри свёрнутой серии (настройку включили
