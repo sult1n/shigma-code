@@ -105,3 +105,32 @@ test("App: Ctrl+H внизу ленты остаётся внизу на windowe
 		await dispose();
 	}
 });
+
+test("App: сворачивание раскрытой серии из середины держит её заголовок вверху", { timeout: 15_000 }, async () => {
+	const { renderer, renderOnce, captureCharFrame, dispose } = await createTestRenderer({ width: 100, height: 36 });
+	const app = new App(renderer, loadThemes().get(DEFAULT_THEME), { version: "test", cwd: "/tmp" }, HANDLERS as never);
+	try {
+		const collapsed = historyState();
+		const expanded = toggleTurnGroups(collapsed);
+		app.setState(expanded);
+		await renderOnce();
+		await renderOnce();
+		app.scrollToBlock("group-50");
+		await renderOnce();
+		await renderOnce();
+		app.pageScroll("down", 15);
+		await renderOnce();
+		await renderOnce();
+		app.setState(toggleTurnGroups(expanded));
+		await renderOnce();
+		await renderOnce();
+		const first = captureCharFrame()
+			.split("\n")
+			.map((line) => line.trim())
+			.find(Boolean);
+		assert.match(first ?? "", /^✻ ran 20 commands .*▸ expand/);
+	} finally {
+		app.destroy();
+		await dispose();
+	}
+});
