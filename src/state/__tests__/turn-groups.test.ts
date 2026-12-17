@@ -192,3 +192,24 @@ test("Ctrl+H переключает все серии шагов в обе ст�
 	assert.equal(expanded.blocks[2]!.kind === "turnGroup" ? expanded.blocks[2]!.expanded : undefined, true);
 	assert.equal(expanded.blocks.length, stateWithGroups.blocks.length, "порядок и блоки не меняются");
 });
+
+test("прерванный ход перед следующим user сворачивается, активный последний — нет", () => {
+	const collapsed = collapseCompletedTurns(
+		state([
+			{ kind: "user", id: "u1", text: "go" },
+			thinking("t1"),
+			tool("r1", "read"),
+			tool("r2", "grep"),
+			{ kind: "user", id: "u2", text: "stop and next" },
+			thinking("t2"),
+			tool("r3", "read"),
+			tool("r4", "grep"),
+		]),
+	);
+	const group = collapsed.blocks.find((block) => block.kind === "turnGroup");
+	assert.ok(group && group.kind === "turnGroup");
+	assert.deepEqual(group.steps.map((step) => step.id), ["t1", "r1", "r2"]);
+	assert.ok(collapsed.blocks.some((block) => block.id === "t2"));
+	assert.ok(collapsed.blocks.some((block) => block.id === "r4"));
+	assert.equal(collapsed.blocks.filter((block) => block.kind === "turnGroup").length, 1);
+});
