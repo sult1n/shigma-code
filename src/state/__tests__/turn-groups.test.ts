@@ -213,3 +213,24 @@ test("прерванный ход перед следующим user свора�
 	assert.ok(collapsed.blocks.some((block) => block.id === "r4"));
 	assert.equal(collapsed.blocks.filter((block) => block.kind === "turnGroup").length, 1);
 });
+
+test("прерванный ход с промежуточным assistant сворачивает шаги и после него", () => {
+	const collapsed = collapseCompletedTurns(
+		state([
+			{ kind: "user", id: "u1", text: "go" },
+			thinking("t1"),
+			tool("r1", "read"),
+			tool("r2", "grep"),
+			{ kind: "assistant", id: "comment", text: "working", startedAt: 0, endedAt: 1 },
+			tool("r3", "read"),
+			tool("r4", "grep"),
+			thinking("t2"),
+			{ kind: "user", id: "u2", text: "next" },
+		]),
+	);
+	const groups = collapsed.blocks.filter((block) => block.kind === "turnGroup");
+	assert.equal(groups.length, 2);
+	assert.deepEqual(groups[0]!.kind === "turnGroup" ? groups[0]!.steps.map((step) => step.id) : [], ["t1", "r1", "r2"]);
+	assert.deepEqual(groups[1]!.kind === "turnGroup" ? groups[1]!.steps.map((step) => step.id) : [], ["r3", "r4", "t2"]);
+	assert.ok(collapsed.blocks.some((block) => block.id === "comment" && block.kind === "assistant"));
+});

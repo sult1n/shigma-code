@@ -147,8 +147,9 @@ export function collapseCompletedTurns(state: UiState): UiState {
 			index = end - 1;
 			continue;
 		}
-		const groupableEnd = finalAssistant < 0 ? span.length : finalAssistant;
-		const groupable = new Set(span.slice(0, groupableEnd).filter(isGroupable));
+		// Группируем все серии шагов хода, в том числе после промежуточного
+		// assistant-комментария: он не обязан быть финальным ответом.
+		const groupable = new Set(span.filter(isGroupable));
 		blocks.push(block);
 		// Сворачиваем только непрерывные серии шагов: промежуточный текст
 		// ассистента/activity остаётся на своём месте, без перестановок.
