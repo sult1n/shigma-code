@@ -21,7 +21,7 @@
 ## Требования
 
 - **Node.js >= 26.4.0** (требование OpenTUI).
-- Установленный **omp** (`$OMP_BIN`, `~/.local/bin/omp` или `omp` в `PATH`) с configured-моделью в `~/.omp/agent/models.json`.
+- Установленный **omp** (`$OMP_BIN`, `~/.local/bin/omp` или `omp` в `PATH`) с настроенными моделями (основной конфиг — `~/.omp/agent/models.yml`, legacy `models.json` поддерживается как fallback).
 - Для работы с реальным агентом — доступ к выбранному провайдеру модели.
 
 ## Установка и запуск
@@ -37,12 +37,13 @@ npm start -- --theme tokyo-night --cwd /path/to/project
 CLI:
 
 ```text
-Usage: shigma [options] [prompt]   (alias: shigma-code)
+Usage: shigma [options]   (alias: shigma-code)
 
   -c, --continue            продолжить последнюю сессию в текущем каталоге
   -r, --resume <id>         открыть сессию по id или пути
   -m, --model <provider/id> стартовая модель
-  -p, --print <prompt>      одноразовый prompt (print mode)
+  -p, --print <prompt>      запустить интерактивный TUI сразу с этим prompt
+      --cwd <dir>           рабочая директория
       --theme <id>          цветовая тема
       --mock                детерминированный mock backend
       --config <path>       путь к config.json
@@ -85,7 +86,7 @@ Usage: shigma [options] [prompt]   (alias: shigma-code)
 - **`/tree`** — дерево сессии: переход, summary, метки, поиск.
 - **`/mcp`** — просмотр и переключение серверов из `mcp.json`, перезапуск RPC-воркера.
 - **`/skills`** — `search`, `install`, `installed`, `update`, `uninstall`, `learned`, `forget` через `omp skill`.
-- **`/models`** — выбор модели и уровня reasoning; добавление (`a`) и удаление (`d` + `y`) пользовательских моделей в `models.yml`.
+- **`/models`** — выбор модели и уровня reasoning; добавление (`a`) пользовательских моделей в `models.yml` (provider, id, endpoint, key/env, context window, reasoning).
 - **`/settings`** — тема, скорость анимаций, auto-compaction/retry, `keepMenusOpen`, сворачивание длинных ходов и другие локальные настройки.
 - **`/prompts`** — список пользовательских промптов; `Enter` — переход, `R` — откат через `navigate_tree` с возвратом текста в инпут.
 
@@ -116,10 +117,7 @@ Usage: shigma [options] [prompt]   (alias: shigma-code)
   "theme": "claude-dark",
   "permissionMode": "default",
   "animationSpeed": 0.6,
-  "hideThinking": false,
-  "autoCollapseThinking": true,
   "copyOnSelect": false,
-  "dockExpanded": false,
   "keepMenusOpen": false,
   "collapseLongTurns": true
 }
@@ -149,8 +147,6 @@ npm run check:omp
 ```
 
 Скрипт ищет `omp` по `$OMP_BIN` / `~/.local/bin/omp` / `PATH` и проверяет соответствие версии. Обновление версии — осознанное изменение: поднять `ompVersion`, сверить `docs/rpc.md` из `omp`, прогнать тесты и живые проверки.
-
-> Docker-образ проекта собирает `omp` из `ARG OMP_VERSION` в `Dockerfile` (сейчас `19.6.1`), поскольку сборка `19.4.0` уже недоступна в build-сервисе `omp`.
 
 ## Архитектура
 

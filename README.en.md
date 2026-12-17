@@ -21,7 +21,7 @@ It is not an `omp` fork: it is a standalone TypeScript/OpenTUI application that 
 ## Requirements
 
 - **Node.js >= 26.4.0** (required by OpenTUI).
-- An installed **omp** binary (`$OMP_BIN`, `~/.local/bin/omp`, or `omp` in `PATH`) with configured models in `~/.omp/agent/models.json`.
+- An installed **omp** binary (`$OMP_BIN`, `~/.local/bin/omp`, or `omp` in `PATH`) with configured models (primary config: `~/.omp/agent/models.yml`; legacy `models.json` is supported as a fallback).
 - Provider access for real agent runs.
 
 ## Install and run
@@ -37,12 +37,13 @@ npm start -- --theme tokyo-night --cwd /path/to/project
 CLI:
 
 ```text
-Usage: shigma [options] [prompt]   (alias: shigma-code)
+Usage: shigma [options]   (alias: shigma-code)
 
   -c, --continue            continue the latest session in this directory
   -r, --resume <id>         open a session by id or path
   -m, --model <provider/id> starting model
-  -p, --print <prompt>      one-shot prompt (print mode)
+  -p, --print <prompt>      start the interactive TUI with this initial prompt
+      --cwd <dir>           working directory
       --theme <id>          color theme
       --mock                deterministic mock backend
       --config <path>       config.json path
@@ -85,7 +86,7 @@ The dynamic `omp` catalog (`available_commands_update`) adds skill and MCP-promp
 - **`/tree`** — session tree navigation, summary, labels, search.
 - **`/mcp`** — inspect and toggle servers from `mcp.json`, restart the RPC worker.
 - **`/skills`** — `search`, `install`, `installed`, `update`, `uninstall`, `learned`, `forget` via `omp skill`.
-- **`/models`** — model and reasoning-level picker; add (`a`) and delete (`d` + `y`) custom models in `models.yml`.
+- **`/models`** — model and reasoning-level picker; add (`a`) custom models to `models.yml` (provider, id, endpoint, key/env, context window, reasoning).
 - **`/settings`** — theme, animation speed, auto-compaction/retry, `keepMenusOpen`, long-turn collapsing, and other local settings.
 - **`/prompts`** — user prompts list; `Enter` jumps, `R` rewinds via `navigate_tree` and restores text to the composer.
 
@@ -103,7 +104,7 @@ The dynamic `omp` catalog (`available_commands_update`) adds skill and MCP-promp
 
 `/plan [on|off]` or `Alt+Shift+P`.
 
-`omp` does not expose native plan mode through its RPC contract, so `shigma-code` loads its own extension (`src/backend/plan-mode-extension.ts`): write tools (`write`, `edit`, `ast_edit`, `eval`) are removed from the active tool set and blocked by a hook, and a read-only planning instruction is appended to the system prompt. The info bar shows `>> plan mode`.
+`omp` does not expose native plan mode through its RPC contract, so `shigma-code` loads its own extension (`src/backend/plan-mode-extension.ts`): write tools (`write`, `edit`, `multiedit`, `apply_patch`, `ast_edit`, `eval`) are removed from the active tool set and blocked by a hook, and a read-only planning instruction is appended to the system prompt. The info bar shows `>> plan mode`.
 
 ## Configuration
 
@@ -116,10 +117,7 @@ Main fields:
   "theme": "claude-dark",
   "permissionMode": "default",
   "animationSpeed": 0.6,
-  "hideThinking": false,
-  "autoCollapseThinking": true,
   "copyOnSelect": false,
-  "dockExpanded": false,
   "keepMenusOpen": false,
   "collapseLongTurns": true
 }
@@ -149,8 +147,6 @@ npm run check:omp
 ```
 
 The script finds `omp` via `$OMP_BIN` / `~/.local/bin/omp` / `PATH` and verifies the version. Upgrading it is a deliberate change: bump `ompVersion`, review `docs/rpc.md` from `omp`, run the test suite, and run live checks.
-
-> The project Docker image installs `omp` from `ARG OMP_VERSION` in `Dockerfile` (currently `19.6.1`) because the `19.4.0` build is no longer available from the `omp` build service.
 
 ## Architecture
 
