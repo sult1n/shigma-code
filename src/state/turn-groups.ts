@@ -138,12 +138,17 @@ export function collapseCompletedTurns(state: UiState): UiState {
 				break;
 			}
 		}
-		if (finalAssistant < 0) {
+		// Без финального ответа активный (последний) ход не сворачиваем.
+		// Но если дальше уже есть следующий user-блок, прошлый ход был прерван:
+		// его серии шагов тоже надо группировать, иначе Ctrl+H их не свернёт.
+		const isLastTurn = end === state.blocks.length;
+		if (finalAssistant < 0 && isLastTurn) {
 			blocks.push(block, ...span);
 			index = end - 1;
 			continue;
 		}
-		const groupable = new Set(span.slice(0, finalAssistant).filter(isGroupable));
+		const groupableEnd = finalAssistant < 0 ? span.length : finalAssistant;
+		const groupable = new Set(span.slice(0, groupableEnd).filter(isGroupable));
 		blocks.push(block);
 		// Сворачиваем только непрерывные серии шагов: промежуточный текст
 		// ассистента/activity остаётся на своём месте, без перестановок.
