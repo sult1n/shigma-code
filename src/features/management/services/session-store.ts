@@ -33,6 +33,8 @@ export type SessionSummary = {
 	/** Полный(ее) первый промпт для split-preview, без дополнительного чтения файла. */
 	prompt?: string;
 	parentSession?: string;
+	/** Сессия, которую продолжает этот файл (continuation, не fork). */
+	continuationOf?: string;
 	hasTitleSlot: boolean;
 };
 
@@ -46,6 +48,10 @@ export type SessionIndexOptions = {
 	limit?: number;
 	/** Не читать файлы больше этого размера целиком (остаток считаем по префиксу). */
 	maxFileBytes?: number;
+	/** Схлопывать continuation-копии одной сессии в одну строку (по умолчанию да). */
+	collapseContinuations?: boolean;
+	/** Какую копию семьи предпочесть (например, текущий файл сессии). */
+	preferPath?: string;
 };
 
 /** `PI_CODING_AGENT_DIR` → `<agent>/sessions`; иначе `~/.omp/agent/sessions`. */
@@ -478,6 +484,7 @@ export function readSessionSummary(path: string, maxFileBytes = 4 * 1024 * 1024)
 		preview: previewOf(firstPrompt || firstAssistant || title || ""),
 		prompt: previewOf(firstPrompt || firstAssistant || title || "", 2000),
 		parentSession: typeof header.parentSession === "string" ? header.parentSession : undefined,
+		continuationOf: typeof header.continuationOf === "string" ? header.continuationOf : undefined,
 		hasTitleSlot,
 	};
 }
@@ -575,7 +582,8 @@ export function indexSessions(options: SessionIndexOptions = {}): SessionSummary
 		const summary = readSessionSummary(file, options.maxFileBytes);
 		if (summary) summaries.push(summary);
 	}
-	summaries.sort((a, b) => {
+	const visible = options.collapseContinuations === false ? summaries : collapseContinuationFamilies(summaries, options.preferPath);
+	visible.sort((a, b) => {
 		const aPrompt = a.lastUserPromptAt;
 		const bPrompt = b.lastUserPromptAt;
 		if (aPrompt !== undefined && bPrompt !== undefined && aPrompt !== bPrompt) return bPrompt - aPrompt;
@@ -583,7 +591,59 @@ export function indexSessions(options: SessionIndexOptions = {}): SessionSummary
 		if (aPrompt === undefined && bPrompt !== undefined) return 1;
 		return b.createdAt - a.createdAt;
 	});
-	return summaries.slice(0, limit);
+	return visible.slice(0, limit);
+}
+
+/** Одна логическая сессия = цепочка файлов, связанных `continuationOf`. */
+function collapseContinuationFamilies(
+	summaries: readonly SessionSummary[],
+	preferPath?: string,
+): SessionSummary[] {
+	const byId = new Map<string, SessionSummary>();
+	for (const summary of summaries) byId.set(summary.id, summary);
+	const familyOf = (summary: SessionSummary): string => {
+		let current = summary;
+		const seen = new Set<string>();
+		while (current.continuationOf && !seen.has(current.id)) {
+			seen.add(current.id);
+			const parent = byId.get(current.continuationOf);
+			if (!parent) return current.continuationOf;
+			current = parent;
+		}
+		return current.id;
+	};
+	const families = new Map<string, SessionSummary[]>();
+	for (const summary of summaries) {
+		const key = familyOf(summary);
+		const family = families.get(key);
+		if (family) family.push(summary);
+		else families.set(key, [summary]);
+	}
+	const pick = (family: readonly SessionSummary[]): SessionSummary => {
+		if (family.length === 1) return family[0]!;
+		let best = family[0]!;
+		const rank = (summary: SessionSummary): number[] => [
+			preferPath && summary.path === preferPath ? 1 : 0,
+			summary.lastUserPromptAt ?? Number.NEGATIVE_INFINITY,
+			summary.messageCount,
+			summary.createdAt,
+			summary.size,
+		];
+		for (let index = 1; index < family.length; index += 1) {
+			const candidate = family[index]!;
+			const a = rank(candidate);
+			const b = rank(best);
+			for (let field = 0; field < a.length; field += 1) {
+				if (a[field]! > b[field]!) {
+					best = candidate;
+					break;
+				}
+				if (a[field]! < b[field]!) break;
+			}
+		}
+		return best;
+	};
+	return [...families.values()].map(pick);
 }
 
 /** Найти сессию по id или по имени файла. */

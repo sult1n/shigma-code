@@ -8,11 +8,11 @@ import { startPty } from "./harness/pty.ts";
 import { encodeSessionCwd } from "../src/features/management/services/session-store.ts";
 
 const CWD = fileURLToPath(new URL("..", import.meta.url));
-function session(root: string, id: string, at: string, title: string): void {
+function session(root: string, id: string, at: string, title: string, header: Record<string, unknown> = {}): void {
 	const dir = join(root, "sessions", encodeSessionCwd(CWD));
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(join(dir, `${id}.jsonl`), `${[
-		JSON.stringify({ type: "session", id, cwd: CWD, timestamp: at }),
+		JSON.stringify({ type: "session", id, cwd: CWD, timestamp: at, ...header }),
 		JSON.stringify({ type: "message", timestamp: at, message: { role: "user", content: [{ type: "text", text: title }] } }),
 	].join("\n")}\n`);
 }
@@ -65,6 +65,25 @@ test("/sessions 140x48: 20 items fill the sheet body without a blank hole", { ti
 		const lastRow = screen[ruleRow - 1] ?? "";
 		assert.ok(lastRow.trim().length > 0, `no blank hole under the last session:\n${screen.join("\n")}`);
 		assert.ok(lastRow.includes("Audit session") || lastRow.includes("/"), lastRow);
+	} finally {
+		await app.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("/sessions collapses continuation copies into one session", { timeout: 90_000 }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "shigma-modal-cont-"));
+	session(root, "root", "2026-12-01T10:00:00.000Z", "Same conversation");
+	session(root, "continuation", "2026-12-01T11:00:00.000Z", "Same conversation", { continuationOf: "root" });
+	session(root, "fork", "2026-12-01T12:00:00.000Z", "Forked conversation", { parentSession: "root" });
+	const app = startPty({ cols: 120, rows: 36, cwd: CWD, delayScale: 0.1, extraEnv: { PI_CODING_AGENT_DIR: root } });
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("/resume");
+		await app.key("enter");
+		const screen = await app.waitForText("current project · 2", 20_000);
+		assert.ok(screen.some((line) => line.includes("Forked conversation")), screen.join("\n"));
+		assert.ok(screen.some((line) => line.includes("Same conversation")), screen.join("\n"));
 	} finally {
 		await app.close();
 		rmSync(root, { recursive: true, force: true });
