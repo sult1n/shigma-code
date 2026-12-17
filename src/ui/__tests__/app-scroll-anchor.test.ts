@@ -134,3 +134,35 @@ test("App: сворачивание раскрытой серии из сере�
 		await dispose();
 	}
 });
+
+test("App: скрытые пустые блоки в конце не оставляют место над композером", { timeout: 15_000 }, async () => {
+	const { renderer, renderOnce, captureCharFrame, dispose } = await createTestRenderer({ width: 100, height: 20 });
+	const app = new App(renderer, loadThemes().get(DEFAULT_THEME), { version: "test", cwd: "/tmp" }, HANDLERS as never);
+	try {
+		const blocks: Block[] = [
+			{ kind: "user", id: "u1", text: "hi" },
+			{ kind: "tool", id: "t1", name: "todo", args: {}, status: "ok", output: "", expanded: false },
+			{
+				kind: "assistant",
+				id: "a1",
+				text: "Answer",
+				startedAt: 1,
+				endedAt: 2,
+				metrics: { mode: "build", model: "m", durationMs: 1000, outputTokens: 2, contextUsed: 10, contextLimit: 100 },
+			},
+			{ kind: "metrics", id: "m1", mode: "build", model: "m", durationMs: 1000, outputTokens: 2, contextUsed: 10, contextLimit: 100 },
+			{ kind: "activity", id: "activity-todos", label: "Updated todos", detail: "(1/1)", tone: "success" },
+		];
+		app.setState({ ...initialState(), blocks });
+		await renderOnce();
+		await renderOnce();
+		const lines = captureCharFrame().split("\n");
+		const footer = lines.findIndex((line) => line.includes("shigma code · m"));
+		const rule = lines.findIndex((line, index) => index > footer && line.trim().startsWith("────"));
+		assert.ok(footer >= 0 && rule > footer);
+		assert.equal(rule - footer, 1, "между футером и композером нет пустых строк");
+	} finally {
+		app.destroy();
+		await dispose();
+	}
+});

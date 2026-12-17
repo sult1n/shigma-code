@@ -2414,10 +2414,24 @@ export class App {
 		// Блоки рисуются отдельными нодами: ведущий spacer каждой ноды
 		// складывался с хвостовым spacer предыдущей в две пустые строки.
 		if (lines[0]?.kind === "spacer") lines.shift();
-		// У последнего блока хвостовой spacer не нужен: он давал лишнюю
-		// пустую строку между лентой и композером.
-		if (index === this.stateValue.blocks.length - 1 && lines[lines.length - 1]?.kind === "spacer") lines.pop();
+		// Хвостовой spacer не нужен, если после блока нет видимого контента:
+		// пустые metrics/скрытые activity-дубли не должны оставлять разрыв.
+		const hasVisibleAfter = this.stateValue.blocks
+			.slice(index + 1)
+			.some((entry) => this.blockHasVisibleLines(entry, hasTodoTool));
+		if (!hasVisibleAfter && lines[lines.length - 1]?.kind === "spacer") lines.pop();
 		return lines;
+	}
+
+	/** Даст ли блок хотя бы одну видимую строку в транскрипте. */
+	private blockHasVisibleLines(block: Block, hasTodoTool: boolean): boolean {
+		if (block.kind === "metrics") return false;
+		if (block.kind === "activity") {
+			if (block.id === "activity-todos" && hasTodoTool) return false;
+			return true;
+		}
+		if (block.kind === "assistant") return block.text.trim().length > 0 || block.metrics !== undefined;
+		return true;
 	}
 
 	private blockStyledParts(lines: readonly ViewLine[], highlight?: ReadonlyMap<number, SelectionSpan>, start = 0): LinePart[] {
@@ -2444,7 +2458,7 @@ export class App {
 		const box = new BoxRenderable(this.renderer, {
 			flexDirection: "row",
 			width: "100%",
-			height: Math.max(1, lines.length),
+			height: lines.length,
 			flexShrink: 0,
 			backgroundColor: t.bg,
 		});
@@ -2457,7 +2471,7 @@ export class App {
 			fg: t.fg,
 			wrapMode: "none",
 			truncate: false,
-			height: Math.max(1, lines.length),
+			height: lines.length,
 			selectable: false,
 		});
 		box.add(text);
@@ -2470,7 +2484,7 @@ export class App {
 	private updateBlockNode(render: BlockRender, lines: ViewLine[], keepTrimmed = false): void {
 		render.lines = lines;
 		render.count = lines.length;
-		render.box.height = Math.max(1, lines.length);
+		render.box.height = lines.length;
 		render.box.backgroundColor = this.themeValue.colors.bg;
 		if (keepTrimmed) {
 			// Offscreen-текст остаётся выгруженным из native-сцены.
@@ -2478,7 +2492,7 @@ export class App {
 			return;
 		}
 		render.trimmed = false;
-		render.text.height = Math.max(1, lines.length);
+		render.text.height = lines.length;
 		render.text.content = styled(this.blockStyledParts(lines));
 	}
 
@@ -2493,7 +2507,7 @@ export class App {
 		this.blockLines.set(block.id, lines);
 		const oldCount = render.lines.length;
 		const delta = lines.length - oldCount;
-		const heightDelta = Math.max(1, lines.length) - Math.max(1, oldCount);
+		const heightDelta = lines.length - oldCount;
 		const start = render.start;
 		const mounted =
 			this.windowKey === "all" ||
@@ -2503,7 +2517,7 @@ export class App {
 		} else {
 			render.lines = lines;
 			render.count = lines.length;
-			render.box.height = Math.max(1, lines.length);
+			render.box.height = lines.length;
 			render.box.backgroundColor = this.themeValue.colors.bg;
 			if (!render.trimmed) {
 				render.text.content = "";
@@ -2630,7 +2644,7 @@ export class App {
 			// линией композера не должно быть пустых экранов.
 			const viewportHeight = this.scrollViewportHeight();
 			let blocksHeight = 0;
-			for (const render of this.blockRenders) blocksHeight += Math.max(1, render.lines.length);
+			for (const render of this.blockRenders) blocksHeight += render.lines.length;
 			// Детерминированная высота без чтения устаревшего content.height:
 			// два applyWindow(true) подряд до layout иначе накапливали ошибку.
 			const baseHeight = blocksHeight + Math.max(4, Number(this.headerNode?.height) || 0) + 2;
@@ -2754,7 +2768,7 @@ export class App {
 			this.blockLines.set(block.id, lines);
 			added.push({ block, lines });
 			addedLines += lines.length;
-			addedHeight += Math.max(1, lines.length);
+			addedHeight += lines.length;
 		}
 		const windowed = this.lineViews.length + addedLines > 1500;
 		const previouslyAll = this.windowKey === "all";
