@@ -500,7 +500,7 @@ async function main(): Promise<void> {
 			if (args.resume) {
 				summary = args.resume.endsWith(".jsonl")
 					? readSessionSummary(args.resume)
-					: findSession(indexSessions({ all: true }), args.resume);
+					: findSession(indexSessions({ all: true, collapseContinuations: false }), args.resume);
 				if (!summary) app.setNotice(`Resume target not found: ${args.resume}`);
 			} else if (args.continueSession) {
 				summary = indexSessions({ cwd: args.cwd })[0];

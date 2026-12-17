@@ -100,6 +100,7 @@ export class SessionPickerModal extends ModalPicker {
 				cwd: this.sessionOptions.cwd,
 				sessionsRoot: this.sessionOptions.sessionsRoot,
 				all: this.allProjects,
+				preferPath: this.currentFile,
 			});
 		} catch (error) {
 			this.setFooter(`Failed to read sessions: ${error instanceof Error ? error.message : String(error)}`);

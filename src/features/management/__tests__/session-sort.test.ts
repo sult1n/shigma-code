@@ -84,3 +84,58 @@ test("sessions: последний промпт большого файла чи
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test("sessions: continuation-копии одной сессии схлопываются в одну строку", () => {
+	const root = mkdtempSync(join(tmpdir(), "shigma-sessions-cont-"));
+	const bucket = join(root, "sessions", "--app--");
+	mkdirSync(bucket, { recursive: true });
+	const write = (
+		file: string,
+		id: string,
+		created: string,
+		prompts: Array<[string, string]>,
+		header: Record<string, unknown> = {},
+	): string => {
+		const lines = [JSON.stringify({ type: "session", id, cwd: "/app", timestamp: created, ...header })];
+		for (const [at, text] of prompts) {
+			lines.push(
+				JSON.stringify({
+					type: "message",
+					timestamp: at,
+					message: { role: "user", content: [{ type: "text", text }] },
+				}),
+			);
+			lines.push(
+				JSON.stringify({
+					type: "message",
+					timestamp: at,
+					message: { role: "assistant", content: [{ type: "text", text: `reply ${text}` }] },
+				}),
+			);
+		}
+		const path = join(bucket, file);
+		writeFileSync(path, `${lines.join("\n")}\n`);
+		return path;
+	};
+	try {
+		const rootPath = write("root.jsonl", "root-id", "2026-12-01T10:00:00.000Z", [["2026-12-01T12:00:00.000Z", "latest"]]);
+		write("stale.jsonl", "stale-id", "2026-12-01T11:00:00.000Z", [["2026-12-01T10:00:00.000Z", "old"]], {
+			continuationOf: "root-id",
+		});
+		write("newer.jsonl", "newer-id", "2026-12-01T12:30:00.000Z", [["2026-12-01T13:00:00.000Z", "newest"]], {
+			continuationOf: "root-id",
+		});
+		write("fork.jsonl", "fork-id", "2026-12-01T13:30:00.000Z", [["2026-12-01T13:30:00.000Z", "fork"]], {
+			parentSession: "root-id",
+		});
+
+		const collapsed = indexSessions({ sessionsRoot: join(root, "sessions"), cwd: "/app" });
+		assert.deepEqual(collapsed.map((item) => item.id), ["fork-id", "newer-id"]);
+		const all = indexSessions({ sessionsRoot: join(root, "sessions"), cwd: "/app", collapseContinuations: false });
+		assert.equal(all.length, 4);
+		const preferred = indexSessions({ sessionsRoot: join(root, "sessions"), cwd: "/app", preferPath: rootPath });
+		assert.deepEqual(preferred.map((item) => item.id), ["fork-id", "root-id"]);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
