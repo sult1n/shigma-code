@@ -14,8 +14,10 @@ It is not an `omp` fork: it is a standalone TypeScript/OpenTUI application that 
 - **Selection and copy**: mouse drag selection, `Ctrl+C` copy to the host clipboard via OSC 52, `/copy` for the last answer; spaces at soft-wrap boundaries are preserved when copying.
 - **Management panels**: `/model`, `/thinking`, `/sessions`, `/tree`, `/mcp`, `/skills`, `/agents` (Agent Hub), `/settings`, `/theme`, `/logs`, `/prompts`.
 - **Agent Hub**: live subagent roster, preview, transcript viewer, steering, and kill.
-- **Plan mode**: read-only mode implemented in a custom `omp` extension; `>> plan mode` indicator in the info bar.
+- **Plan mode**: `/plan [on|off|task]`; native RPC plan mode with plan approval on `omp >= 19.8.3`, fallback extension that adds a planning instruction to the system prompt on older versions; `>> plan mode` indicator in the info bar.
+- **Vibe mode**: `/vibe [on|off|task]` — director mode: a system-prompt instruction to delegate work to worker subagents via `task` (tools are not filtered or blocked); `>> vibe mode` indicator in the info bar.
 - **Animations**: restrained `Thinking`, tool, subagent, prompt flash, and cancel animations with an adjustable speed setting.
+- **Keyboard layout**: hotkeys (`Ctrl+C`, `Ctrl+W`, `Ctrl+A/E/U/K`, `Alt+P`, etc.) work with the Russian (ЙЦУКЕН) layout as well.
 - **Resilience**: stall watchdog with automatic `omp resume` regeneration, RPC watchdog/restart, ring log, crash dump, and clean terminal restoration on exit.
 
 ## Requirements
@@ -59,7 +61,8 @@ Usage: shigma [options]   (alias: shigma-code)
 | `Alt+Enter` / `Ctrl+Enter` | Steer the current turn |
 | `Shift+Enter` / `Ctrl+J` | Insert newline in the composer |
 | `Alt+Up` | Return the first queued message to the composer |
-| `Esc` | Close overlay / clear selection / abort turn; `Esc+Esc` on empty input opens `/prompts` |
+| `Esc` | Close overlay / clear selection; `Esc+Esc` on empty input opens `/prompts` |
+| `Shift+Esc` | Abort the active turn/generation (default; `cancelWithEsc: true` restores plain `Esc`) |
 | `Ctrl+C` | Copy selection → abort turn → clear input → exit (priority order) |
 | `↑` / `↓` | Prompt history (preserving the current draft) |
 | `Ctrl+↑` / `Ctrl+↓` | Jump to previous/next prompt |
@@ -78,17 +81,19 @@ Clicking a `Thinking` header, tool row, or turn group toggles it; the mouse whee
 
 ## Slash commands and panels
 
-Built-in commands: `/model` (`/models`, `/switch`), `/thinking` (`/effort`), `/plan`, `/sessions` (`/resume`), `/tree`, `/mcp`, `/skills`, `/agents` (`/subagents`), `/settings`, `/theme`, `/prompts` (`/rewind`), `/name`, `/new`, `/fork`, `/compact`, `/handoff`, `/export`, `/clear`, `/copy`, `/find`, `/logs`, `/help`, `/quit` (`/exit`).
+Built-in commands: `/model` (`/models`, `/switch`), `/thinking` (`/effort`), `/plan`, `/vibe`, `/goal`, `/btw`, `/sessions` (`/resume`), `/tree`, `/mcp`, `/skills`, `/agents` (`/subagents`), `/settings`, `/theme`, `/prompts` (`/rewind`), `/name`, `/new`, `/fork`, `/compact`, `/handoff`, `/export`, `/clear`, `/copy`, `/find`, `/logs`, `/help`, `/quit` (`/exit`).
 
 The dynamic `omp` catalog (`available_commands_update`) adds skill and MCP-prompt commands. Commands not handled locally are forwarded to `omp` as prompts when present in that catalog.
 
-- **`/sessions`** — select/switch sessions, fork, create a new session, delete (`d` + `y`), filter, all projects (`a`), refresh (`r`).
+- **`/sessions`** — select/switch sessions, fork, create a new session, delete (`d` + `y`), filter. Shows sessions from all projects by default; `a` switches to the current project, `r` refreshes.
 - **`/tree`** — session tree navigation, summary, labels, search.
 - **`/mcp`** — inspect and toggle servers from `mcp.json`, restart the RPC worker.
 - **`/skills`** — `search`, `install`, `installed`, `update`, `uninstall`, `learned`, `forget` via `omp skill`.
 - **`/models`** — model and reasoning-level picker; add (`a`) custom models to `models.yml` (provider, id, endpoint, key/env, context window, reasoning).
-- **`/settings`** — theme, animation speed, auto-compaction/retry, `keepMenusOpen`, long-turn collapsing, and other local settings.
+- **`/settings`** — theme, animation speed, auto-compaction/retry, `keepMenusOpen`, long-turn collapsing, abort-generation key (`Shift+Esc` by default), and other local settings.
 - **`/prompts`** — user prompts list; `Enter` jumps, `R` rewinds via `navigate_tree` and restores text to the composer.
+- **`/goal`** — session goal mode via RPC `goal`: `/goal <objective>`, `/goal set <objective>`, `/goal show`, `/goal pause`, `/goal resume`, `/goal drop`. With no argument it opens the active/paused goal menu or prompts for an objective. The info bar shows `Goal` with token usage.
+- **`/btw`** — side question via RPC `btw`: `/btw <question>` streams the answer in a sheet; `/btw` opens history. Keys: `f` follow-up, `c` copy, `Esc` cancel a running answer or close.
 
 ### Agent Hub
 
@@ -102,9 +107,17 @@ The dynamic `omp` catalog (`available_commands_update`) adds skill and MCP-promp
 
 ## Plan mode
 
-`/plan [on|off]` or `Alt+Shift+P`.
+`/plan [on|off|task]` or `Alt+Shift+P`.
 
-`omp` does not expose native plan mode through its RPC contract, so `shigma-code` loads its own extension (`src/backend/plan-mode-extension.ts`): write tools (`write`, `edit`, `multiedit`, `apply_patch`, `ast_edit`, `eval`) are removed from the active tool set and blocked by a hook, and a read-only planning instruction is appended to the system prompt. The info bar shows `>> plan mode`.
+Starting with `omp 19.8.3`, the native RPC plan mode is used: `/plan on|off`, `get_state.planModeEnabled`, the `propose` tool and an approval-select with a plan preview. State stays in sync with `omp`, and `/plan <task>` enables the mode and immediately sends the task.
+
+On `omp < 19.8.3` (including 19.6.1), shigma-code loads the fallback extension `src/backend/plan-mode-extension.ts`: a read-only planning instruction is appended to the system prompt; tools are not filtered or blocked. The info bar shows `>> plan mode`.
+
+## Vibe mode
+
+`/vibe [on|off|task]`.
+
+`omp` does not expose `/vibe` in RPC mode (it is TUI-only), so shigma-code loads `src/backend/vibe-mode-extension.ts`. A director instruction is appended to the top-level session's system prompt: delegate work to workers via `task`, verify with `read`, never edit files yourself and do not run shell; tools are not filtered or blocked. Worker subagents get the prompt without the director instruction. The info bar shows `>> vibe mode`. The mode resets on session switch (`/new`, `/fork`, `/sessions`).
 
 ## Configuration
 
@@ -119,7 +132,8 @@ Main fields:
   "animationSpeed": 0.6,
   "copyOnSelect": false,
   "keepMenusOpen": false,
-  "collapseLongTurns": true
+  "collapseLongTurns": true,
+  "cancelWithEsc": false
 }
 ```
 
@@ -127,20 +141,20 @@ Environment variables:
 
 - `OMP_BIN` — path to the `omp` binary;
 - `PI_CODING_AGENT_DIR` — `omp` config/session directory;
-- `SHIGMA_STREAM_STALL_WARN_MS` / `SHIGMA_STREAM_STALL_ABORT_MS` — stall watchdog thresholds;
+- `SHIGMA_STREAM_STALL_WARN_MS` / `SHIGMA_STREAM_STALL_ABORT_MS` (alias `SHIGMA_STREAM_STALL_RETRY_MS`) — `Stalled` warning and the interval between unlimited `resume` attempts after a silent stream; the turn ends only when the user interrupts it;
 - `SHIGMA_CRASH_LOG` — crash dump path;
 - `SHIGMA_RSS_LIMIT_MB` / `SHIGMA_HEAP_LIMIT_MB` — memory guard limits.
 
 ## Diagnostics
 
-- **Stall watchdog**: after 45 s of silence in a pure LLM stream, the Gen Bar shows `Stalled (no tokens for Ns)`; after 90 s `shigma-code` automatically regenerates the answer with `omp resume` (up to 3 attempts). Active tools, `wait`, subagents, and the auto-retry timer do not trigger it.
+- **Stall watchdog**: after 45 s of silence in a pure LLM stream, the Gen Bar shows `Stalled (no tokens for Ns)`; after 90 s `shigma-code` automatically regenerates the answer with `omp resume` and keeps retrying indefinitely until the user interrupts the turn (`Shift+Esc`/`Ctrl+C`). Active tools, `wait`, subagents, and the auto-retry timer do not trigger it.
 - **Log**: `$XDG_STATE_HOME/shigma-code/shigma.log` (fallback `/tmp/shigma-code.log`), rotated to `.1`. View it with `/logs`.
 - **Crash dump**: `/tmp/shigma-crash.log` (or `SHIGMA_CRASH_LOG`) containing stack, cause, memory stats, recent RPC events, and stderr.
 - **Terminal restoration**: on `SIGINT`/`SIGTERM`/`SIGHUP`/`SIGQUIT`/errors, mouse tracking, Kitty keyboard, bracketed paste, alternate screen, and raw mode are synchronously reset.
 
 ## omp version
 
-The RPC contract is pinned by `ompVersion` in `package.json` (currently `19.4.0`):
+The RPC contract is pinned by `ompVersion` in `package.json` (currently `19.6.1`):
 
 ```bash
 npm run check:omp

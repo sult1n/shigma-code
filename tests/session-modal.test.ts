@@ -8,11 +8,18 @@ import { startPty } from "./harness/pty.ts";
 import { encodeSessionCwd } from "../src/features/management/services/session-store.ts";
 
 const CWD = fileURLToPath(new URL("..", import.meta.url));
-function session(root: string, id: string, at: string, title: string, header: Record<string, unknown> = {}): void {
-	const dir = join(root, "sessions", encodeSessionCwd(CWD));
+function session(
+	root: string,
+	id: string,
+	at: string,
+	title: string,
+	header: Record<string, unknown> = {},
+	cwd = CWD,
+): void {
+	const dir = join(root, "sessions", encodeSessionCwd(cwd));
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(join(dir, `${id}.jsonl`), `${[
-		JSON.stringify({ type: "session", id, cwd: CWD, timestamp: at, ...header }),
+		JSON.stringify({ type: "session", id, cwd, timestamp: at, ...header }),
 		JSON.stringify({ type: "message", timestamp: at, message: { role: "user", content: [{ type: "text", text: title }] } }),
 	].join("\n")}\n`);
 }
@@ -81,9 +88,34 @@ test("/sessions collapses continuation copies into one session", { timeout: 90_0
 		await app.waitForText("MCP:", 20_000);
 		await app.type("/resume");
 		await app.key("enter");
-		const screen = await app.waitForText("current project · 2", 20_000);
+		const screen = await app.waitForText("all projects · 2", 20_000);
 		assert.ok(screen.some((line) => line.includes("Forked conversation")), screen.join("\n"));
 		assert.ok(screen.some((line) => line.includes("Same conversation")), screen.join("\n"));
+	} finally {
+		await app.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("/sessions shows sessions from all projects by default, 'a' toggles current project", { timeout: 90_000 }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "shigma-modal-all-"));
+	session(root, "current", "2026-12-02T12:00:00.000Z", "Current project session");
+	session(root, "other", "2026-12-01T12:00:00.000Z", "Other project session", {}, "/other/project");
+	const app = startPty({ cols: 120, rows: 36, cwd: CWD, delayScale: 0.1, extraEnv: { PI_CODING_AGENT_DIR: root } });
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("/sessions");
+		await app.key("enter");
+		let screen = await app.waitForText("all projects · 2", 20_000);
+		assert.ok(screen.some((line) => line.includes("Current project session")), screen.join("\n"));
+		assert.ok(screen.some((line) => line.includes("Other project session")), screen.join("\n"));
+		assert.ok(screen.some((line) => line.includes("a current project")), screen.join("\n"));
+
+		await app.key("a");
+		screen = await app.waitForText("current project · 1", 20_000);
+		assert.ok(screen.some((line) => line.includes("Current project session")), screen.join("\n"));
+		assert.ok(!screen.some((line) => line.includes("Other project session")), screen.join("\n"));
+		assert.ok(screen.some((line) => line.includes("a all projects")), screen.join("\n"));
 	} finally {
 		await app.close();
 		rmSync(root, { recursive: true, force: true });

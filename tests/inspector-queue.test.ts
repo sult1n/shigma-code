@@ -130,7 +130,7 @@ test("inspector 80x24: expanded agents panel is one column with no split rule", 
 	}
 });
 
-test("queue: Enter queues, [edit] restores text, Esc restores queue to input", { timeout: 60_000 }, async () => {
+test("queue: Enter queues, [edit] restores text, Shift+Esc restores queue to input", { timeout: 60_000 }, async () => {
 	const app = bootActivity(120, 36);
 	try {
 		await startActivity(app);
@@ -156,14 +156,14 @@ test("queue: Enter queues, [edit] restores text, Esc restores queue to input", {
 		await app.type("escape me");
 		await app.key("enter");
 		await app.waitForText("[queue] > escape me", 10_000);
-		await app.key("escape");
+		await app.key("shift+escape");
 		const restored = await app.waitFor(
 			(lines) =>
 				lines.some((line) => line.trimStart().startsWith("> escape me")) &&
 				!lines.some((line) => line.includes("[queue] > escape me")),
 			10_000,
 		);
-		assert.ok(restored.some((line) => line.includes("Cancelled")), "Esc cancels the turn before restoring queue");
+		assert.ok(restored.some((line) => line.includes("Cancelled")), "Shift+Esc cancels the turn before restoring queue");
 	} finally {
 		await app.close();
 	}

@@ -1,12 +1,13 @@
 /**
  * OmpRpcBackend: omp --mode rpc-ui по JSONL (protocol v2).
- * Контракт сверен с docs/rpc.md omp 19.4.0 (pin: package.json#ompVersion).
+ * Контракт сверен с docs/rpc.md omp 19.6.1 (pin: package.json#ompVersion).
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { BackendEvent, JobInfo, SessionState, SubagentInfo } from "../state/types.ts";
+import { normalizeGoalState } from "../state/goal.ts";
 import { ThinkTagParser, truncateToolOutput } from "../features/resilience/index.ts";
 import type { RpcWatchdog } from "../features/resilience/index.ts";
 import type { Backend } from "./types.ts";
@@ -42,6 +43,13 @@ function firstString(...values: unknown[]): string | undefined {
 		if (typeof value === "string" && value.trim()) return value;
 	}
 	return undefined;
+}
+
+/** No-op сообщения компакции, которые omp возвращает как RPC-ошибку. */
+export function isCompactionNoOpMessage(message: string): boolean {
+	return /nothing to compact|already compacted|nothing to shake|does not take focus instructions|conversation is changing;.*cannot compact/i.test(
+		message,
+	);
 }
 
 /**
@@ -193,12 +201,15 @@ export class OmpRpcBackend implements Backend {
 	private costTotal = 0;
 	private autoCompaction?: boolean;
 	private compactionId?: string;
+	private compactionMethod?: string;
 	private thinkingLevel?: string;
 	private modelId?: string;
 	private mcpServers = 0;
 	private supportsExclude = false;
 	/** Желаемое состояние plan mode: переживает рестарт и применяется на ready. */
 	private planModeDesired = false;
+	/** Желаемое состояние vibe mode: переживает рестарт и применяется на ready. */
+	private vibeModeDesired = false;
 	/** Кольцевой лог/watchdog: ставится снаружи до start(). */
 	watchdog?: RpcWatchdog;
 	/** Файл текущей сессии из get_state — для рестарта на той же сессии. */
@@ -225,7 +236,11 @@ export class OmpRpcBackend implements Backend {
 	private sessionName?: string;
 	private sessionId?: string;
 	private isSettled?: boolean;
+	private isCompacting?: boolean;
+	private planModeEnabled?: boolean;
 	private goalState?: SessionState["goal"];
+	/** Последний итог компакции: подавляет дублирующий notice от error-ответа RPC. */
+	private lastCompactionOutcome?: { skipped?: boolean; aborted?: boolean; at: number };
 	private fastModeEnabled?: boolean;
 	private fastModeActive?: boolean;
 	private slowModeSupported?: boolean;
@@ -242,8 +257,8 @@ export class OmpRpcBackend implements Backend {
 		{ status: JobInfo["status"]; command: string; startedAt: number; output?: string; type?: string; agentId?: string }
 	>();
 	private readonly promptPending = new Map<string, { resolve: (data: Frame) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }>();
-	/** id локальных `/plan on|off`: их prompt_result не должен сбрасывать текущий ход. */
-	private readonly planPromptIds = new Set<string>();
+	/** id локальных `/plan` и `/vibe`: их prompt_result не должен сбрасывать текущий ход. */
+	private readonly modePromptIds = new Set<string>();
 	/** Команда `resume` (авто-перегенерация после stall): ждём ответа по id. */
 	private readonly resumePending = new Map<string, { resolve: () => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }>();
 	/** Подавляем stopReason:"aborted" от внутреннего abort внутри omp resume. */
@@ -361,28 +376,40 @@ export class OmpRpcBackend implements Backend {
 	setPlanMode(enabled: boolean): Promise<void> {
 		this.planModeDesired = enabled;
 		if (!this.readyReceived) return Promise.resolve();
-		return this.syncPlanMode(enabled);
+		return this.syncModeCommand("plan", enabled);
 	}
 
-	private syncPlanMode(enabled: boolean): Promise<void> {
-		const id = this.nextId("plan");
-		this.planPromptIds.add(id);
+	/** Включить/выключить vibe mode через локальную команду расширения `/vibe`. */
+	setVibeMode(enabled: boolean): Promise<void> {
+		this.vibeModeDesired = enabled;
+		if (!this.readyReceived) return Promise.resolve();
+		return this.syncModeCommand("vibe", enabled);
+	}
+
+	private syncModeCommand(mode: "plan" | "vibe", enabled: boolean): Promise<void> {
+		const id = this.nextId(mode);
+		this.modePromptIds.add(id);
 		return new Promise((resolve, reject) => {
 			const timer = setTimeout(() => {
 				if (!this.promptPending.delete(id)) return;
-				this.planPromptIds.delete(id);
-				reject(new Error("plan mode timeout"));
+				this.modePromptIds.delete(id);
+				reject(new Error(`${mode} mode timeout`));
 			}, 10_000);
 			timer.unref?.();
 			this.promptPending.set(id, {
-				resolve: () => resolve(),
+				resolve: () => {
+					// Нативный plan mode меняет состояние уже после ответа `/plan`;
+					// просим get_state, чтобы UI получил настоящий planModeEnabled.
+					this.send({ type: "get_state", id: this.nextId("state") });
+					resolve();
+				},
 				reject: (error) => {
-					this.planPromptIds.delete(id);
+					this.modePromptIds.delete(id);
 					reject(error);
 				},
 				timer,
 			});
-			this.send({ type: "prompt", message: `/plan ${enabled ? "on" : "off"}`, id });
+			this.send({ type: "prompt", message: `/${mode} ${enabled ? "on" : "off"}`, id });
 		});
 	}
 
@@ -658,8 +685,13 @@ export class OmpRpcBackend implements Backend {
 				this.send({ type: "get_available_commands", id: this.nextId("commands") });
 				this.send({ type: "get_state", id: this.nextId("state") });
 				if (this.planModeDesired) {
-					void this.syncPlanMode(true).catch((error: unknown) => {
+					void this.syncModeCommand("plan", true).catch((error: unknown) => {
 						this.options.log?.(`plan mode sync failed: ${error instanceof Error ? error.message : String(error)}`);
+					});
+				}
+				if (this.vibeModeDesired) {
+					void this.syncModeCommand("vibe", true).catch((error: unknown) => {
+						this.options.log?.(`vibe mode sync failed: ${error instanceof Error ? error.message : String(error)}`);
 					});
 				}
 				return;
@@ -872,7 +904,17 @@ export class OmpRpcBackend implements Backend {
 			}
 			case "prompt_result": {
 				const id = typeof frame.id === "string" ? frame.id : undefined;
-				if (id && this.planPromptIds.delete(id)) return;
+				if (id && this.modePromptIds.delete(id)) {
+					// Локальная `/plan`/`/vibe` обработана: дожидаемся prompt_result,
+					// чтобы extension успел применить toolset до следующего prompt.
+					const pending = this.promptPending.get(id);
+					if (pending) {
+						this.promptPending.delete(id);
+						if (pending.timer) clearTimeout(pending.timer);
+						pending.resolve({ type: "response", id, command: "prompt", success: true, data: {} });
+					}
+					return;
+				}
 				const agentInvoked = frame.agentInvoked === true;
 				// Локальная команда не запускает агента: не оставляем ложный
 				// старт хода до следующего prompt.
@@ -941,15 +983,7 @@ export class OmpRpcBackend implements Backend {
 				return;
 			}
 			case "goal_updated": {
-				const goal = frame.goal && typeof frame.goal === "object" ? (frame.goal as Frame) : null;
-				this.goalState = goal
-					? {
-						objective: firstString(goal.objective, goal.title),
-						state: firstString(goal.state, frame.state),
-						tokenBudget: firstNumber(goal.tokenBudget, goal.token_budget),
-						tokensUsed: firstNumber(goal.tokensUsed, goal.tokens_used),
-					}
-					: null;
+				this.goalState = normalizeGoalState(frame.goal, frame.state);
 				this.publishState();
 				return;
 			}
@@ -967,7 +1001,12 @@ export class OmpRpcBackend implements Backend {
 			case "notice":
 				this.emit({
 					type: "notice",
-					level: frame.level === "error" ? "error" : frame.level === "warn" ? "warn" : "info",
+					level:
+						frame.level === "error"
+							? "error"
+							: frame.level === "warn" || frame.level === "warning"
+								? "warn"
+								: "info",
 					text: String(frame.message ?? ""),
 				});
 				return;
@@ -1114,10 +1153,13 @@ export class OmpRpcBackend implements Backend {
 	private beginCompaction(mode: "manual" | "auto", frame: Frame): void {
 		const id = this.compactionId ?? this.nextId("compact");
 		this.compactionId = id;
+		const method = typeof frame.mode === "string" && frame.mode ? frame.mode : undefined;
+		if (method) this.compactionMethod = method;
 		this.emit({
 			type: "compaction_start",
 			id,
 			mode,
+			...(method ? { method } : {}),
 			...(typeof frame.reason === "string" ? { reason: frame.reason } : {}),
 			...(typeof frame.action === "string" ? { action: frame.action } : {}),
 			at: Date.now(),
@@ -1128,16 +1170,24 @@ export class OmpRpcBackend implements Backend {
 	private endCompaction(mode: "manual" | "auto", frame: Frame): void {
 		const id = this.compactionId ?? this.nextId("compact");
 		this.compactionId = undefined;
+		const method = this.compactionMethod;
+		this.compactionMethod = undefined;
 		const parsed = parseCompactionResult(frame.result);
-		const skipped = frame.skipped === true || /nothing to compact/i.test(String(frame.errorMessage ?? ""));
+		const aborted = frame.aborted === true;
+		const errorMessage = typeof frame.errorMessage === "string" ? frame.errorMessage : "";
+		const skipped = frame.skipped === true || (!aborted && isCompactionNoOpMessage(errorMessage));
+		this.lastCompactionOutcome = { skipped, aborted, at: Date.now() };
 		this.emit({
 			type: "compaction_end",
 			id,
 			mode,
 			...parsed,
-			...(frame.aborted === true ? { aborted: true } : {}),
+			...(aborted ? { aborted: true } : {}),
 			...(skipped ? { skipped: true } : {}),
-			...(!skipped && typeof frame.errorMessage === "string" && frame.errorMessage ? { error: frame.errorMessage } : {}),
+			// При отмене omp тоже присылает errorMessage ("Compaction cancelled"):
+			// это не ошибка, а aborted-исход.
+			...(!aborted && !skipped && errorMessage ? { error: errorMessage } : {}),
+			...(method ? { method } : {}),
 			at: Date.now(),
 		});
 		this.send({ type: "get_state", id: this.nextId("state") });
@@ -1187,16 +1237,12 @@ export class OmpRpcBackend implements Backend {
 		else if (data.sessionName === null) this.sessionName = undefined;
 		if (typeof data.sessionId === "string") this.sessionId = data.sessionId;
 		if (typeof data.isSettled === "boolean") this.isSettled = data.isSettled;
-		if (data.goal && typeof data.goal === "object") {
-			const goal = data.goal as Frame;
-			this.goalState = {
-				objective: firstString(goal.objective, goal.title),
-				state: firstString(goal.state),
-				tokenBudget: firstNumber(goal.tokenBudget, goal.token_budget),
-				tokensUsed: firstNumber(goal.tokensUsed, goal.tokens_used),
-			};
-		} else if (data.goal === null) {
-			this.goalState = null;
+		if (typeof data.isCompacting === "boolean") this.isCompacting = data.isCompacting;
+		if (typeof data.planModeEnabled === "boolean") this.planModeEnabled = data.planModeEnabled;
+		if (data.goal === null) this.goalState = null;
+		else {
+			const goal = normalizeGoalState(data.goal);
+			if (goal !== undefined) this.goalState = goal;
 		}
 		if (typeof data.fastModeEnabled === "boolean") this.fastModeEnabled = data.fastModeEnabled;
 		if (typeof data.fastModeActive === "boolean") this.fastModeActive = data.fastModeActive;
@@ -1258,6 +1304,8 @@ export class OmpRpcBackend implements Backend {
 				sessionName: this.sessionName,
 				sessionId: this.sessionId,
 				isSettled: this.isSettled,
+				isCompacting: this.isCompacting,
+				planModeEnabled: this.planModeEnabled,
 				goal: this.goalState,
 				fastModeEnabled: this.fastModeEnabled,
 				fastModeActive: this.fastModeActive,
@@ -1661,12 +1709,15 @@ export class OmpRpcBackend implements Backend {
 				this.queuePending.delete(id);
 				queue({ steering: [], followUp: [] });
 			}
-			// «Nothing to compact» — это не ошибка, а пропуск: UI уже получает
-			// compaction_end со skipped и не должен показывать красный failed.
-			if (
-				command !== "set_event_filter" &&
-				!(command === "compact" && /nothing to compact/i.test(message))
-			) {
+			// No-op/отмена компакции — не ошибка: UI уже получает compaction_end
+			// со skipped/aborted и не должен показывать красный failed/notice.
+			const recentCompaction = this.lastCompactionOutcome && Date.now() - this.lastCompactionOutcome.at < 10_000
+				? this.lastCompactionOutcome
+				: undefined;
+			const suppressCompactionNotice =
+				command === "compact" &&
+				(isCompactionNoOpMessage(message) || recentCompaction?.skipped === true || recentCompaction?.aborted === true);
+			if (command !== "set_event_filter" && !suppressCompactionNotice) {
 				this.emit({ type: "notice", level: "error", text: `${command}: ${message}` });
 			}
 			return;
@@ -1680,9 +1731,15 @@ export class OmpRpcBackend implements Backend {
 			pendingResume.resolve();
 			return;
 		}
-		const pendingPrompt = this.promptPending.get(String(frame.id ?? ""));
+		const pendingPromptId = String(frame.id ?? "");
+		if (this.modePromptIds.has(pendingPromptId)) {
+			// Ранний success response команды `/plan`/`/vibe`: результат ещё
+			// не применён; ждём prompt_result.
+			return;
+		}
+		const pendingPrompt = this.promptPending.get(pendingPromptId);
 		if (pendingPrompt) {
-			this.promptPending.delete(String(frame.id ?? ""));
+			this.promptPending.delete(pendingPromptId);
 			if (pendingPrompt.timer) clearTimeout(pendingPrompt.timer);
 			pendingPrompt.resolve(data);
 			return;

@@ -106,6 +106,8 @@ export function normalizeUiRequest(frame: RpcFrame): ExtensionUiRequest | null {
 	if (typeof frame.url === "string") request.url = frame.url;
 	if (typeof frame.targetId === "string") request.targetId = frame.targetId;
 	if (typeof frame.html === "string") request.html = frame.html;
+	if (typeof frame.approval === "boolean") request.approval = frame.approval;
+	if (typeof frame.planFilePath === "string") request.planFilePath = frame.planFilePath;
 	const questions = normalizeAskQuestions(frame.questions);
 	if (questions.length > 0) request.questions = questions;
 	return request;

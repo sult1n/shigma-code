@@ -83,10 +83,15 @@ test("history: compaction в .jsonl не удаляет сообщения до 
 		writeFileSync(path, `${lines.join("\n")}\n`);
 		const disk = readSessionMessages(path);
 		assert.equal(disk.compactions, 1);
-		assert.equal(disk.messages.length, 4);
+		assert.equal(disk.messages.length, 5);
 		const blocks = blocksFromHistory(disk.messages);
 		const users = blocks.filter((block) => block.kind === "user").map((block) => (block.kind === "user" ? block.text : ""));
 		assert.deepEqual(users, ["before compaction", "after compaction"]);
+		const compact = blocks.find((block) => block.kind === "tool" && block.name === "compact");
+		assert.ok(compact && compact.kind === "tool");
+		assert.equal(compact.output, "earlier turns archived");
+		assert.ok(compact.details && typeof compact.details === "object" && "summary" in compact.details);
+		assert.equal(compact.details.summary, "earlier turns archived");
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

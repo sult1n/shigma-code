@@ -1,7 +1,7 @@
 import type { KeyBinding } from "@opentui/core";
 
 /** Слэш-команды, после автодополнения которых ожидается аргумент. */
-export const ARGUMENT_COMMANDS = new Set(["thinking", "theme", "compact", "find"]);
+export const ARGUMENT_COMMANDS = new Set(["thinking", "theme", "compact", "find", "goal", "btw"]);
 
 /**
  * Добавляет пробел после команды, если это одна из команд с аргументом

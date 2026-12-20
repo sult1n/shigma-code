@@ -14,6 +14,7 @@ import {
 } from "@opentui/core";
 import type { Block, UiState } from "../state/types.ts";
 import { contextBar, contextBarTone, contextPercent, formatCwd, formatTokens } from "../state/metrics.ts";
+import { goalIndicator } from "../state/goal.ts";
 import { isRealBackgroundJob } from "../format/dock.ts";
 import { AutocompleteController } from "../features/management/services/autocomplete.ts";
 import { AutocompletePopup } from "../features/management/ui/autocomplete-popup.ts";
@@ -207,12 +208,14 @@ export class App {
 		followUp: [],
 	};
 	private planMode = false;
+	private vibeMode = false;
 	/** Следующий submit должен уйти как steer (Alt/Ctrl+Enter). */
 	private nextSubmitSteer = false;
 	private readonly info: AppInfo;
 	private readonly handlers: AppHandlers;
 	private cwd: string;
 	private animationSpeed = DEFAULT_ANIMATION_SPEED;
+	private cancelKeyHint = "shift+esc";
 	private animationTick = 0;
 	private animationTimer?: ReturnType<typeof setTimeout>;
 	private animationTimerDelay = 0;
@@ -1062,6 +1065,21 @@ export class App {
 		this.renderStatus();
 	}
 
+	setVibeMode(enabled: boolean): void {
+		if (this.vibeMode === enabled) return;
+		this.vibeMode = enabled;
+		this.renderStatus();
+	}
+
+	setCancelKeyHint(hint: string): void {
+		const next = hint.trim() || "shift+esc";
+		if (next === this.cancelKeyHint) return;
+		this.cancelKeyHint = next;
+		this.generationRenderKey = "";
+		if (this.generation) this.renderGeneration(Date.now(), false);
+		if (this.stateValue.blocks.length > 0) this.renderTranscript();
+	}
+
 	/** Живая скорость анимаций 0.20–2.00 (1.00x = 50ms, 0.60x ≈ 83ms). */
 	setAnimationSpeed(speed: number): void {
 		const next = normalizeAnimationSpeed(speed);
@@ -1071,7 +1089,7 @@ export class App {
 		this.syncAnimationLoop();
 	}
 
-	/** Плавная --warn-вспышка верхней линии композера при отмене по Esc. */
+	/** Плавная --warn-вспышка верхней линии композера при отмене активного хода. */
 	flashComposerRule(): void {
 		if (this.composerFlashTimer) {
 			clearTimeout(this.composerFlashTimer);
@@ -1386,12 +1404,13 @@ export class App {
 			tokens: status.tokens,
 			retry: status.retry,
 			stalledMs: status.stalledMs,
+			cancelHint: this.cancelKeyHint,
 		});
 		const lineLength = segments.reduce((sum, segment) => sum + segment.text.length, 0);
 		const width = Math.max(1, this.renderer.width - 2);
 		const padded = Math.max(0, width - lineLength);
 		const warn = status.stalledMs !== undefined;
-		const key = `${warn ? 1 : 0}:${width}:${segments.map((segment) => `${segment.role}:${segment.text}`).join("\u0000")}`;
+		const key = `${warn ? 1 : 0}:${width}:${this.cancelKeyHint}:${segments.map((segment) => `${segment.role}:${segment.text}`).join("\u0000")}`;
 		// setGeneration приходит на каждый стриминговый чанк; без этого кэша
 		// одинаковые кадры переписывали бы TextRenderable и рендерили лишний раз.
 		if (key === this.generationRenderKey) return;
@@ -2288,6 +2307,10 @@ export class App {
 		const branch = session.branch;
 		const mcpText = `MCP: ${session.mcpServers ?? 0} servers`;
 		const plan = this.planMode;
+		const vibe = this.vibeMode;
+		const goal = goalIndicator(session.goal);
+		const goalFg =
+			goal?.tone === "warn" ? t.warn : goal?.tone === "success" ? t.success : goal?.tone === "dim" ? t.dim : t.accent;
 		const hints2: Array<{ text: string; fg: string }> = [
 			{ text: " | ", fg: t.dim },
 			{ text: "ctrl+o ctrl+t ctrl+f ctrl+h", fg: t.dim },
@@ -2296,13 +2319,14 @@ export class App {
 		const widthOf = (parts: readonly { text: string }[]) => parts.reduce((sum, part) => sum + part.text.length, 0);
 		const buildLine2 = (
 			pathWidth: number | undefined,
-			options: { branch: boolean; mcp: boolean; plan: boolean },
+			options: { branch: boolean; mcp: boolean; plan: boolean; vibe: boolean },
 		): Array<{ text: string; fg: string }> => {
 			const parts: Array<{ text: string; fg: string }> = [
 				{ text: formatCwd(cwd, pathWidth === undefined ? {} : { width: pathWidth }), fg: t.muted },
 			];
 			if (options.branch && branch) parts.push({ text: " | ", fg: t.dim }, { text: branch, fg: t.muted });
 			if (options.mcp) parts.push({ text: " | ", fg: t.dim }, { text: mcpText, fg: t.muted });
+			if (goal) parts.push({ text: " | ", fg: t.dim }, { text: goal.label, fg: goalFg });
 			if (this.rpcState && this.rpcState.status === "disconnected") {
 				parts.push(
 					{ text: " | ", fg: t.dim },
@@ -2312,16 +2336,17 @@ export class App {
 				);
 			}
 			if (options.plan) parts.push({ text: " | ", fg: t.dim }, { text: ">> plan mode", fg: t.modePlan });
+			if (options.vibe) parts.push({ text: " | ", fg: t.dim }, { text: ">> vibe mode", fg: t.accent });
 			parts.push(...hints2);
 			return parts;
 		};
-		let line2 = buildLine2(undefined, { branch: true, mcp: true, plan });
-		if (widthOf(line2) > width2 && branch) line2 = buildLine2(undefined, { branch: false, mcp: true, plan });
+		let line2 = buildLine2(undefined, { branch: true, mcp: true, plan, vibe });
+		if (widthOf(line2) > width2 && branch) line2 = buildLine2(undefined, { branch: false, mcp: true, plan, vibe });
 		if (widthOf(line2) > width2) {
-			line2 = buildLine2(undefined, { branch: false, mcp: false, plan });
+			line2 = buildLine2(undefined, { branch: false, mcp: false, plan, vibe });
 		}
 		if (widthOf(line2) > width2) {
-			line2 = buildLine2(Math.max(6, width2 - widthOf(hints2)), { branch: false, mcp: false, plan });
+			line2 = buildLine2(Math.max(6, width2 - widthOf(hints2)), { branch: false, mcp: false, plan, vibe });
 		}
 		this.infoLine2.content = styled(line2);
 	}
@@ -2401,6 +2426,7 @@ export class App {
 				toolPulseColor: toolPulseColor(colors, this.animationTick),
 				toolFlashIds: this.toolFlashIds,
 				highlightUserId: this.promptFlashId,
+				cancelHint: this.cancelKeyHint,
 				renderMarkdown: (assistant, text, colors) => {
 					let cache = this.markdownCaches.get(assistant.id);
 					if (!cache) {

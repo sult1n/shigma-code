@@ -3,6 +3,7 @@
  * replaces the whole on-screen transcript with the selected history.
  */
 import type { Block, SessionState, ThinkingBlock, ToolBlock } from "../../../state/types.ts";
+import { normalizeGoalState } from "../../../state/goal.ts";
 import { truncateToolOutput } from "../../resilience/stream-sanitizer.ts";
 import { compactToolDetails } from "../../../state/details.ts";
 
@@ -54,6 +55,30 @@ export function blocksFromHistory(messages: readonly unknown[], context: History
 		const role = typeof message.role === "string" ? message.role : "";
 		const at = timestampOf(message.timestamp, Date.now());
 		const id = `history-${counter++}`;
+
+		if (role === "compactionSummary") {
+			const summary = typeof message.summary === "string" ? message.summary : textOf(message.content);
+			const tokensBefore = Number(message.tokensBefore);
+			const tokensAfter = Number(message.tokensAfter);
+			const method = typeof message.method === "string" ? message.method : undefined;
+			blocks.push({
+				kind: "tool",
+				id,
+				name: "compact",
+				args: { mode: "manual", ...(method ? { method } : {}) },
+				status: "ok",
+				output: truncateToolOutput(summary, { maxLines: 500, maxBytes: 64 * 1024 }).text,
+				details: compactToolDetails({
+					mode: "manual",
+					...(method ? { method } : {}),
+					...(Number.isFinite(tokensBefore) ? { before: tokensBefore, tokensBefore } : {}),
+					...(Number.isFinite(tokensAfter) ? { after: tokensAfter, tokensAfter } : {}),
+					summary,
+				}),
+				expanded: false,
+			});
+			continue;
+		}
 
 		if (role === "user") {
 			const text = textOf(message.content);
@@ -185,21 +210,12 @@ export function sessionStateFromSnapshot(data: unknown, fallbackCwd?: string): S
 	if (typeof snapshot.sessionName === "string") result.sessionName = snapshot.sessionName;
 	if (typeof snapshot.sessionId === "string") result.sessionId = snapshot.sessionId;
 	if (typeof snapshot.isSettled === "boolean") result.isSettled = snapshot.isSettled;
-	if (snapshot.goal && typeof snapshot.goal === "object") {
-		const goal = snapshot.goal as Rec;
-		result.goal = {
-			...(
-				typeof goal.objective === "string"
-					? { objective: goal.objective }
-					: typeof goal.title === "string"
-						? { objective: goal.title }
-						: {}
-			),
-			...(typeof goal.state === "string" ? { state: goal.state } : {}),
-			...(typeof goal.tokenBudget === "number" ? { tokenBudget: goal.tokenBudget } : {}),
-			...(typeof goal.tokensUsed === "number" ? { tokensUsed: goal.tokensUsed } : {}),
-		};
-	} else if (snapshot.goal === null) result.goal = null;
+	if (typeof snapshot.isCompacting === "boolean") result.isCompacting = snapshot.isCompacting;
+	if (typeof snapshot.planModeEnabled === "boolean") result.planModeEnabled = snapshot.planModeEnabled;
+	{
+		const goal = normalizeGoalState(snapshot.goal);
+		if (goal !== undefined) result.goal = goal;
+	}
 	if (typeof snapshot.fastModeEnabled === "boolean") result.fastModeEnabled = snapshot.fastModeEnabled;
 	if (typeof snapshot.fastModeActive === "boolean") result.fastModeActive = snapshot.fastModeActive;
 	if (typeof snapshot.slowModeSupported === "boolean") result.slowModeSupported = snapshot.slowModeSupported;

@@ -21,6 +21,26 @@ const MOCK_FORM_HTML = [
 	"</form>",
 ].join("");
 
+/** Форма для проверки семантики omp: lone checkbox, select без Other, группа с Other-опцией. */
+const MOCK_FORM_BUG_HTML = [
+	"<form>",
+	"<fieldset><legend>Confirm the recovery plan</legend>",
+	'<label><input type="checkbox" name="manual_done" value="yes"> Manual download finished</label>',
+	"</fieldset>",
+	"<fieldset><legend>What is the download status?</legend>",
+	'<label>Status: <select name="status"><option value="downloaded">Downloaded</option><option value="retry">Retry gdown</option></select></label>',
+	"</fieldset>",
+	"<fieldset><legend>Which checks should run?</legend>",
+	'<label><input type="checkbox" name="checks" value="hash"> Verify checksum</label>',
+	'<label><input type="checkbox" name="checks" value="smoke" checked> Run smoke test</label>',
+	"</fieldset>",
+	"<fieldset><legend>Where is the checkpoint?</legend>",
+	'<label><input type="radio" name="where" value="local" checked> Local checkpoint</label>',
+	'<label><input type="radio" name="where" value="other"> Other (specify path)</label>',
+	"</fieldset>",
+	"</form>",
+].join("");
+
 /** Тестовые `extension_ui_request` для PTY-сценариев `SHIGMA_MOCK_ASK`. */
 function mockAskFrame(mode: string): Record<string, unknown> | undefined {
 	const single = [
@@ -95,6 +115,8 @@ function mockAskFrame(mode: string): Record<string, unknown> | undefined {
 			return { type: "extension_ui_request", id: "mock-ask-flow", method: "ask", questions: flow };
 		case "form":
 			return { type: "extension_ui_request", id: "mock-ask-form", method: "form", html: MOCK_FORM_HTML };
+		case "form-bug":
+			return { type: "extension_ui_request", id: "mock-ask-form-bug", method: "form", html: MOCK_FORM_BUG_HTML };
 		case "tool":
 			return { type: "extension_ui_request", id: "mock-ask-tool", method: "form", html: MOCK_FORM_HTML };
 		case "select":
@@ -105,6 +127,24 @@ function mockAskFrame(mode: string): Record<string, unknown> | undefined {
 				title: "Pick environment",
 				options: ["development", "staging", "production"],
 				optionDetails: [{ description: "local" }, { description: "pre-production" }, { description: "live" }],
+			};
+		case "approval":
+			return {
+				type: "extension_ui_request",
+				id: "mock-plan-approval",
+				method: "select",
+				approval: true,
+				planFilePath: "/tmp/live-plan-work/PLAN.md",
+				title: [
+					'Approve plan "Refactor auth" and start implementation?',
+					"",
+					"# Plan",
+					"1. Read the session store",
+					"2. Switch plan mode to native omp",
+					"…",
+				].join("\n"),
+				options: ["Approve and execute", "Refine plan"],
+				initialIndex: 1,
 			};
 		case "confirm":
 			return { type: "extension_ui_request", id: "mock-confirm", method: "confirm", title: "Deploy now?", message: "Start the deployment?" };
@@ -901,6 +941,8 @@ export class MockBackend implements Backend {
 	private streaming = false;
 	private turnCounter = 0;
 	private lastPrompt = "";
+	/** Сколько первых `resume` промолчать (тест бесконечных stall-ретраев). */
+	private stallResumeCount = 0;
 
 	start(): void {
 		this.started = true;
@@ -919,6 +961,7 @@ export class MockBackend implements Backend {
 		if (!this.started) this.start();
 		if (text.trim()) this.lastPrompt = text.trim();
 		this.aborted = false;
+		this.stallResumeCount = 0;
 		this.streaming = true;
 		this.clearTimers();
 		const steps =
@@ -1019,11 +1062,12 @@ export class MockBackend implements Backend {
 	abort(): void {
 		this.aborted = true;
 		this.streaming = false;
+		this.stallResumeCount = 0;
 		this.clearTimers();
 		const id = this.compactingId;
 		this.compactingId = undefined;
 		if (id) {
-			this.emit({ type: "compaction_end", id, mode: "manual", aborted: true, error: "cancelled", at: Date.now() });
+			this.emit({ type: "compaction_end", id, mode: "manual", aborted: true, at: Date.now() });
 		}
 	}
 
@@ -1032,6 +1076,11 @@ export class MockBackend implements Backend {
 		this.clearTimers();
 		this.aborted = false;
 		this.streaming = true;
+		this.stallResumeCount += 1;
+		const silentAttempts = Number(process.env.SHIGMA_MOCK_STALL_SILENT_ATTEMPTS ?? "0");
+		if (Number.isFinite(silentAttempts) && this.stallResumeCount <= silentAttempts) {
+			return Promise.resolve();
+		}
 		const base = Date.now();
 		const answer = `Regenerated response${this.lastPrompt ? ` for: ${this.lastPrompt}` : ""}.`;
 		const emitAfter = (delay: number, event: BackendEvent): void => {
@@ -1097,6 +1146,89 @@ export class MockBackend implements Backend {
 			contextWindow: 128_000,
 		};
 		let compactCounter = 0;
+		type MockGoal = {
+			id: string;
+			objective: string;
+			status: string;
+			tokenBudget?: number;
+			tokensUsed: number;
+			timeUsedSeconds: number;
+			createdAt: number;
+			updatedAt: number;
+		};
+		type MockGoalState = { enabled: boolean; mode: string; goal: MockGoal };
+		type MockBtwTurn = {
+			question: string;
+			answer: string;
+			status: string;
+			createdAt: number;
+			updatedAt: number;
+			error?: string;
+		};
+		type MockBtwRecord = MockBtwTurn & { id: string; leafId: null; followUps?: MockBtwTurn[] };
+		let mockGoalState: MockGoalState | undefined;
+		let mockGoalCounter = 0;
+		const mockBtwRecords: MockBtwRecord[] = [];
+		let mockBtwCounter = 0;
+		const cloneFrame = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+		const goalResult = () => ({
+			goal: mockGoalState?.goal ?? null,
+			state: mockGoalState ?? null,
+		});
+		const publishGoal = (): void => {
+			const goal = mockGoalState?.goal;
+			backend.emit({
+				type: "state_update",
+				state: {
+					goal:
+						goal && mockGoalState
+							? {
+									objective: goal.objective,
+									status: goal.status,
+									state: goal.status,
+									enabled: mockGoalState.enabled,
+									mode: mockGoalState.mode,
+									tokenBudget: goal.tokenBudget,
+									tokensUsed: goal.tokensUsed,
+									timeUsedSeconds: goal.timeUsedSeconds,
+								}
+							: null,
+				},
+			});
+		};
+		const emitGoalUpdated = (): void => {
+			emit({ type: "goal_updated", ...goalResult() });
+			publishGoal();
+		};
+		const btwLatestTurn = (record: MockBtwRecord): MockBtwTurn => record.followUps?.at(-1) ?? record;
+		const emitBtwRecord = (record: MockBtwRecord): void => {
+			emit({ type: "btw_record", record: cloneFrame(record) });
+		};
+		const findRunningBtw = (): MockBtwRecord | undefined =>
+			mockBtwRecords.find((record) => btwLatestTurn(record).status === "running");
+		const runMockBtw = (record: MockBtwRecord, turn: MockBtwTurn): void => {
+			const chunks = [
+				`Side answer about "${turn.question}".\n\n`,
+				"This is an offline mock /btw reply: it does not touch the main conversation. ",
+				"Use `f` to follow up, `c` to copy, and Esc to close.",
+			];
+			let index = 0;
+			const tick = (): void => {
+				if (turn.status !== "running") return;
+				const chunk = chunks[index++];
+				if (chunk === undefined) {
+					turn.status = "complete";
+					turn.updatedAt = Date.now();
+					emitBtwRecord(record);
+					return;
+				}
+				turn.answer += chunk;
+				turn.updatedAt = Date.now();
+				emit({ type: "btw_delta", recordId: record.id, delta: chunk });
+				setTimeout(tick, 60);
+			};
+			setTimeout(tick, 90);
+		};
 		const emit = (frame: Record<string, unknown>) => {
 			for (const listener of listeners) listener(frame);
 		};
@@ -1195,6 +1327,7 @@ export class MockBackend implements Backend {
 						sessionFile: fresh
 							? "/tmp/mock-new-session.jsonl"
 							: (process.env.SHIGMA_MOCK_SESSION_FILE ?? "/tmp/mock-demo-session.jsonl"),
+						goal: mockGoalState ? cloneFrame(mockGoalState) : null,
 					});
 					return;
 				case "get_messages": {
@@ -1394,6 +1527,144 @@ export class MockBackend implements Backend {
 					reply({ promoted: true });
 					return;
 				}
+				case "goal": {
+					const op = String(command.op ?? "get");
+					if (op === "get") {
+						reply(goalResult());
+						return;
+					}
+					if (op === "create") {
+						const objective = String(command.objective ?? "").trim();
+						if (!objective) {
+							replyError("objective is required when op=create", "goal");
+							return;
+						}
+						if (mockGoalState?.enabled) {
+							replyError("A goal is already active. Drop it before creating another.", "goal_active");
+							return;
+						}
+						if (mockGoalState?.goal.status === "paused") {
+							replyError("Resume or drop the paused goal before creating another.", "goal_paused");
+							return;
+						}
+						const tokenBudget =
+							typeof command.token_budget === "number" && Number.isInteger(command.token_budget) && command.token_budget > 0
+								? command.token_budget
+								: undefined;
+						const now = Date.now();
+						mockGoalState = {
+							enabled: true,
+							mode: "active",
+							goal: {
+								id: `goal-${++mockGoalCounter}`,
+								objective,
+								status: "active",
+								...(tokenBudget !== undefined ? { tokenBudget } : {}),
+								tokensUsed: 0,
+								timeUsedSeconds: 0,
+								createdAt: now,
+								updatedAt: now,
+							},
+						};
+						reply(goalResult());
+						emitGoalUpdated();
+						return;
+					}
+					if (op === "pause") {
+						if (mockGoalState?.goal) {
+							mockGoalState.enabled = false;
+							mockGoalState.goal.status = "paused";
+							mockGoalState.goal.updatedAt = Date.now();
+						}
+						reply(goalResult());
+						emitGoalUpdated();
+						return;
+					}
+					if (op === "resume") {
+						if (!mockGoalState?.goal || mockGoalState.goal.status !== "paused") {
+							replyError("No paused goal to resume.", "goal_paused");
+							return;
+						}
+						mockGoalState.enabled = true;
+						mockGoalState.mode = "active";
+						mockGoalState.goal.status = "active";
+						mockGoalState.goal.updatedAt = Date.now();
+						reply(goalResult());
+						emitGoalUpdated();
+						return;
+					}
+					if (op === "drop") {
+						if (mockGoalState?.goal) {
+							mockGoalState = undefined;
+							reply({ goal: null, state: null });
+							emitGoalUpdated();
+							return;
+						}
+						reply({ goal: null, state: null });
+						return;
+					}
+					replyError(`Unknown goal op: ${op}`, "goal_op");
+					return;
+				}
+				case "btw": {
+					const question = String(command.question ?? "").trim();
+					if (!question) {
+						replyError("btw requires a non-empty question", "btw");
+						return;
+					}
+					if (findRunningBtw()) {
+						replyError("A /btw question is still running; cancel it first", "btw_busy");
+						return;
+					}
+					const now = Date.now();
+					const recordId = typeof command.recordId === "string" ? command.recordId : undefined;
+					let record: MockBtwRecord;
+					let turn: MockBtwTurn;
+					if (recordId !== undefined) {
+						const index = mockBtwRecords.findIndex((entry) => entry.id === recordId);
+						if (index < 0) {
+							replyError(`Unknown /btw topic: ${recordId}`, "btw_topic");
+							return;
+						}
+						const previous = mockBtwRecords[index]!;
+						turn = { question, answer: "", status: "running", createdAt: now, updatedAt: now };
+						record = { ...previous, followUps: [...(previous.followUps ?? []), turn] };
+						mockBtwRecords[index] = record;
+					} else {
+						turn = { question, answer: "", status: "running", createdAt: now, updatedAt: now };
+						record = { ...turn, id: `btw-${++mockBtwCounter}`, leafId: null };
+						// Новый топик хранит первый ход в собственных полях record, а не в followUps.
+						turn = record;
+						mockBtwRecords.push(record);
+					}
+					emitBtwRecord(record);
+					reply({ record: cloneFrame(record) });
+					runMockBtw(record, turn);
+					return;
+				}
+				case "btw_cancel": {
+					const recordId = typeof command.recordId === "string" ? command.recordId : undefined;
+					const record = findRunningBtw();
+					if (!record || (recordId !== undefined && record.id !== recordId)) {
+						reply({ cancelled: false });
+						return;
+					}
+					const turn = btwLatestTurn(record);
+					turn.status = "cancelled";
+					turn.updatedAt = Date.now();
+					emitBtwRecord(record);
+					reply({ cancelled: true });
+					return;
+				}
+				case "get_btw_history":
+					reply({
+						records: cloneFrame(
+							[...mockBtwRecords].sort(
+								(a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0) || b.id.localeCompare(a.id),
+							),
+						),
+					});
+					return;
 				default:
 					reply({});
 			}

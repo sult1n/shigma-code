@@ -21,9 +21,9 @@ test("PTY stall watchdog: Thinking без тулзов -> Stalled -> auto-пер
 		await app.waitForText("MCP:", 15_000);
 		await app.writeRaw("stall now\r");
 		const stalled = await app.waitForText("Stalled (no tokens for", 10_000);
-		assert.ok(stalled.some((line) => /Stalled \(no tokens for \d+s\) · esc to cancel/.test(line)), stalled.join("\n"));
-		const retrying = await app.waitForText("Retrying (1/3)", 10_000);
-		assert.match(retrying.join("\n"), /Retrying \(1\/3\) · stream stalled/);
+		assert.ok(stalled.some((line) => /Stalled \(no tokens for \d+s\) · shift\+esc to cancel/.test(line)), stalled.join("\n"));
+		const retrying = await app.waitForText("Retrying (1/∞)", 10_000);
+		assert.match(retrying.join("\n"), /Retrying \(1\/∞\) · stream stalled/);
 		const screen = await app.waitFor(
 			(lines) => lines.some((line) => line.includes("Regenerated response for: stall now.")) && !lines.some((line) => line.includes("esc to cancel")),
 			10_000,
@@ -68,5 +68,63 @@ test("PTY stall watchdog: активные bash/wait тулы не считаю�
 		} finally {
 			await app.close();
 		}
+	}
+});
+
+test("PTY stall watchdog: больше 3 попыток подряд, без терминальной ошибки", { timeout: 40_000 }, async () => {
+	const app = startPty({
+		cols: 120,
+		rows: 36,
+		cwd: CWD,
+		delayScale: 0.1,
+		extraEnv: {
+			SHIGMA_MOCK_STALL: "1",
+			SHIGMA_MOCK_STALL_SILENT_ATTEMPTS: "4",
+			SHIGMA_STREAM_STALL_WARN_MS: "120",
+			SHIGMA_STREAM_STALL_ABORT_MS: "260",
+		},
+	});
+	try {
+		await app.waitForText("MCP:", 15_000);
+		await app.writeRaw("stall many\r");
+		await app.waitForText("Retrying (1/∞)", 10_000);
+		await app.waitForText("Retrying (4/∞)", 15_000);
+		const screen = await app.waitFor(
+			(lines) => lines.some((line) => line.includes("Regenerated response for: stall many.")) && !lines.some((line) => line.includes("to cancel")),
+			15_000,
+		);
+		const text = screen.join("\n");
+		assert.ok(!text.includes("Error: Stream stalled"), text);
+	} finally {
+		await app.close();
+	}
+});
+
+test("PTY stall watchdog: бесконечные ретраи прерывает только пользователь", { timeout: 40_000 }, async () => {
+	const app = startPty({
+		cols: 120,
+		rows: 36,
+		cwd: CWD,
+		delayScale: 0.1,
+		extraEnv: {
+			SHIGMA_MOCK_STALL: "1",
+			SHIGMA_MOCK_STALL_SILENT_ATTEMPTS: "999",
+			SHIGMA_STREAM_STALL_WARN_MS: "120",
+			SHIGMA_STREAM_STALL_ABORT_MS: "260",
+		},
+	});
+	try {
+		await app.waitForText("MCP:", 15_000);
+		await app.writeRaw("stall forever\r");
+		await app.waitForText("Retrying (2/∞)", 15_000);
+		await app.key("shift+escape");
+		const screen = await app.waitFor(
+			(lines) => lines.some((line) => line.includes("Cancelled")) && !lines.some((line) => line.includes("to cancel")),
+			10_000,
+		);
+		const text = screen.join("\n");
+		assert.ok(!text.includes("Error: Stream stalled"), text);
+	} finally {
+		await app.close();
 	}
 });

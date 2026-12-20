@@ -58,6 +58,8 @@ const KEY_SEQUENCES: Record<string, string> = {
 	return: "\r",
 	escape: "\x1b",
 	esc: "\x1b",
+	"shift+escape": "\x1b[27;2u",
+	"shift+esc": "\x1b[27;2u",
 	tab: "\t",
 	"shift+tab": "\x1b[Z",
 	"ctrl+c": "\x03",

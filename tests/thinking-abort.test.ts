@@ -27,7 +27,7 @@ test("PTY: abort останавливает таймер Thinking в превь�
 		const first = await app.waitFor((lines) => Boolean(thinkingDuration(lines)));
 		const before = thinkingDuration(first);
 		assert.ok(before, "до abort таймер отображается");
-		await app.key("escape");
+		await app.key("shift+escape");
 		// Дать UI применить abort и зафиксировать durationMs.
 		await sleep(400);
 		// Если ход успел завершиться, Thinking спрятан в свёрнутой серии шагов.

@@ -253,6 +253,20 @@ export function readSessionMessages(path: string, maxBytes = Number.POSITIVE_INF
 		}
 		if (record.type === "compaction") {
 			compactions += 1;
+			// Маркер компакции в ленте: старые сообщения остаются, но видно,
+			// где контекст был переписан (omp хранит summary в этой записи).
+			const summary = typeof record.summary === "string" ? record.summary : "";
+			if (summary) {
+				messages.push({
+					role: "compactionSummary",
+					summary,
+					...(typeof record.tokensBefore === "number" ? { tokensBefore: record.tokensBefore } : {}),
+					...(typeof record.tokensAfter === "number" ? { tokensAfter: record.tokensAfter } : {}),
+					...(typeof record.method === "string" ? { method: record.method } : {}),
+					slug: record.id,
+					timestamp: record.timestamp,
+				});
+			}
 			continue;
 		}
 		if (record.type !== "message") continue;

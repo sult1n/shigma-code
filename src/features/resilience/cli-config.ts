@@ -143,6 +143,8 @@ export type ShigmaConfig = {
 	dockExpanded: boolean;
 	keepMenusOpen: boolean;
 	collapseLongTurns: boolean;
+	/** `true` — обычный Esc отменяет генерацию; `false` — только Shift+Esc. */
+	cancelWithEsc: boolean;
 };
 
 export const DEFAULT_CONFIG: ShigmaConfig = {
@@ -153,6 +155,7 @@ export const DEFAULT_CONFIG: ShigmaConfig = {
 	dockExpanded: false,
 	keepMenusOpen: false,
 	collapseLongTurns: true,
+	cancelWithEsc: false,
 };
 
 export type ConfigIO = {
@@ -194,7 +197,7 @@ function sanitize(raw: unknown): Partial<ShigmaConfig> {
 		const clamped = Math.max(0.2, Math.min(2, record.animationSpeed));
 		out.animationSpeed = Number(clamped.toFixed(2));
 	}
-	for (const key of ["hideThinking", "autoCollapseThinking", "copyOnSelect", "dockExpanded", "keepMenusOpen", "collapseLongTurns"] as const) {
+	for (const key of ["hideThinking", "autoCollapseThinking", "copyOnSelect", "dockExpanded", "keepMenusOpen", "collapseLongTurns", "cancelWithEsc"] as const) {
 		if (typeof record[key] === "boolean") out[key] = record[key] as boolean;
 	}
 	return out;

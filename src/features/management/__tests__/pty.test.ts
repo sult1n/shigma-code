@@ -178,7 +178,7 @@ test("PTY автокомплит /: фильтр, вставка и открыт
 	const app = await boot("autocomplete");
 	try {
 		await app.write("/");
-		await app.wait((s) => s.has("/compact") || s.has("/clear"));
+		await app.wait((s) => s.has("/model"));
 		await app.write("mo");
 		await app.wait((s) => s.has("/model"));
 		await app.key("enter");

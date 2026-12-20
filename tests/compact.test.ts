@@ -122,16 +122,69 @@ test("auto compaction: reason/action и результат", () => {
 	assert.equal(end.tokensAfter, 9_000);
 });
 
-test("compaction: aborted/error прокидываются в событие", () => {
+test("compaction: отмена не превращается в error, а ошибка без aborted — да", () => {
 	const { dispatch, events } = fakeBackend();
 
 	dispatch({ type: "manual_compaction_start" });
-	dispatch({ type: "manual_compaction_end", aborted: true, errorMessage: "cancelled by user" });
+	dispatch({ type: "manual_compaction_end", aborted: true, errorMessage: "Compaction cancelled" });
 
-	const end = events.find((event): event is CompactionEnd => event.type === "compaction_end");
-	assert.ok(end);
-	assert.equal(end.aborted, true);
-	assert.equal(end.error, "cancelled by user");
+	const aborted = events.find((event): event is CompactionEnd => event.type === "compaction_end");
+	assert.ok(aborted);
+	assert.equal(aborted.aborted, true);
+	assert.equal(aborted.error, undefined);
+
+	dispatch({ type: "manual_compaction_start" });
+	dispatch({ type: "manual_compaction_end", aborted: false, errorMessage: "provider exploded" });
+	const failed = events.filter((event): event is CompactionEnd => event.type === "compaction_end").at(-1);
+	assert.ok(failed);
+	assert.equal(failed.error, "provider exploded");
+});
+
+test("compaction: no-op сообщения omp распознаются как skipped без notice", () => {
+	const { dispatch, events } = fakeBackend();
+	for (const message of [
+		"Already compacted",
+		"Nothing to shake",
+		"Nothing to compact with Spotlight",
+		"Nothing to compact with smolscan (fewer than 2 turns)",
+	]) {
+		dispatch({ type: "manual_compaction_start" });
+		dispatch({ type: "manual_compaction_end", skipped: true, errorMessage: message });
+		dispatch({ type: "response", id: "c1", command: "compact", success: false, error: message });
+	}
+	const ends = events.filter((event): event is CompactionEnd => event.type === "compaction_end");
+	assert.equal(ends.length, 4);
+	assert.equal(ends.every((event) => event.skipped === true && event.error === undefined), true);
+	assert.equal(events.filter((event) => event.type === "notice").length, 0);
+});
+
+test("compaction: mode из manual_compaction_start сохраняется, warning мапится в warn", () => {
+	const { dispatch, events } = fakeBackend();
+
+	dispatch({ type: "manual_compaction_start", mode: "soft" });
+	dispatch({ type: "notice", level: "warning", message: "soft compaction failed; trying next" });
+	const start = events.find((event): event is CompactionStart => event.type === "compaction_start");
+	assert.ok(start);
+	assert.equal(start.method, "soft");
+	const notice = events.find((event) => event.type === "notice");
+	assert.ok(notice && notice.type === "notice");
+	assert.equal(notice.level, "warn");
+});
+
+test("compaction: get_state обновляет isCompacting", () => {
+	const { dispatch, events } = fakeBackend();
+
+	dispatch({
+		type: "response",
+		id: "s1",
+		command: "get_state",
+		success: true,
+		data: { isCompacting: true, planModeEnabled: true, contextUsage: { tokens: 10, contextWindow: 100 } },
+	});
+	const state = events.find((event) => event.type === "state_update");
+	assert.ok(state && state.type === "state_update");
+	assert.equal(state.state.isCompacting, true);
+	assert.equal(state.state.planModeEnabled, true);
 });
 
 test("parseCompactionResult: строка, вложенный объект и top-level токены", () => {
@@ -188,7 +241,7 @@ test("summarizeTool: pending/done/skipped/aborted/failed", () => {
 	assert.deepEqual(summarizeTool("compact", {}, undefined, "pending"), {
 		label: "Compacting context",
 		kind: "other",
-		detail: "esc to cancel",
+		detail: "shift+esc to cancel",
 	});
 
 	assert.equal(

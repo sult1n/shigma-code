@@ -336,27 +336,28 @@ export class AgentHubModal extends ModalPicker {
 			return false;
 		}
 		const mods = Boolean(key.ctrl || key.meta || key.option);
+		const name = (key.name ?? "").toLowerCase();
 		if (this.view === "transcript") {
-			if (key.name === "escape") {
+			if (name === "escape") {
 				this.backToRoster();
 				return true;
 			}
-			if (key.name === "r" && !mods && picker.query === "") {
+			if (name === "r" && !mods && picker.query === "") {
 				void this.loadTranscript();
 				return true;
 			}
 			return false;
 		}
 		if (mods) return false;
-		if (key.name === "r" && picker.query === "") {
+		if (name === "r" && picker.query === "") {
 			void this.refresh();
 			return true;
 		}
-		if (key.name === "x" && picker.query === "") {
+		if (name === "x" && picker.query === "") {
 			void this.cancelSelected(picker);
 			return true;
 		}
-		if (key.name === "m" && picker.query === "") {
+		if (name === "m" && picker.query === "") {
 			this.startSteer(picker.selectedItem);
 			return true;
 		}

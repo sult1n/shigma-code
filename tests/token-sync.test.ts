@@ -7,9 +7,9 @@ const CWD = fileURLToPath(new URL("..", import.meta.url));
 
 function tokenValues(screen: readonly string[]): { header?: string; bottom?: string } {
 	const headerLine = screen.findLast((line) => /Thinking(?: · [\d.]+s)? · [^ ]+ tokens ·/.test(line));
-	const bottomLine = screen.find((line) => /Thinking\.\.\. .*↑ .* tokens · esc to cancel/.test(line));
+	const bottomLine = screen.find((line) => /Thinking\.\.\. .*↑ .* tokens · shift\+esc to cancel/.test(line));
 	const header = headerLine?.match(/Thinking(?: · [\d.]+s)? · ([^ ]+) tokens ·/)?.[1];
-	const bottom = bottomLine?.match(/↑ (.*) tokens · esc to cancel/)?.[1];
+	const bottom = bottomLine?.match(/↑ (.*) tokens · shift\+esc to cancel/)?.[1];
 	return { header, bottom };
 }
 

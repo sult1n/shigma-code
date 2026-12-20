@@ -36,6 +36,6 @@ test("StreamStallWatchdog: не считает тишину при активн�
 test("Gen Bar: Stalled текст и цвет (status.stalledMs)", () => {
 	assert.equal(
 		formatGenerationLine({ frame: 3, action: "Thinking", startedAt: 0, now: 45_000, tokens: 12, stalledMs: 45_000 }),
-		"⠸ Stalled (no tokens for 45s) · esc to cancel",
+		"⠸ Stalled (no tokens for 45s) · shift+esc to cancel",
 	);
 });

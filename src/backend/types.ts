@@ -15,6 +15,8 @@ export interface Backend {
 	runPrompt?(text: string): Promise<Record<string, unknown>>;
 	/** Включить/выключить plan mode (реализация зависит от бэкенда). */
 	setPlanMode?(enabled: boolean): Promise<void>;
+	/** Включить/выключить vibe mode (через extension в RPC-режиме). */
+	setVibeMode?(enabled: boolean): Promise<void>;
 	/** Продолжить/перегенерировать прерванный ответ без дублирования промпта. */
 	resume?(): Promise<void>;
 	/** Прерывание текущей генерации. */

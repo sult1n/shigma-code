@@ -14,8 +14,10 @@
 - **Выделение и копирование**: drag-выделение мышью, `Ctrl+C` в буфер через OSC 52, `/copy` последнего ответа; пробелы на границах мягкого переноса сохраняются при копировании.
 - **Панели управления**: `/model`, `/thinking`, `/sessions`, `/tree`, `/mcp`, `/skills`, `/agents` (Agent Hub), `/settings`, `/theme`, `/logs`, `/prompts`.
 - **Agent Hub**: живой ростер субагентов, preview, просмотр транскрипта, steer и kill.
-- **Plan mode**: read-only режим через собственное расширение для `omp`; индикатор `>> plan mode` в инфобаре.
+- **Plan mode**: `/plan [on|off|task]`; на `omp >= 19.8.3` — нативный RPC plan mode с approval плана, на старых версиях — fallback-расширение с промпт-инструкцией; индикатор `>> plan mode` в инфобаре.
+- **Vibe mode**: `/vibe [on|off|task]` — режим директора: промпт-инструкция делегировать работу воркерам через `task`; индикатор `>> vibe mode` в инфобаре.
 - **Анимации**: сдержанные анимации `Thinking`, тулзов, субагентов, плашек промптов и отмены; скорость настраивается на лету.
+- **Раскладка**: горячие клавиши (`Ctrl+C`, `Ctrl+W`, `Ctrl+A/E/U/K`, `Alt+P` и другие) работают и при русской раскладке (ЙЦУКЕН).
 - **Устойчивость**: stall watchdog с авто-перегенерацией зависшего стрима, ретраи RPC, кольцевой лог, crash-dump, аккуратный сброс терминала при выходе.
 
 ## Требования
@@ -59,7 +61,8 @@ Usage: shigma [options]   (alias: shigma-code)
 | `Alt+Enter` / `Ctrl+Enter` | Steer в текущий ход |
 | `Shift+Enter` / `Ctrl+J` | Перенос строки в композере |
 | `Alt+↑` | Вернуть первый элемент очереди в инпут |
-| `Esc` | Закрыть оверлей / снять выделение / отменить ход; `Esc+Esc` на пустом инпуте — `/prompts` |
+| `Esc` | Закрыть оверлей / снять выделение; `Esc+Esc` на пустом инпуте — `/prompts` |
+| `Shift+Esc` | Отменить активный ход/генерацию (по умолчанию; `cancelWithEsc: true` возвращает отмену по `Esc`) |
 | `Ctrl+C` | Копировать выделение → отменить ход → очистить ввод → выйти (по приоритету) |
 | `↑` / `↓` | История промптов (с сохранением черновика) |
 | `Ctrl+↑` / `Ctrl+↓` | Переход к предыдущему/следующему промпту |
@@ -78,17 +81,19 @@ Usage: shigma [options]   (alias: shigma-code)
 
 ## Слэш-команды и панели
 
-Встроенные команды: `/model` (`/models`, `/switch`), `/thinking` (`/effort`), `/plan`, `/sessions` (`/resume`), `/tree`, `/mcp`, `/skills`, `/agents` (`/subagents`), `/settings`, `/theme`, `/prompts` (`/rewind`), `/name`, `/new`, `/fork`, `/compact`, `/handoff`, `/export`, `/clear`, `/copy`, `/find`, `/logs`, `/help`, `/quit` (`/exit`).
+Встроенные команды: `/model` (`/models`, `/switch`), `/thinking` (`/effort`), `/plan`, `/vibe`, `/goal`, `/btw`, `/sessions` (`/resume`), `/tree`, `/mcp`, `/skills`, `/agents` (`/subagents`), `/settings`, `/theme`, `/prompts` (`/rewind`), `/name`, `/new`, `/fork`, `/compact`, `/handoff`, `/export`, `/clear`, `/copy`, `/find`, `/logs`, `/help`, `/quit` (`/exit`).
 
 Динамический каталог `omp` (`available_commands_update`) добавляет команды скиллов и MCP-промптов. Команды, которых нет в локальном обработчике `shigma-code`, отправляются в `omp` как prompt, если они присутствуют в его каталоге.
 
-- **`/sessions`** — выбор сессии, переключение, fork, новая сессия, удаление (`d` + `y`), фильтр, все проекты (`a`), refresh (`r`).
+- **`/sessions`** — выбор сессии, переключение, fork, новая сессия, удаление (`d` + `y`), фильтр. По умолчанию показывает сессии всех проектов; `a` переключает на текущий проект, `r` — refresh.
 - **`/tree`** — дерево сессии: переход, summary, метки, поиск.
 - **`/mcp`** — просмотр и переключение серверов из `mcp.json`, перезапуск RPC-воркера.
 - **`/skills`** — `search`, `install`, `installed`, `update`, `uninstall`, `learned`, `forget` через `omp skill`.
 - **`/models`** — выбор модели и уровня reasoning; добавление (`a`) пользовательских моделей в `models.yml` (provider, id, endpoint, key/env, context window, reasoning).
-- **`/settings`** — тема, скорость анимаций, auto-compaction/retry, `keepMenusOpen`, сворачивание длинных ходов и другие локальные настройки.
+- **`/settings`** — тема, скорость анимаций, auto-compaction/retry, `keepMenusOpen`, сворачивание длинных ходов, клавиша отмены генерации (`Shift+Esc` по умолчанию) и другие локальные настройки.
 - **`/prompts`** — список пользовательских промптов; `Enter` — переход, `R` — откат через `navigate_tree` с возвратом текста в инпут.
+- **`/goal`** — цель сессии через RPC `goal`: `/goal <objective>`, `/goal set <objective>`, `/goal show`, `/goal pause`, `/goal resume`, `/goal drop`. Без аргумента открывает меню активной/приостановленной цели или запрашивает objective. В инфобаре показывается `Goal` с расходом токенов.
+- **`/btw`** — побочный вопрос через RPC `btw`: `/btw <question>` стримит ответ в панели, `/btw` открывает историю. В панели: `f` — follow-up, `c` — копировать, `Esc` — отменить выполняющийся ответ или закрыть.
 
 ### Agent Hub
 
@@ -102,9 +107,17 @@ Usage: shigma [options]   (alias: shigma-code)
 
 ## Plan mode
 
-`/plan [on|off]` или `Alt+Shift+P`.
+`/plan [on|off|task]` или `Alt+Shift+P`.
 
-`omp` не отдаёт нативный plan mode через RPC-контракт, поэтому `shigma-code` подключает собственное расширение `src/backend/plan-mode-extension.ts`: на время режима инструменты записи (`write`, `edit`, `ast_edit`, `eval`) убираются из активного набора и блокируются хуком, а в системный промпт добавляется read-only инструкция. В инфобаре появляется `>> plan mode`.
+Начиная с `omp 19.8.3` используется нативный RPC plan mode: `/plan on|off`, `get_state.planModeEnabled`, инструмент `propose` и approval-select с preview плана. Состояние синхронизируется с `omp`, `/plan <task>` включает режим и сразу отправляет задачу.
+
+На `omp < 19.8.3` (включая 19.6.1) подключается fallback-расширение `src/backend/plan-mode-extension.ts`: в системный промпт добавляется read-only инструкция, инструменты не фильтруются и не блокируются. В инфобаре появляется `>> plan mode`.
+
+## Vibe mode
+
+`/vibe [on|off|task]`.
+
+`omp` не отдаёт `/vibe` в RPC-режиме (это TUI-only режим), поэтому `shigma-code` подключает расширение `src/backend/vibe-mode-extension.ts`. Оно добавляет в системный промпт инструкцию директора: делегировать работу воркерам через `task`, проверять результат через `read`, не менять файлы самому и не запускать shell; инструменты не фильтруются и не блокируются. Воркеры-субагенты получают промпт без инструкции директора. В инфобаре появляется `>> vibe mode`. Режим сбрасывается при смене сессии (`/new`, `/fork`, `/sessions`).
 
 ## Конфигурация
 
@@ -119,7 +132,8 @@ Usage: shigma [options]   (alias: shigma-code)
   "animationSpeed": 0.6,
   "copyOnSelect": false,
   "keepMenusOpen": false,
-  "collapseLongTurns": true
+  "collapseLongTurns": true,
+  "cancelWithEsc": false
 }
 ```
 
@@ -127,20 +141,20 @@ Usage: shigma [options]   (alias: shigma-code)
 
 - `OMP_BIN` — путь к бинарю `omp`;
 - `PI_CODING_AGENT_DIR` — каталог конфига/сессий `omp`;
-- `SHIGMA_STREAM_STALL_WARN_MS` / `SHIGMA_STREAM_STALL_ABORT_MS` — пороги stall watchdog;
+- `SHIGMA_STREAM_STALL_WARN_MS` / `SHIGMA_STREAM_STALL_ABORT_MS` (алиас `SHIGMA_STREAM_STALL_RETRY_MS`) — порог `Stalled` и интервал бесконечных попыток `resume` после зависшего стрима; ход не завершается ошибкой, пока его не прервёт пользователь;
 - `SHIGMA_CRASH_LOG` — путь crash-dump;
 - `SHIGMA_RSS_LIMIT_MB` / `SHIGMA_HEAP_LIMIT_MB` — аварийные лимиты памяти.
 
 ## Диагностика
 
-- **Stall watchdog**: при 45 с тишины чистого LLM-стрима в Gen Bar появляется `Stalled (no tokens for Ns)`; через 90 с `shigma-code` автоматически перегенерирует ответ через `omp resume` (до 3 попыток). Активные тулзы, `wait`, субагенты и auto-retry таймер не запускают watchdog.
+- **Stall watchdog**: при 45 с тишины чистого LLM-стрима в Gen Bar появляется `Stalled (no tokens for Ns)`; через 90 с `shigma-code` автоматически перегенерирует ответ через `omp resume` и повторяет попытки бесконечно, пока пользователь не прервёт ход (`Shift+Esc`/`Ctrl+C`). Активные тулзы, `wait`, субагенты и auto-retry таймер не запускают watchdog.
 - **Лог**: `$XDG_STATE_HOME/shigma-code/shigma.log` (fallback `/tmp/shigma-code.log`), ротация в `.1`. Смотреть можно через `/logs`.
 - **Crash-dump**: `/tmp/shigma-crash.log` (или `SHIGMA_CRASH_LOG`) со stack, cause, памятью, последними RPC-событиями и stderr.
 - **Терминал**: на `SIGINT`/`SIGTERM`/`SIGHUP`/`SIGQUIT`/ошибках синхронно сбрасываются mouse tracking, Kitty keyboard, bracketed paste, alternate screen и raw mode.
 
 ## Версия omp
 
-RPC-контракт закреплён полем `ompVersion` в `package.json` (сейчас `19.4.0`):
+RPC-контракт закреплён полем `ompVersion` в `package.json` (сейчас `19.6.1`):
 
 ```bash
 npm run check:omp

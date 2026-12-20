@@ -40,7 +40,7 @@ test("каталог: все слэш-команды и алиасы, котор
 	const expected = [
 		"model", "models", "switch", "thinking", "sessions", "resume", "name", "new", "fork", "tree",
 		"prompts", "rewind", "mcp", "agents", "subagents", "skills", "theme", "settings", "compact", "handoff", "export",
-		"clear", "copy", "find", "logs", "help", "quit", "exit",
+		"clear", "copy", "find", "logs", "help", "quit", "exit", "goal", "btw", "vibe",
 	];
 	const names = new Set(builtinCatalog().map((command) => command.name));
 	for (const name of expected) {
@@ -133,9 +133,9 @@ test("autocomplete: мёртвые TUI-команды omp не попадают 
 test("autocomplete: shigma-code builtins идут первыми в заданном порядке", () => {
 	const index = buildCommandIndex(builtinCatalog());
 	assert.deepEqual(
-		index.commands.map((command) => command.name).slice(0, 22),
+		index.commands.map((command) => command.name).slice(0, 25),
 		[
-			"models", "model", "switch", "sessions", "resume", "thinking", "effort", "mcp", "agents", "subagents",
+			"models", "model", "switch", "sessions", "resume", "goal", "btw", "vibe", "thinking", "effort", "mcp", "agents", "subagents",
 			"prompts", "rewind", "tree", "theme", "settings", "logs", "clear", "copy", "find", "new", "quit", "exit",
 		],
 	);
@@ -226,6 +226,35 @@ test("autocomplete: индекс файлов уважает .gitignore и node_
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
+});
+
+test("autocomplete: список и счётчик не ограничены константой 30", () => {
+	const many = Array.from({ length: 45 }, (_, index) => ({
+		name: `cmd${index}`,
+		source: "skill",
+		description: `command ${index}`,
+	}));
+	const controller = new AutocompleteController({ catalog: many });
+	const state = controller.update("/cmd");
+	assert.ok(state);
+	assert.ok(state!.items.length >= 45, "все 45 совпадений доступны в списке");
+	for (const command of many) {
+		assert.ok(state!.items.some((item) => item.title === `/${command.name}`), `/${command.name} в списке`);
+	}
+	const filtered = controller.update("/cmd4");
+	assert.equal(
+		filtered?.items.filter((item) => item.title.startsWith("/cmd4")).length,
+		6,
+		"cmd4 + cmd40..cmd44",
+	);
+	const files = Array.from({ length: 35 }, (_, index) => ({
+		path: `/w/file${index}.ts`,
+		relative: `file${index}.ts`,
+		name: `file${index}.ts`,
+		isDir: false,
+	}));
+	const mention = new AutocompleteController({ files }).update("@file");
+	assert.equal(mention?.items.length, 35);
 });
 
 test("autocomplete: контроллер принимает /model и @file", () => {

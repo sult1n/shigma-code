@@ -16,6 +16,7 @@ import type {
 import { ModalFrame, type RowView } from "./frame.ts";
 import { padEnd, styled } from "./styled.ts";
 import { pasteText } from "../../../format/paste.ts";
+import { shortcutKeyName } from "../../../format/keyboard.ts";
 import {
 	buildFormData,
 	parseAskForm,
@@ -39,6 +40,7 @@ type SheetQuestion = {
 	header?: string;
 	multi: boolean;
 	options: SheetOption[];
+	other: boolean;
 	recommended?: number;
 	kind: "select" | "text" | "textarea" | "booldeck";
 	placeholder?: string;
@@ -72,6 +74,7 @@ function fromQuestions(questions: readonly AskQuestion[]): SheetQuestion[] {
 		question: question.question,
 		header: question.header,
 		multi: question.multi === true,
+		other: true,
 		recommended: question.recommended,
 		kind: "select",
 		options: question.options.map((option, index) => ({
@@ -87,27 +90,50 @@ function fromQuestions(questions: readonly AskQuestion[]): SheetQuestion[] {
 }
 
 function fromForm(questions: readonly AskFormQuestion[]): SheetQuestion[] {
-	return questions.map((question) => ({
-		id: question.id,
-		question: question.question,
-		header: question.header,
-		multi: question.multi,
-		recommended: question.recommended,
-		kind: question.kind,
-		placeholder: question.placeholder,
-		initial: question.initial,
-		options: question.options.map((option) => ({
-			value: option.value,
-			label: option.label,
-			displayLabel: option.displayLabel,
-			description: option.description,
-			recommended: option.recommended === true,
-		})),
-	}));
+	return questions.map((question) => {
+		const enabled = question.options
+			.map((option, index) => ({ option, index }))
+			.filter(({ option }) => !option.disabled);
+		const recommended = question.recommended === undefined
+			? undefined
+			: enabled.findIndex(({ index }) => index === question.recommended);
+		return {
+			id: question.id,
+			question: question.question,
+			// В HTML-форме у поля обычно нет короткого заголовка: для полосы
+			// вкладок берём humanized name, а полный вопрос остаётся в теле.
+			header: question.header ?? question.id.replace(/[_-]+/g, " "),
+			multi: question.multi,
+			other: question.other === true,
+			recommended: recommended !== undefined && recommended >= 0 ? recommended : undefined,
+			kind: question.kind,
+			placeholder: question.placeholder,
+			initial: question.initial,
+			options: enabled.map(({ option }) => ({
+				value: option.value,
+				label: option.label,
+				displayLabel: option.displayLabel,
+				description: option.description,
+				recommended: option.recommended === true,
+			})),
+		};
+	});
+}
+
+function isFreeText(question: SheetQuestion): boolean {
+	return (
+		question.kind === "text" ||
+		question.kind === "textarea" ||
+		(question.options.length === 0 && question.other)
+	);
+}
+
+function listTotal(question: SheetQuestion): number {
+	return question.options.length + (question.other ? 1 : 0);
 }
 
 function isAnswered(draft: Draft, question: SheetQuestion): boolean {
-	if (question.options.length === 0) return draft.customText.trim().length > 0;
+	if (isFreeText(question)) return draft.customText.trim().length > 0;
 	return draft.selected.size > 0 || draft.customText.trim().length > 0;
 }
 
@@ -159,7 +185,7 @@ export class AskSheet extends ModalFrame {
 		this.setSplit(true);
 		for (const question of questions) {
 			const draft: Draft = { selected: new Set(), customText: "", note: "" };
-			if (question.options.length === 0) {
+			if (isFreeText(question)) {
 				draft.customText = question.initial ?? "";
 			} else if (question.multi) {
 				for (const option of question.options) {
@@ -171,7 +197,9 @@ export class AskSheet extends ModalFrame {
 			}
 			this.drafts.set(question.id, draft);
 		}
-		this.cursor = Math.max(0, Math.min(questions[0]?.recommended ?? 0, Math.max(0, (questions[0]?.options.length ?? 1) - 1)));
+		const first = questions[0];
+		const firstTotal = first ? listTotal(first) : 1;
+		this.cursor = Math.max(0, Math.min(first?.recommended ?? 0, Math.max(0, firstTotal - 1)));
 		this.setCloseLabel("[Esc skip]");
 		this.render();
 	}
@@ -182,7 +210,7 @@ export class AskSheet extends ModalFrame {
 
 	handleKey(key: KeyEvent): boolean {
 		if (this.closed || this.responded) return false;
-		const name = key.name.toLowerCase();
+		const name = shortcutKeyName(key.name);
 		const question = this.questions[this.index];
 
 		if (name === "escape") {
@@ -200,7 +228,7 @@ export class AskSheet extends ModalFrame {
 		if (!question) return true;
 
 		// Свободный текст: любые печатные символы сразу в ответ.
-		if (question.options.length === 0) {
+		if (isFreeText(question)) {
 			if (name === "return" || name === "enter") {
 				this.advance();
 				return true;
@@ -222,7 +250,7 @@ export class AskSheet extends ModalFrame {
 
 		if (this.mode === "custom" || this.mode === "note") return this.handleInputKey(key, question);
 
-		const total = question.options.length + 1;
+		const total = listTotal(question);
 		if (name === "up" || name === "k" || (key.ctrl && name === "p")) {
 			this.moveCursor(-1, total);
 			return true;
@@ -275,7 +303,7 @@ export class AskSheet extends ModalFrame {
 			return true;
 		}
 		const question = this.questions[this.index];
-		if (question && question.options.length === 0) {
+		if (question && isFreeText(question)) {
 			this.draft(question).customText += text;
 			this.render();
 		}
@@ -303,6 +331,7 @@ export class AskSheet extends ModalFrame {
 	}
 
 	private moveCursor(delta: number, total: number): void {
+		if (total <= 0) return;
 		this.cursor = (this.cursor + delta + total) % total;
 		this.render();
 	}
@@ -327,9 +356,14 @@ export class AskSheet extends ModalFrame {
 		this.render();
 	}
 
+	private openCustom(question: SheetQuestion): void {
+		if (!question.other) return;
+		this.openInput("custom", this.draft(question).customText);
+	}
+
 	private toggleCursor(question: SheetQuestion): void {
 		if (this.cursor >= question.options.length) {
-			this.openInput("custom", this.draft(question).customText);
+			this.openCustom(question);
 			return;
 		}
 		const option = question.options[this.cursor];
@@ -342,7 +376,7 @@ export class AskSheet extends ModalFrame {
 
 	private activateCursor(question: SheetQuestion, quick: boolean): void {
 		if (this.cursor >= question.options.length) {
-			this.openInput("custom", this.draft(question).customText);
+			this.openCustom(question);
 			return;
 		}
 		const option = question.options[this.cursor];
@@ -365,7 +399,7 @@ export class AskSheet extends ModalFrame {
 	}
 
 	private handleReviewKey(key: KeyEvent): boolean {
-		const name = key.name.toLowerCase();
+		const name = shortcutKeyName(key.name);
 		if (name === "return" || name === "enter") {
 			this.submit();
 			return true;
@@ -396,7 +430,7 @@ export class AskSheet extends ModalFrame {
 	}
 
 	private handleInputKey(key: KeyEvent, question: SheetQuestion): boolean {
-		const name = key.name.toLowerCase();
+		const name = shortcutKeyName(key.name);
 		if (name === "return" || name === "enter") {
 			const wasCustom = this.mode === "custom";
 			const draft = this.draft(question);
@@ -526,11 +560,11 @@ export class AskSheet extends ModalFrame {
 			this.setFooter("Esc cancel");
 			return;
 		}
-		this.cursor = Math.min(this.cursor, Math.max(0, question.options.length));
+		const total = listTotal(question);
+		this.cursor = Math.min(this.cursor, Math.max(0, total - 1));
 		const desired = this.desiredHeight(question);
 		this.setBodyHeight(desired);
 		const visible = Math.max(1, desired - 2);
-		const total = question.options.length + 1;
 		if (this.cursor < this.scroll) this.scroll = this.cursor;
 		if (this.cursor >= this.scroll + visible) this.scroll = this.cursor - visible + 1;
 		this.scroll = Math.max(0, Math.min(this.scroll, Math.max(0, total - visible)));
@@ -542,7 +576,7 @@ export class AskSheet extends ModalFrame {
 			background: this.theme.bg,
 		});
 
-		if (question.options.length === 0) {
+		if (isFreeText(question)) {
 			const draft = this.draft(question);
 			rows.push({
 				parts: [
@@ -706,8 +740,9 @@ export class AskSheet extends ModalFrame {
 			parts,
 			selected,
 			onPress: () => {
+				if (!question.other) return;
 				this.cursor = question.options.length;
-				this.openInput("custom", draft.customText);
+				this.openCustom(question);
 			},
 		};
 	}
@@ -749,6 +784,7 @@ export class AskSheet extends ModalFrame {
 
 	private previewRows(question: SheetQuestion, option: SheetOption | undefined): RowView[] {
 		if (!option) {
+			if (!question.other && !isFreeText(question)) return [];
 			const rows: RowView[] = [{ parts: [{ text: OTHER, fg: this.theme.accent, bold: true }], flat: true }];
 			this.pushWrapped(rows, "Enter your own answer directly instead of picking a preset option.", this.theme.fg);
 			return rows;
@@ -807,11 +843,11 @@ export class AskSheet extends ModalFrame {
 
 	private desiredHeight(question: SheetQuestion): number {
 		const max = Math.max(4, Math.floor(this.renderer.height * 0.48) - 4);
-		if (question.options.length === 0) return Math.min(3, max);
-		// question + options + Other + динамическая строка (description/input)
-		const listHeight = 1 + question.options.length + 1 + 1;
+		if (isFreeText(question)) return Math.min(3, max);
+		// question + options (and Other when allowed) + динамическая строка (description/input)
+		const listHeight = 1 + listTotal(question) + 1;
 		if (!this.split) return Math.min(listHeight, max);
-		let previewMax = this.previewRows(question, undefined).length;
+		let previewMax = question.other || isFreeText(question) ? this.previewRows(question, undefined).length : 0;
 		for (const option of question.options) {
 			previewMax = Math.max(previewMax, this.previewRows(question, option).length);
 		}

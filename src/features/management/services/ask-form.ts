@@ -13,6 +13,7 @@ export type AskFormOption = {
 	description?: string;
 	value: string;
 	recommended?: boolean;
+	disabled?: boolean;
 };
 
 export type AskFormQuestion = {
@@ -21,10 +22,13 @@ export type AskFormQuestion = {
 	header?: string;
 	multi: boolean;
 	options: AskFormOption[];
+	/** Whether omp accepts a free-text "Other" answer for this field. */
+	other: boolean;
 	recommended?: number;
 	kind: "select" | "text" | "textarea" | "booldeck";
 	placeholder?: string;
 	initial?: string;
+	inputType?: string;
 	booldeck?: boolean;
 };
 
@@ -77,7 +81,7 @@ const VOID_TAGS = new Set([
 
 const SKIP_TAGS = new Set(["script", "style", "template", "head", "title", "noscript", "iframe"]);
 const CONTROL_TAGS = new Set(["input", "select", "textarea"]);
-const TEXT_INPUT_TYPES = new Set(["text", "email", "url", "number", "search", "tel", "password"]);
+const TEXT_INPUT_TYPES = new Set(["text", "email", "url", "number", "range", "search", "tel", "password"]);
 const IGNORED_INPUT_TYPES = new Set(["hidden", "submit", "button", "reset", "file", "image"]);
 const RAW_TEXT_TAGS = new Set(["script", "style", "textarea"]);
 
@@ -421,6 +425,7 @@ export function parseAskForm(html: string): ParsedAskForm {
 	const labels = labelForMap(root);
 	const questions: AskFormQuestion[] = [];
 	const byKey = new Map<string, AskFormQuestion>();
+	const choiceGroups = new Set<AskFormQuestion>();
 	let fieldsetIndex = 0;
 
 	const addTextControl = (control: HtmlElement, context: GroupContext): void => {
@@ -430,6 +435,9 @@ export function parseAskForm(html: string): ParsedAskForm {
 		let question = byKey.get(key);
 		if (!question) {
 			const textarea = control.tag === "textarea";
+			const inputType = textarea
+				? ""
+				: (control.attrs.get("type") ?? "text").toLowerCase();
 			const initial = textarea
 				? textOf(control).replace(/^\r?\n/, "")
 				: control.attrs.get("value") ?? "";
@@ -439,8 +447,10 @@ export function parseAskForm(html: string): ParsedAskForm {
 				question: context.question || resolveControlLabel(control, labels) || placeholder || humanizeName(name),
 				multi: false,
 				options: [],
+				other: false,
 				kind: textarea ? "textarea" : "text",
 			};
+			if (inputType) question.inputType = inputType;
 			if (placeholder) question.placeholder = placeholder;
 			if (initial) question.initial = initial;
 			byKey.set(key, question);
@@ -470,22 +480,35 @@ export function parseAskForm(html: string): ParsedAskForm {
 				question: context.question || humanizeName(name),
 				multi: checkbox,
 				options: [],
+				other: false,
 				kind: "select",
 			};
 			byKey.set(key, question);
 			questions.push(question);
+			choiceGroups.add(question);
 		}
 		const value = control.attrs.get("value") ?? "on";
 		const parts = optionLabelParts(control, labels);
+		const disabled = control.attrs.has("disabled");
 		const option: AskFormOption = { label: value, value };
 		if (parts.displayLabel) option.displayLabel = parts.displayLabel;
 		if (parts.description) option.description = parts.description;
-		const checked = control.attrs.has("checked");
+		if (disabled) option.disabled = true;
+		const checked = control.attrs.has("checked") && !disabled;
+		const index = question.options.length;
 		if (checked) {
-			option.recommended = true;
-			if (!question.multi && question.recommended === undefined) question.recommended = question.options.length;
+			if (question.multi) {
+				option.recommended = true;
+			} else {
+				if (question.recommended !== undefined) {
+					const previous = question.options[question.recommended];
+					if (previous) delete previous.recommended;
+				}
+				option.recommended = true;
+				question.recommended = index;
+			}
 		}
-		if (!question.options.some((existing) => existing.value === value)) question.options.push(option);
+		question.options.push(option);
 	};
 
 	const addSelect = (control: HtmlElement, context: GroupContext): void => {
@@ -499,26 +522,51 @@ export function parseAskForm(html: string): ParsedAskForm {
 				question: context.question || resolveControlLabel(control, labels) || humanizeName(name),
 				multi: control.attrs.has("multiple"),
 				options: [],
+				other: false,
 				kind: "select",
 			};
 			byKey.set(key, question);
 			questions.push(question);
 		}
-		for (const optionNode of descendants(control, "option")) {
-			if (optionNode.attrs.has("disabled")) continue;
+		const optionNodes = descendants(control, "option").filter((optionNode) => {
+			const text = normalizeText(textOf(optionNode));
+			return (optionNode.attrs.get("value") ?? text) !== "";
+		});
+		const hasSelectedAttr = optionNodes.some((optionNode) => optionNode.attrs.has("selected"));
+		for (const optionNode of optionNodes) {
 			const text = normalizeText(textOf(optionNode));
 			const value = optionNode.attrs.get("value") ?? text;
-			if (!value) continue;
 			const split = splitDescription(text);
+			const disabled = optionNode.attrs.has("disabled");
 			const option: AskFormOption = { label: value, value };
 			const displayLabel = split.display || text;
 			if (displayLabel) option.displayLabel = displayLabel;
 			if (split.description) option.description = split.description;
-			if (optionNode.attrs.has("selected")) {
-				option.recommended = true;
-				if (question.recommended === undefined) question.recommended = question.options.length;
+			if (disabled) option.disabled = true;
+			const selected = optionNode.attrs.has("selected") && !disabled;
+			const index = question.options.length;
+			if (selected) {
+				if (question.multi) {
+					option.recommended = true;
+					if (question.recommended === undefined) question.recommended = index;
+				} else {
+					if (question.recommended !== undefined) {
+						const previous = question.options[question.recommended];
+						if (previous) delete previous.recommended;
+					}
+					option.recommended = true;
+					question.recommended = index;
+				}
 			}
-			if (!question.options.some((existing) => existing.value === value)) question.options.push(option);
+			question.options.push(option);
+		}
+		if (!question.multi && !hasSelectedAttr && question.recommended === undefined) {
+			const first = question.options.findIndex((option) => !option.disabled);
+			if (first >= 0) {
+				const option = question.options[first];
+				if (option) option.recommended = true;
+				question.recommended = first;
+			}
 		}
 	};
 
@@ -538,6 +586,7 @@ export function parseAskForm(html: string): ParsedAskForm {
 					{ label: yes, value: "true" },
 					{ label: no, value: "false" },
 				],
+				other: false,
 				kind: "booldeck",
 				booldeck: true,
 			});
@@ -594,18 +643,31 @@ export function parseAskForm(html: string): ParsedAskForm {
 	const flatContext: GroupContext = { key: "flat", question: "" };
 	for (const child of elementChildren(root)) processNode(child, flatContext);
 
+	for (const question of choiceGroups) {
+		question.other =
+			question.options.length >= 2 &&
+			!question.options.some((option) => /^\s*other\b/i.test(option.displayLabel ?? option.label));
+	}
 	if (questions.length === 0) {
 		return { ok: false, reason: "No named controls found in the ask form." };
 	}
 	return { ok: true, questions };
 }
 
-function selectedValue(question: AskFormQuestion, raw: string): string {
+function selectedValue(question: AskFormQuestion, raw: string): string | undefined {
+	const enabled = question.options.filter((candidate) => !candidate.disabled);
 	const option =
-		question.options.find((candidate) => candidate.value === raw) ??
-		question.options.find((candidate) => candidate.label === raw) ??
-		question.options.find((candidate) => candidate.displayLabel === raw);
-	return option?.value ?? raw;
+		enabled.find((candidate) => candidate.value === raw) ??
+		enabled.find((candidate) => candidate.label === raw) ??
+		enabled.find((candidate) => candidate.displayLabel === raw);
+	if (option) return option.value;
+	const disabled = question.options.find(
+		(candidate) =>
+			candidate.disabled &&
+			(candidate.value === raw || candidate.label === raw || candidate.displayLabel === raw),
+	);
+	if (disabled) return undefined;
+	return raw;
 }
 
 function putValue(
@@ -656,7 +718,15 @@ export function buildFormData(
 		if (question.kind === "text" || question.kind === "textarea") {
 			const custom = customByQuestion.get(id);
 			if (custom === undefined || custom.trim() === "") continue;
-			putValue(data, id, custom);
+			let value: string | number = custom;
+			if (
+				(question.inputType === "number" || question.inputType === "range") &&
+				custom.trim() !== ""
+			) {
+				const number = Number(custom);
+				if (Number.isFinite(number)) value = number;
+			}
+			putValue(data, id, value);
 			continue;
 		}
 
@@ -671,11 +741,14 @@ export function buildFormData(
 			continue;
 		}
 
-		const custom = customByQuestion.get(id)?.trim() ?? "";
-		if (question.multi) {
-			const values = selected
-				.filter((value) => value !== "")
-				.map((value) => selectedValue(question, value));
+		const custom = question.other ? customByQuestion.get(id)?.trim() ?? "" : "";
+		if (question.multi && question.options.length > 1) {
+			const values: string[] = [];
+			for (const raw of selected) {
+				if (raw === "") continue;
+				const value = selectedValue(question, raw);
+				if (value !== undefined && value !== "") values.push(value);
+			}
 			if (custom) values.push(custom);
 			const unique = [...new Set(values)];
 			if (unique.length === 0) continue;
@@ -684,9 +757,9 @@ export function buildFormData(
 		}
 
 		const raw = selected[0];
-		// «Other» у radio/select приходит в customByQuestion и заменяет выбор,
-		// как choiceValue() в omp. Иначе ответ пользователя терялся.
-		const value = custom || (raw === undefined || raw === "" ? "" : selectedValue(question, raw));
+		const chosen = raw === undefined || raw === "" ? undefined : selectedValue(question, raw);
+		// «Other» заменяет одиночный выбор, как choiceValue() в omp, но только когда field.other.
+		const value = custom || chosen || "";
 		if (!value) continue;
 		putValue(data, id, value);
 	}

@@ -6,9 +6,11 @@
  * fake-транспорта в тестах/`demo-harness.ts`.
  */
 import {
+	type BtwHistoryRecord,
 	type ConfiguredThinkingLevel,
 	type ExtensionUiResponse,
 	type ModelPickerResult,
+	type OmpGoalResult,
 	type NavigateTreeResult,
 	type OmpSessionState,
 	type RpcCommand,
@@ -359,6 +361,56 @@ export class RpcActions {
 
 	setAutoRetry(enabled: boolean, options: RpcRequestOptions = {}): Promise<void> {
 		return this.request({ type: "set_auto_retry", enabled }, options);
+	}
+
+	// ── goal mode ────────────────────────────────────────────────────────────
+
+	goal(
+		op: "get" | "create" | "resume" | "pause" | "drop",
+		options: { objective?: string; tokenBudget?: number } = {},
+		requestOptions: RpcRequestOptions = {},
+	): Promise<OmpGoalResult> {
+		return this.request(
+			{
+				type: "goal",
+				op,
+				...(options.objective !== undefined ? { objective: options.objective } : {}),
+				...(options.tokenBudget !== undefined ? { token_budget: options.tokenBudget } : {}),
+			},
+			{ timeoutMs: 30_000, ...requestOptions },
+		);
+	}
+
+	// ── side questions /btw ──────────────────────────────────────────────────
+
+	btw(
+		question: string,
+		recordId?: string,
+		inject?: boolean,
+		options: RpcRequestOptions = {},
+	): Promise<BtwHistoryRecord> {
+		return this.request<{ record: BtwHistoryRecord }>(
+			{
+				type: "btw",
+				question,
+				...(recordId !== undefined ? { recordId } : {}),
+				...(inject !== undefined ? { inject } : {}),
+			},
+			options,
+		).then((result) => result.record);
+	}
+
+	btwCancel(recordId?: string, options: RpcRequestOptions = {}): Promise<boolean> {
+		return this.request<{ cancelled: boolean }>(
+			{ type: "btw_cancel", ...(recordId !== undefined ? { recordId } : {}) },
+			options,
+		).then((result) => result.cancelled === true);
+	}
+
+	getBtwHistory(options: RpcRequestOptions = {}): Promise<BtwHistoryRecord[]> {
+		return this.request<{ records: BtwHistoryRecord[] }>({ type: "get_btw_history" }, options).then(
+			(result) => (Array.isArray(result.records) ? result.records : []),
+		);
 	}
 
 	// ── субагенты ────────────────────────────────────────────────────────────

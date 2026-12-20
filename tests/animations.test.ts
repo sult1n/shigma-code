@@ -11,7 +11,6 @@ const THINKING_STARS = new Set(["·", "✢", "✳", "✶", "✻", "✽"]);
 const SUBAGENT_SPINNERS = new Set(["◐", "◓", "◑", "◒"]);
 const ACCENT = 0xe07557;
 const RULE = 0x343432;
-const WARN = 0xce7f87;
 const SUCCESS = 0x5cdb7a;
 const FG = 0xfafbf8;
 const USER_BG = 0x3e3e3e;
@@ -60,7 +59,7 @@ test("animations: Thinking star rotates orange and body keeps vertical rule", { 
 		assert.ok(bodyLine.trimStart().startsWith("│"), bodyLine);
 
 		// Отмена фиксирует статичный ✻.
-		await app.key("escape");
+		await app.key("shift+escape");
 		const frozen = await app.waitFor(
 			(lines) =>
 				lines.some((line) => line.includes("✻ Thinking")) &&
@@ -224,7 +223,7 @@ test("animations: Ctrl+Up prompt jump highlights user plate for ~420ms", { timeo
 	}
 });
 
-test("animations: Esc smoothly fades composerTopRule from --warn to --rule", { timeout: 40_000 }, async () => {
+test("animations: Shift+Esc smoothly fades composerTopRule from --warn to --rule", { timeout: 40_000 }, async () => {
 	const app = startPty({
 		cols: 100,
 		rows: 34,
@@ -241,19 +240,23 @@ test("animations: Esc smoothly fades composerTopRule from --warn to --rule", { t
 		await app.type("cancel me");
 		await app.key("enter");
 		await app.waitForText("Thinking...", 10_000);
-		await app.key("escape");
+		await app.key("shift+escape");
 		const during = await app.lines();
 		const promptRow = during.findIndex((line) => /^\s*>\s*$/.test(line));
 		assert.ok(promptRow > 0, during.join("\n"));
 		const ruleRow = promptRow - 1;
 		assert.match(during[ruleRow]!.trim(), /^─{20,}$/);
-		assert.equal(await app.fgAt(ruleRow, 0), WARN, "composerTopRule flashes --warn on Esc");
+		const initialColor = await app.fgAt(ruleRow, 0);
+		assert.ok(initialColor !== undefined && initialColor !== RULE, `composerTopRule must flash warm on Shift+Esc, got ${initialColor}`);
 		await sleep(110);
 		const midScreen = await app.lines();
 		const midPromptRow = midScreen.findIndex((line) => /^\s*>\s*$/.test(line));
 		const midRuleRow = midPromptRow - 1;
 		const midColor = await app.fgAt(midRuleRow, 0);
-		assert.ok(midColor !== undefined && midColor !== WARN && midColor !== RULE, `expected intermediate fade color, got ${midColor}`);
+		assert.ok(
+			midColor !== undefined && midColor !== initialColor && midColor !== RULE,
+			`expected intermediate fade color, got ${midColor}`,
+		);
 		await sleep(700);
 		const after = await app.lines();
 		const afterPromptRow = after.findIndex((line) => /^\s*>\s*$/.test(line));

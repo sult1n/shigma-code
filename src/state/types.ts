@@ -41,6 +41,8 @@ export type BackendEvent =
 			type: "compaction_start";
 			id: string;
 			mode: "manual" | "auto";
+			/** Метод omp (`/compact <mode>`): soft, remote, handoff, ... */
+			method?: string;
 			reason?: string;
 			action?: string;
 			at: number;
@@ -49,6 +51,7 @@ export type BackendEvent =
 			type: "compaction_end";
 			id: string;
 			mode: "manual" | "auto";
+			method?: string;
 			tokensBefore?: number;
 			tokensAfter?: number;
 			summary?: string;
@@ -134,11 +137,20 @@ export type SessionState = {
 	sessionId?: string;
 	/** `get_state.isSettled` / `session_settled`: сессия полностью простаивает. */
 	isSettled?: boolean;
+	/** `get_state.isCompacting`: контекст компактится прямо сейчас. */
+	isCompacting?: boolean;
+	/** `get_state.planModeEnabled` (нативный plan mode omp >= 19.8.3). */
+	planModeEnabled?: boolean;
 	goal?: {
 		objective?: string;
+		/** Legacy alias статуса цели (`status` или старое поле `state`). */
 		state?: string;
+		status?: string;
+		enabled?: boolean;
+		mode?: string;
 		tokenBudget?: number;
 		tokensUsed?: number;
+		timeUsedSeconds?: number;
 	} | null;
 	fastModeEnabled?: boolean;
 	fastModeActive?: boolean;

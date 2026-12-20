@@ -897,6 +897,8 @@ export type TranscriptFlags = {
 	toolFlashIds?: ReadonlySet<string>;
 	/** Плашка пользователя, подсвеченная после jump. */
 	highlightUserId?: string;
+	/** Подсказка клавиши отмены в pending-резюме инструментов. */
+	cancelHint?: string;
 };
 
 /** Заголовок свёрнутой серии шагов: одна строка без переносов. */
@@ -1043,6 +1045,7 @@ export function buildTranscriptLines(
 				const summary = summarizeTool(block.name, block.args, block.details, block.status, {
 					now,
 					startedAt: block.startedAt,
+					cancelHint: flags.cancelHint,
 				});
 				const todoTool = ["todo", "todo_write", "todowrite"].includes(block.name.toLowerCase());
 				const todoMatch = todoTool ? /^\((\d+)\/(\d+)/.exec(summary.detail ?? "") : null;

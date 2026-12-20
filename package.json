@@ -2,7 +2,7 @@
 	"name": "shigma-code",
 	"version": "0.1.2",
 	"description": "Minimal terminal UI over the omp (oh-my-pi) RPC backend",
-	"ompVersion": "19.4.0",
+	"ompVersion": "19.6.1",
 	"private": true,
 	"type": "module",
 	"engines": {

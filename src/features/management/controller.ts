@@ -14,13 +14,19 @@ import type {
 } from "./types.ts";
 import { AgentHubModal } from "./ui/agent-hub.ts";
 import { AutocompletePopup } from "./ui/autocomplete-popup.ts";
+import { BtwModal } from "./ui/btw-modal.ts";
 import { ExtensionDialogModal } from "./ui/extension-dialog.ts";
+import { InputModal } from "./ui/input-modal.ts";
 import { McpModal, type McpReconnectResult } from "./ui/mcp-modal.ts";
+import { ModalPicker } from "./ui/modal-picker.ts";
 import { ModelPickerModal } from "./ui/model-picker.ts";
 import { SessionPickerModal } from "./ui/session-picker.ts";
 import { SkillsOutputModal } from "./ui/skills-output.ts";
 import { SettingsModal } from "./ui/settings-modal.ts";
 import { TreeModal } from "./ui/tree-modal.ts";
+import type { BtwHistoryRecord } from "./types.ts";
+import { isBtwRecord, latestBtwTurn } from "./services/btw.ts";
+import { GoalCommand, type GoalUi } from "./services/goal-command.ts";
 import {
 	AutocompleteController,
 	buildFileIndex,
@@ -32,7 +38,17 @@ import { SKILLS_USAGE, SkillManager, type SkillReport } from "./services/skill-m
 import type { RpcActions } from "./services/rpc-actions.ts";
 import { SettingsStore } from "./services/settings-store.ts";
 
-export type ManagementModal = "model" | "sessions" | "tree" | "mcp" | "settings" | "skills" | "extension" | "agents";
+export type ManagementModal =
+	| "model"
+	| "sessions"
+	| "tree"
+	| "mcp"
+	| "settings"
+	| "skills"
+	| "extension"
+	| "agents"
+	| "goal"
+	| "btw";
 
 /** Lifecycle `ask`/`form` для строки в ленте. */
 export type AskEvent =
@@ -76,6 +92,10 @@ export type ManagementControllerOptions = {
 	onMcpReconnect?: () => Promise<McpReconnectResult>;
 	/** После установки/удаления скиллов перечитать их в RPC-воркере. */
 	onSkillsChanged?: () => Promise<void> | void;
+	/** Скопировать текст в буфер (OSC 52 / системный буфер). */
+	onCopyText?: (text: string) => void;
+	/** Ответ отправлен в omp (например, после approval перечитать get_state). */
+	onUiResponse?: (request: ExtensionUiRequest, response: ExtensionUiResponse) => void;
 };
 
 type AnyModal = {
@@ -94,7 +114,9 @@ export class ManagementController {
 	private themeValue: ThemeTokens;
 	private modal: AnyModal | undefined;
 	private modalKind: ManagementModal | undefined;
-	private agentsHub: AgentHubModal | undefined;
+	private agentsHub?: AgentHubModal | undefined;
+	private btwModal?: BtwModal;
+	private btwRecordId?: string;
 	private extension: ExtensionDialogModal | undefined;
 	private extensionQueue: ExtensionUiRequest[] = [];
 	private autocompleteState: AutocompleteState | null = null;
@@ -174,11 +196,17 @@ export class ManagementController {
 			case "subagents":
 				this.openAgents();
 				return true;
+			case "goal":
+				void this.runGoal(argument);
+				return true;
+			case "btw":
+				void this.runBtw(argument);
+				return true;
 			case "new":
 				return this.run(async () => {
 					await this.options.abortGeneration?.();
 					if (this.options.isGenerating?.()) {
-						this.notice("Current turn did not stop; press Esc and retry");
+						this.notice("Current turn did not stop; press Shift+Esc and retry");
 						return;
 					}
 					const result = await this.actions.newSession();
@@ -188,7 +216,7 @@ export class ManagementController {
 				return this.run(async () => {
 					await this.options.abortGeneration?.();
 					if (this.options.isGenerating?.()) {
-						this.notice("Current turn did not stop; press Esc and retry");
+						this.notice("Current turn did not stop; press Shift+Esc and retry");
 						return;
 					}
 					const result = await this.actions.fork();
@@ -475,6 +503,14 @@ export class ManagementController {
 			this.agentsHub?.onSubagentFrame(frame);
 			return;
 		}
+		if (frame.type === "btw_delta" && typeof frame.recordId === "string" && typeof frame.delta === "string") {
+			if (this.btwModal && this.btwRecordId === frame.recordId) this.btwModal.applyDelta(frame.delta);
+			return;
+		}
+		if (frame.type === "btw_record" && isBtwRecord(frame.record)) {
+			if (this.btwModal && this.btwRecordId === frame.record.id) this.btwModal.setRecord(frame.record);
+			return;
+		}
 		if (frame.type === "available_commands_update" && Array.isArray(frame.commands)) {
 			this.catalog = frame.commands as SlashCommandInfo[];
 			this.autocomplete.setCatalog(this.catalog);
@@ -530,6 +566,7 @@ export class ManagementController {
 					askNotes = undefined;
 				}
 				this.actions.respondUi(response);
+				this.options.onUiResponse?.(request, response);
 			},
 			onClose: () => this.finishExtension(request.id),
 			onNotice: (message) => this.notice(message),
@@ -560,9 +597,195 @@ export class ManagementController {
 	private clearModal(kind: ManagementModal): void {
 		if (this.modalKind === kind) {
 			if (kind === "agents") this.agentsHub = undefined;
+			if (kind === "btw") {
+				this.btwModal = undefined;
+				this.btwRecordId = undefined;
+			}
 			this.modal = undefined;
 			this.modalKind = undefined;
 			this.options.onSheetClose?.();
+		}
+	}
+
+	private openBtwRecord(record: BtwHistoryRecord): void {
+		this.resetModal();
+		const modal = new BtwModal(this.options.renderer, this.themeValue, {
+			record,
+			onCancel: (recordId) => {
+				void this.actions.btwCancel(recordId).catch((error: unknown) => {
+					this.notice(`/btw: ${error instanceof Error ? error.message : String(error)}`);
+				});
+			},
+			onClose: () => this.clearModal("btw"),
+			onCopy: (text) => {
+				if (this.options.onCopyText) this.options.onCopyText(text);
+				else this.notice("Copied");
+			},
+			onFollowUp: (question, recordId) => {
+				void this.actions.btw(question, recordId).catch((error: unknown) => {
+					this.notice(`/btw: ${error instanceof Error ? error.message : String(error)}`);
+				});
+			},
+		});
+		this.modal = modal;
+		this.modalKind = "btw";
+		this.btwModal = modal;
+		this.btwRecordId = record.id;
+	}
+
+	private async runBtw(argument: string): Promise<void> {
+		const question = argument.trim();
+		try {
+			if (!question) {
+				const records = await this.actions.getBtwHistory();
+				if (records.length === 0) {
+					this.notice("No /btw history yet. Use /btw <question>.");
+					return;
+				}
+				this.resetModal();
+				const modal = new ModalPicker(this.options.renderer, this.themeValue, {
+					title: "/btw history",
+					subtitle: "side questions",
+					footerRight: "/btw",
+					items: records.map((record) => {
+						const turn = latestBtwTurn(record);
+						const preview = (turn.answer || turn.question).replace(/\s+/g, " ").trim();
+						return {
+							id: record.id,
+							title: record.question || record.id,
+							description: `${turn.status} · ${preview.length > 80 ? `${preview.slice(0, 79)}…` : preview}`,
+						};
+					}),
+					onActivate: (item) => {
+						const record = records.find((entry) => entry.id === item.id);
+						if (record) this.openBtwRecord(record);
+					},
+					onCancel: () => this.clearModal("btw"),
+				});
+				this.modal = modal;
+				this.modalKind = "btw";
+				return;
+			}
+			const record = await this.actions.btw(question);
+			this.openBtwRecord(record);
+		} catch (error) {
+			this.notice(`/btw: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+
+	private goalUi(): GoalUi {
+		return {
+			notice: (message) => this.notice(message),
+			pick: (title, items, options) => {
+				const { promise, resolve } = Promise.withResolvers<string | undefined>();
+				this.resetModal();
+				let settled = false;
+				const finish = (value: string | undefined): void => {
+					if (settled) return;
+					settled = true;
+					resolve(value);
+				};
+				const modal = new ModalPicker(this.options.renderer, this.themeValue, {
+					title,
+					subtitle: options?.subtitle ?? "goal",
+					footerRight: "/goal",
+					items: items.map((item) => ({ id: item, title: item })),
+					height: 12,
+					onActivate: (item) => {
+						modal.dismiss();
+						finish(item.title);
+						this.clearModal("goal");
+					},
+					onCancel: () => {
+						finish(undefined);
+						this.clearModal("goal");
+					},
+				});
+				this.modal = modal;
+				this.modalKind = "goal";
+				return promise;
+			},
+			input: (title, options) => {
+				const { promise, resolve } = Promise.withResolvers<string | undefined>();
+				this.resetModal();
+				let settled = false;
+				const finish = (value: string | undefined): void => {
+					if (settled) return;
+					settled = true;
+					resolve(value);
+				};
+				const modal = new InputModal(this.options.renderer, this.themeValue, {
+					title,
+					subtitle: "goal",
+					initial: options?.initial,
+					placeholder: options?.placeholder,
+					onSubmit: (value) => {
+						finish(value);
+						this.clearModal("goal");
+					},
+					onCancel: () => {
+						finish(undefined);
+						this.clearModal("goal");
+					},
+				});
+				this.modal = modal;
+				this.modalKind = "goal";
+				return promise;
+			},
+			confirm: (title, message) => {
+				const { promise, resolve } = Promise.withResolvers<boolean>();
+				this.resetModal();
+				let settled = false;
+				const finish = (value: boolean): void => {
+					if (settled) return;
+					settled = true;
+					resolve(value);
+				};
+				const modal = new ModalPicker(this.options.renderer, this.themeValue, {
+					title,
+					subtitle: message,
+					footerRight: "/goal",
+					items: [
+						{ id: "cancel", title: "Cancel", description: "Keep the current goal" },
+						{ id: "drop", title: "Drop", description: "Remove the goal record" },
+					],
+					initialIndex: 0,
+					height: 10,
+					onActivate: (item) => {
+						modal.dismiss();
+						finish(item.id === "drop");
+						this.clearModal("goal");
+					},
+					onCancel: () => {
+						finish(false);
+						this.clearModal("goal");
+					},
+				});
+				this.modal = modal;
+				this.modalKind = "goal";
+				return promise;
+			},
+			show: (title, lines, subtitle) => {
+				this.resetModal();
+				const modal = new SkillsOutputModal(this.options.renderer, this.themeValue, {
+					title,
+					subtitle,
+					footerRight: "/goal",
+					lines,
+					onClose: () => this.clearModal("goal"),
+				});
+				this.modal = modal;
+				this.modalKind = "goal";
+			},
+		};
+	}
+
+	private async runGoal(argument: string): Promise<void> {
+		try {
+			const command = new GoalCommand(this.actions, this.goalUi());
+			await command.run(argument);
+		} catch (error) {
+			this.notice(`Goal: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 
@@ -573,6 +796,10 @@ export class ManagementController {
 			this.modal = undefined;
 		}
 		if (this.modalKind === "agents") this.agentsHub = undefined;
+		if (this.modalKind === "btw") {
+			this.btwModal = undefined;
+			this.btwRecordId = undefined;
+		}
 		this.modalKind = undefined;
 		this.hideAutocomplete();
 	}

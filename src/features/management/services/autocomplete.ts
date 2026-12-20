@@ -13,6 +13,9 @@ import { fuzzyRank, fuzzyScore } from "./fuzzy.ts";
 export const BUILTIN_COMMANDS: readonly SlashCommandInfo[] = [
 	{ name: "model", source: "builtin", aliases: ["switch"], description: "select model and thinking level (Alt+P)" },
 	{ name: "plan", source: "builtin", description: "toggle plan mode (agent plans before executing)" },
+	{ name: "vibe", source: "builtin", description: "toggle vibe mode (director delegates work to worker subagents)" },
+	{ name: "goal", source: "builtin", description: "toggle goal mode (persistent autonomous objective for this session)" },
+	{ name: "btw", source: "builtin", description: "ask a side question, or browse this session's BTW history" },
 	{ name: "sessions", source: "builtin", aliases: ["resume"], description: "list and switch sessions" },
 	{ name: "tree", source: "builtin", description: "conversation branch tree" },
 	{ name: "mcp", source: "builtin", description: "MCP servers: toggle and reconnect" },
@@ -60,6 +63,9 @@ const DEAD_TUI_COMMANDS = new Set([
 const BUILTIN_ORDER = [
 	"model",
 	"sessions",
+	"goal",
+	"btw",
+	"vibe",
 	"thinking",
 	"mcp",
 	"agents",
@@ -186,12 +192,14 @@ export function buildCommandIndex(catalog: readonly SlashCommandInfo[] = []): Co
 	};
 }
 
-/** Поиск команд по query без ведущего `/`. */
-export function searchCommands(index: CommandIndex, query: string, limit = 30): SlashCommandInfo[] {
+/** Поиск команд по query без ведущего `/`; без limit возвращает все совпадения. */
+export function searchCommands(index: CommandIndex, query: string, limit?: number): SlashCommandInfo[] {
 	const clean = query.replace(/^\//, "");
-	if (!clean.trim()) return index.primary.slice(0, limit);
+	if (!clean.trim()) {
+		return limit === undefined ? index.primary : index.primary.slice(0, limit);
+	}
 	const exact = clean.toLowerCase();
-	const ranked = fuzzyRank(index.commands, clean, (command) => index.searchText(command), limit);
+	const ranked = fuzzyRank(index.commands, clean, (command) => index.searchText(command));
 	// Точное имя/алиас всегда выше более длинного fuzzy-совпадения: иначе
 	// динамическая /modelpreset обгоняет каноническую /model по описанию.
 	ranked.sort((a, b) => {
@@ -200,11 +208,12 @@ export function searchCommands(index: CommandIndex, query: string, limit = 30): 
 		if (aExact !== bExact) return aExact ? -1 : 1;
 		return b.score - a.score;
 	});
-	return ranked.map((result) => result.item);
+	const items = ranked.map((result) => result.item);
+	return limit === undefined ? items : items.slice(0, limit);
 }
 
-/** Пункты popup для `/`. */
-export function commandItems(index: CommandIndex, query: string, limit = 30): PickerItem[] {
+/** Пункты popup для `/`; без limit список не обрезается и счётчик показывает реальное число. */
+export function commandItems(index: CommandIndex, query: string, limit?: number): PickerItem[] {
 	return searchCommands(index, query, limit).map((command) => ({
 		id: `cmd:${command.name}`,
 		title: `/${command.name}`,
@@ -366,19 +375,19 @@ export function buildFileIndex(options: FileIndexOptions): FileEntry[] {
 
 export type FileSearchResult = { entry: FileEntry; score: number };
 
-/** Поиск файлов: при пустом query — первые файлы в стабильном порядке. */
-export function searchFiles(files: readonly FileEntry[], query: string, limit = 30): FileSearchResult[] {
+/** Поиск файлов: при пустом query — файлы в стабильном порядке; без limit — все. */
+export function searchFiles(files: readonly FileEntry[], query: string, limit?: number): FileSearchResult[] {
 	const clean = query.trim();
 	if (!clean) {
-		return [...files]
+		const sorted = [...files]
 			.sort((a, b) => {
 				const depthA = a.relative.split("/").length;
 				const depthB = b.relative.split("/").length;
 				if (depthA !== depthB) return depthA - depthB;
 				return a.relative.localeCompare(b.relative);
 			})
-			.slice(0, limit)
 			.map((entry) => ({ entry, score: 0 }));
+		return limit === undefined ? sorted : sorted.slice(0, limit);
 	}
 	const scored: FileSearchResult[] = [];
 	for (const entry of files) {
@@ -389,11 +398,11 @@ export function searchFiles(files: readonly FileEntry[], query: string, limit = 
 		scored.push({ entry, score });
 	}
 	scored.sort((a, b) => b.score - a.score || a.entry.relative.length - b.entry.relative.length);
-	return scored.slice(0, limit);
+	return limit === undefined ? scored : scored.slice(0, limit);
 }
 
-/** Пункты popup для `@`. */
-export function fileItems(files: readonly FileEntry[], query: string, limit = 30): PickerItem[] {
+/** Пункты popup для `@`; без limit список не обрезается. */
+export function fileItems(files: readonly FileEntry[], query: string, limit?: number): PickerItem[] {
 	return searchFiles(files, query, limit).map(({ entry }) => ({
 		id: `file:${entry.relative}`,
 		title: entry.relative,
@@ -491,7 +500,8 @@ export type AutocompleteOptions = {
 export class AutocompleteController {
 	private index: CommandIndex;
 	private fileList: readonly FileEntry[];
-	private readonly limit: number;
+	/** Явный лимит для popup; по умолчанию не обрезаем — счётчик должен быть точным. */
+	private readonly limit?: number;
 	private trigger: AutocompleteTrigger | null = null;
 	private items: PickerItem[] = [];
 	private selected = 0;
@@ -499,7 +509,7 @@ export class AutocompleteController {
 	constructor(options: AutocompleteOptions = {}) {
 		this.index = buildCommandIndex(options.catalog ?? []);
 		this.fileList = options.files ?? [];
-		this.limit = options.limit ?? 30;
+		this.limit = options.limit;
 	}
 
 	/** Добавить/заменить каталог команд (из `available_commands_update`). */

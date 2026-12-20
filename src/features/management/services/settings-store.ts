@@ -24,6 +24,8 @@ export type ManagementSettings = {
 	keepMenusOpen: boolean;
 	/** Сворачивать длинные серии Thinking+тулзов в одну строку. */
 	collapseLongTurns: boolean;
+	/** `true` — обычный Esc отменяет генерацию; `false` — только Shift+Esc. */
+	cancelWithEsc: boolean;
 };
 
 export const DEFAULT_SETTINGS: ManagementSettings = {
@@ -37,6 +39,7 @@ export const DEFAULT_SETTINGS: ManagementSettings = {
 	showTools: true,
 	keepMenusOpen: false,
 	collapseLongTurns: true,
+	cancelWithEsc: false,
 };
 
 export type SettingsStorage = {
@@ -112,6 +115,7 @@ export const SETTING_ROWS: ReadonlyArray<{
 	{ key: "autoRetry", label: "Auto-retry", hint: "set_auto_retry", kind: "boolean" },
 	{ key: "keepMenusOpen", label: "Keep menus open", hint: "stay open after choosing", kind: "boolean" },
 	{ key: "collapseLongTurns", label: "Collapse long turns", hint: "Ctrl+H toggles, Ctrl+O expands all", kind: "boolean" },
+	{ key: "cancelWithEsc", label: "Cancel generation with Esc", hint: "off: Shift+Esc cancels generation", kind: "boolean" },
 ];
 
 /** Строки для SettingsModal. */

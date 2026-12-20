@@ -87,6 +87,12 @@ export class InputModal extends ModalFrame {
 		return true;
 	}
 
+	dismiss(): void {
+		if (this.closed) return;
+		this.closed = true;
+		this.destroy();
+	}
+
 	submit(): void {
 		if (this.closed) return;
 		const value = this.value;

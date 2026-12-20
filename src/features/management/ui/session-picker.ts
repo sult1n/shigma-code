@@ -14,6 +14,7 @@ import {
 	type SessionSummary,
 } from "../services/session-store.ts";
 import { ModalPicker, type PreviewData } from "./modal-picker.ts";
+import { shortcutKeyName } from "../../../format/keyboard.ts";
 
 export type SessionPickerActions = Pick<
 	RpcActions,
@@ -74,27 +75,44 @@ export class SessionPickerModal extends ModalPicker {
 			title: "Sessions",
 			items: [],
 			height: 26,
-			footer: "↑/↓ select · Enter open · n new · f fork · a all projects · r refresh · d/Del delete · Esc",
+			footer: `↑/↓ select · Enter open · n new · f fork · ${(options.allProjects ?? true) ? "a current project" : "a all projects"} · r refresh · d/Del delete · Esc`,
 			emptyText: "No sessions found",
 			split: true,
 			preview: previewSession,
 			onActivate: (item) => void this.activateItem(item),
 			onCancel: () => options.onClose?.(),
-			onKey: (key) => this.customKey(key),
+			onKey: (key, picker) => this.customKey(key, picker),
 		});
 		this.actions = options.actions;
 		this.sessionOptions = options;
-		this.allProjects = options.allProjects ?? false;
+		this.allProjects = options.allProjects ?? true;
 		this.ready = this.load();
 	}
 
+	private defaultFooter(): string {
+		const toggle = this.allProjects ? "a current project" : "a all projects";
+		return `↑/↓ select · Enter open · n new · f fork · ${toggle} · r refresh · d/Del delete · Esc`;
+	}
+
 	private async load(): Promise<void> {
+		// Сначала синхронно показываем список с диска, затем уточняем
+		// current-маркер из RPC: модалка не должна висеть пустой, пока
+		// get_state ещё не ответил.
+		this.loadIndex();
 		try {
 			const state = await this.actions.getState();
-			this.currentFile = state.sessionFile;
+			const next = state.sessionFile;
+			if (next !== this.currentFile) {
+				this.currentFile = next;
+				// preferPath мог повлиять на выбор continuation-копии.
+				if (this.mode === "sessions") this.loadIndex();
+			}
 		} catch {
 			// без индикатора текущей сессии
 		}
+	}
+
+	private loadIndex(): void {
 		try {
 			this.sessions = indexSessions({
 				cwd: this.sessionOptions.cwd,
@@ -111,7 +129,7 @@ export class SessionPickerModal extends ModalPicker {
 		this.setItems(this.toItems(), { keepSelection: true });
 		const scope = this.allProjects ? "all projects" : "current project";
 		this.setTitle("Sessions", `${scope} · ${this.sessions.length}`);
-		this.setFooter("↑/↓ select · Enter open · n new · f fork · a all projects · r refresh · d/Del delete · Esc");
+		this.setFooter(this.defaultFooter());
 	}
 
 	private toItems(): PickerItem[] {
@@ -127,15 +145,16 @@ export class SessionPickerModal extends ModalPicker {
 		});
 	}
 
-	private customKey(key: KeyEvent): boolean {
+	private customKey(key: KeyEvent, picker: ModalPicker): boolean {
 		if (this.confirmingDelete) {
-			if (key.name === "y") {
+			const confirmKey = shortcutKeyName(key.name);
+			if (confirmKey === "y") {
 				void this.confirmDelete();
 				return true;
 			}
-			if (key.name === "n" || key.name === "escape") {
+			if (confirmKey === "n" || confirmKey === "escape") {
 				this.confirmingDelete = undefined;
-				this.setFooter("↑/↓ select · Enter open · n new · f fork · a all projects · r refresh · d/Del delete · Esc");
+				this.setFooter(this.defaultFooter());
 				return true;
 			}
 			return true;
@@ -143,7 +162,7 @@ export class SessionPickerModal extends ModalPicker {
 		if (this.busy) return true;
 		if (this.mode === "sessions") {
 			const deleteKey =
-				key.name === "delete" || (key.ctrl && key.name === "d") || (key.name === "d" && this.query === "");
+				key.name === "delete" || (key.ctrl && key.name === "d") || (key.name === "d" && picker.query === "");
 			if (deleteKey) {
 				this.askDelete(this.selectedItem);
 				return true;
@@ -155,11 +174,13 @@ export class SessionPickerModal extends ModalPicker {
 				this.pendingFallback = undefined;
 				this.setItems(this.toItems());
 				this.setTitle("Sessions", `${this.allProjects ? "all projects" : "current project"} · ${this.sessions.length}`);
+				this.setFooter(this.defaultFooter());
 				return true;
 			}
 			return false;
 		}
 		if (key.ctrl || key.meta || key.option) return false;
+		if (picker.query !== "") return false;
 		if (key.name === "n") {
 			void this.newSession();
 			return true;
@@ -193,7 +214,7 @@ export class SessionPickerModal extends ModalPicker {
 
 	private async newSession(): Promise<void> {
 		if (!(await this.stopIfBusy())) {
-			this.setFooter("Current turn did not stop; press Esc and retry");
+			this.setFooter("Current turn did not stop; press Shift+Esc and retry");
 			return;
 		}
 		this.busy = true;
@@ -216,7 +237,7 @@ export class SessionPickerModal extends ModalPicker {
 
 	private async forkSession(): Promise<void> {
 		if (!(await this.stopIfBusy())) {
-			this.setFooter("Current turn did not stop; press Esc and retry");
+			this.setFooter("Current turn did not stop; press Shift+Esc and retry");
 			return;
 		}
 		this.busy = true;
@@ -249,7 +270,7 @@ export class SessionPickerModal extends ModalPicker {
 		if (!summary) return;
 		const wasActive = this.currentFile === summary.path;
 		if (wasActive && !(await this.stopIfBusy())) {
-			this.setFooter("Current turn did not stop; press Esc and retry");
+			this.setFooter("Current turn did not stop; press Shift+Esc and retry");
 			return;
 		}
 		try {
@@ -282,7 +303,7 @@ export class SessionPickerModal extends ModalPicker {
 	private async activateItem(item: PickerItem): Promise<void> {
 		if (this.busy) return;
 		if (!(await this.stopIfBusy())) {
-			this.setFooter("Current turn did not stop; press Esc and retry");
+			this.setFooter("Current turn did not stop; press Shift+Esc and retry");
 			return;
 		}
 		if (this.mode === "fallback") {

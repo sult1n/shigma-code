@@ -16,6 +16,8 @@ export type ToolSummaryMeta = {
 	now?: number;
 	/** Когда tool-блок появился в ленте. */
 	startedAt?: number;
+	/** Подсказка клавиши отмены: по умолчанию `shift+esc`. */
+	cancelHint?: string;
 };
 
 const MAX = 120;
@@ -393,11 +395,15 @@ export function summarizeTool(
 	}
 
 	if (tool === "compact") {
-		if (status === "pending") return { label: "Compacting context", kind: "other", detail: "esc to cancel" };
+		if (status === "pending") {
+			return { label: "Compacting context", kind: "other", detail: `${meta?.cancelHint?.trim() || "shift+esc"} to cancel` };
+		}
 		const record = (details && typeof details === "object" ? details : {}) as Record<string, unknown>;
 		const before = tokenNumber(a.before ?? a.tokensBefore ?? record.before ?? record.tokensBefore);
 		const after = tokenNumber(a.after ?? a.tokensAfter ?? record.after ?? record.tokensAfter);
+		const method = str(a, "method") ?? str(record, "method");
 		let label = "Compacted context";
+		if (method) label += ` ${method}`;
 		if (before !== undefined && after !== undefined) label += ` (${compactTokens(before)} → ${compactTokens(after)})`;
 		else if (before !== undefined) label += ` (${compactTokens(before)} tokens)`;
 		if (record.aborted === true) return { label, kind: "other", detail: "cancelled" };

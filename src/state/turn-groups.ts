@@ -53,7 +53,10 @@ export function turnGroupToolCount(steps: readonly Block[]): number {
 
 export function shouldCollapseTurn(steps: readonly Block[]): boolean {
 	const toolCount = turnGroupToolCount(steps);
-	return steps.length >= 3 || toolCount >= 2;
+	// Одиночный thinking или одиночный тулз оставляем как есть, но связку
+	// thinking + tool сворачиваем: иначе после обрыва/ошибки в середине хода
+	// такая серия остаётся развёрнутой рядом со свёрнутыми соседями.
+	return steps.length >= 3 || toolCount >= 2 || (toolCount >= 1 && steps.some((step) => step.kind === "thinking"));
 }
 
 export function summarizeTurnGroup(steps: readonly Block[]): TurnGroupCounts {

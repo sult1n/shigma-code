@@ -181,6 +181,52 @@ export type SlashCommandInfo = {
 	subcommands?: Array<{ name: string; description?: string }>;
 };
 
+/** Goal record из RPC `goal` / `get_state` / `goal_updated` (omp 19.6+). */
+export type OmpGoalStatus = "active" | "paused" | "budget-limited" | "complete" | "dropped";
+
+export type OmpGoal = {
+	id?: string;
+	objective?: string;
+	status?: OmpGoalStatus | string;
+	tokenBudget?: number;
+	tokensUsed?: number;
+	timeUsedSeconds?: number;
+	createdAt?: number;
+	updatedAt?: number;
+};
+
+/** GoalModeState: обёртка omp вокруг Goal с флагом enabled/mode. */
+export type OmpGoalModeState = {
+	enabled?: boolean;
+	mode?: "active" | "exiting" | string;
+	reason?: string;
+	goal?: OmpGoal;
+};
+
+/** Ответ RPC-команды `goal` (`get`/`create`/`resume`/`pause`/`drop`). */
+export type OmpGoalResult = {
+	goal?: OmpGoal | null;
+	state?: OmpGoalModeState | null;
+};
+
+/** Один ход side-вопроса `/btw` из RPC. */
+export type BtwHistoryTurn = {
+	question: string;
+	answer: string;
+	status: "running" | "complete" | "cancelled" | "error" | "interrupted" | string;
+	createdAt?: number;
+	updatedAt?: number;
+	error?: string;
+};
+
+/** Топик `/btw`: первый вопрос/ответ и follow-up ходы. */
+export type BtwHistoryRecord = BtwHistoryTurn & {
+	id: string;
+	leafId?: string | null;
+	title?: string;
+	followUps?: BtwHistoryTurn[];
+};
+
 /** Запись сессии (общая структурная часть; omp добавляет свои типы). */
 export type SessionEntry = {
 	type: string;
@@ -273,6 +319,10 @@ export type ExtensionUiRequest = {
 	targetId?: string;
 	questions?: AskQuestion[];
 	html?: string;
+	/** omp помечает select как approval (например, подтверждение плана). */
+	approval?: boolean;
+	/** Абсолютный путь plan-файла в approval-запросе. */
+	planFilePath?: string;
 	[key: string]: unknown;
 };
 

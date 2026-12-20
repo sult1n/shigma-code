@@ -8,6 +8,7 @@ export type SkillsOutputOptions = {
 	title: string;
 	subtitle?: string;
 	lines?: readonly string[];
+	footerRight?: string;
 	onClose?: () => void;
 };
 
@@ -22,7 +23,7 @@ export class SkillsOutputModal extends ModalFrame {
 			title: options.title,
 			subtitle: options.subtitle,
 			footer: "↑/↓ · PgUp/PgDn · Esc — close",
-			footerRight: "/skills",
+			footerRight: options.footerRight ?? "/skills",
 			height: 20,
 			onClose: () => options.onClose?.(),
 		});

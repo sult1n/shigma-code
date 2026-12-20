@@ -156,7 +156,7 @@ test("logs: /logs закрывается по Esc", { timeout: 60_000 }, async (
 	}
 });
 
-test("generation: живая строка со спиннером, таймером, токенами и esc to cancel", { timeout: 60_000 }, async () => {
+test("generation: живая строка со спиннером, таймером, токенами и shift+esc to cancel", { timeout: 60_000 }, async () => {
 	const app = await boot(100, 34, 1);
 	try {
 		await app.type("hello");
@@ -166,7 +166,7 @@ test("generation: живая строка со спиннером, таймер�
 		assert.ok(activity, screen.join("\n"));
 		assert.match(
 			activity!.trim(),
-			/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] (Thinking|Generating|Running [^.]*)\.\.\. \(\d+s · ↑ [\d.]+k? tokens · esc to cancel\)/,
+			/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] (Thinking|Generating|Running [^.]*)\.\.\. \(\d+s · ↑ [\d.]+k? tokens · shift\+esc to cancel\)/,
 			activity,
 		);
 		assert.ok(!screen.join("\n").toLowerCase().includes("hamster"), "без шуточных фраз");
@@ -305,6 +305,53 @@ test("/switch opens the model picker", { timeout: 60_000 }, async () => {
 		await app.key("enter");
 		const screen = await app.waitForText("Models");
 		assert.ok(screen.some((line) => line.includes("demo/demo-model")), screen.join("\n"));
+	} finally {
+		await app.close();
+	}
+});
+
+test("input: Russian layout Kitty CSI-u keeps Ctrl+W/A/E/U/C working and still types Cyrillic", { timeout: 90_000 }, async () => {
+	const app = await boot();
+	try {
+		const emptyComposer = (lines: readonly string[]): boolean => lines.some((line) => line.trim() === ">");
+		await app.waitForText("MCP:");
+		// Обычный набор кириллицей не должен ломаться нормализацией имён.
+		await app.type("привет");
+		let screen = await app.waitForText("> привет");
+		assert.ok(screen.some((line) => line.includes("> привет")), screen.join("\n"));
+		await app.key("ctrl+u");
+
+		// Ctrl+Ц (kitty CSI-u) = Ctrl+W: удалить слово назад.
+		await app.type("alpha beta");
+		await app.writeRaw("\x1b[1094;5u");
+		screen = await app.waitForText("> alpha");
+		assert.ok(screen.some((line) => line.trim() === "> alpha"), screen.join("\n"));
+		await app.writeRaw("\x1b[1075;5u");
+		await app.waitFor(emptyComposer);
+
+		// Ctrl+Ф = Ctrl+A в начало, Ctrl+У = Ctrl+E в конец.
+		await app.type("abc");
+		await app.writeRaw("\x1b[1092;5u");
+		await app.type("x");
+		screen = await app.waitForText("> xabc");
+		assert.ok(screen.some((line) => line.includes("> xabc")), screen.join("\n"));
+		await app.writeRaw("\x1b[1091;5u");
+		await app.type("y");
+		screen = await app.waitForText("> xabcy");
+		assert.ok(screen.some((line) => line.includes("> xabcy")), screen.join("\n"));
+
+		// Ctrl+Г = Ctrl+U: удалить до начала строки.
+		await app.writeRaw("\x1b[1075;5u");
+		screen = await app.waitFor(emptyComposer);
+		assert.ok(emptyComposer(screen), screen.join("\n"));
+
+		// Ctrl+С = Ctrl+C: при непустом вводе очищает его, не выходя из приложения.
+		await app.type("clear me");
+		await app.waitForText("> clear me");
+		await app.writeRaw("\x1b[1089;5u");
+		screen = await app.waitFor(emptyComposer);
+		assert.ok(emptyComposer(screen), screen.join("\n"));
+		assert.ok(screen.some((line) => line.includes("MCP:")), screen.join("\n"));
 	} finally {
 		await app.close();
 	}

@@ -8,6 +8,7 @@ import { buildUiResponse, presentationText, type UiDialogResult } from "../servi
 import { AskSheet } from "./ask-sheet.ts";
 import { InputModal } from "./input-modal.ts";
 import { ModalPicker } from "./modal-picker.ts";
+import { shortcutKeyName } from "../../../format/keyboard.ts";
 
 
 export type ExtensionDialogOptions = {
@@ -86,7 +87,7 @@ export class ExtensionDialogModal {
 				onActivate: (item) => this.respond({ kind: "confirmed", confirmed: item.id === "yes" }),
 				onCancel: () => this.respond({ kind: "cancelled" }),
 				onKey: (key) => {
-					const name = (key.name ?? "").toLowerCase();
+					const name = shortcutKeyName(key.name);
 					const sequence = (key.sequence ?? "").toLowerCase();
 					if (name === "y" || sequence === "y") {
 						this.respond({ kind: "confirmed", confirmed: true });
@@ -102,10 +103,11 @@ export class ExtensionDialogModal {
 			return;
 		}
 
-		// select (в том числе checkbox-список)
+		// select (в том числе checkbox-список и plan approval)
 		const optionsList = request.options ?? [];
 		const checked = new Set(request.checkedIndices ?? []);
 		const isCheckbox = request.selectionMarker === "checkbox";
+		const isApproval = request.approval === true;
 		const markable = request.markableCount ?? optionsList.length;
 		const rowItems: PickerItem[] = optionsList.map((option, index) => ({
 			id: `option:${index}`,
@@ -114,15 +116,40 @@ export class ExtensionDialogModal {
 			current: isCheckbox ? checked.has(index) : undefined,
 			payload: index,
 		}));
+		// В approval-select omp кладёт многострочный preview плана в title;
+		// заголовок ModalPicker однострочный, поэтому preview уходит в split-панель.
+		const rawTitle = request.message || request.title;
+		const titleLines = rawTitle.split(/\r?\n/);
+		const approvalHeadline = isApproval ? (titleLines[0] ?? rawTitle).trim() : rawTitle;
+		const approvalPreview = isApproval
+			? titleLines
+					.slice(1)
+					.map((line) => line.trimEnd())
+					.join("\n")
+					.trim()
+			: "";
 		this.picker = new ModalPicker(renderer, theme, {
-			title: request.message || request.title,
-			subtitle: `extension · select${isCheckbox ? " (checkbox)" : ""}`,
+			title: approvalHeadline,
+			subtitle: isApproval
+				? "extension · plan approval"
+				: `extension · select${isCheckbox ? " (checkbox)" : ""}`,
 			items: rowItems,
 			height: Math.min(26, Math.max(10, optionsList.length + 6)),
 			initialIndex: request.initialIndex ?? 0,
+			...(isApproval && approvalPreview
+				? {
+						split: true,
+						preview: () => ({
+							title: request.planFilePath ? `Plan · ${request.planFilePath}` : "Plan preview",
+							lines: approvalPreview.split("\n").map((line) => ({ value: line || " " })),
+						}),
+					}
+				: {}),
 			footer: isCheckbox
 				? "↑/↓ select · Space toggle · Enter submit · Esc cancel"
-				: "↑/↓ select · Enter choose · Esc cancel",
+				: isApproval
+					? "↑/↓ select · Enter confirm/refine · Esc cancel"
+					: "↑/↓ select · Enter choose · Esc cancel",
 			onActivate: (item) => this.selectOption(item, isCheckbox, checked, markable),
 			onCancel: () => this.respond({ kind: "cancelled" }),
 			onKey: (key, picker) => {

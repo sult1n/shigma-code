@@ -53,10 +53,29 @@ test("summary: Thought, files, patterns, commands и failed", () => {
 	assert.match(summary, /10 thinking tok/);
 });
 
-test("порог: 3 блока или 2 тулза", () => {
-	assert.equal(shouldCollapseTurn([thinking("t"), tool("a", "read")]), false);
+test("порог: 3 блока, 2 тулза или thinking+тулз", () => {
+	assert.equal(shouldCollapseTurn([thinking("t")]), false);
+	assert.equal(shouldCollapseTurn([tool("a", "read")]), false);
+	assert.equal(shouldCollapseTurn([thinking("t"), tool("a", "read")]), true);
+	assert.equal(shouldCollapseTurn([tool("a", "read"), thinking("t")]), true);
 	assert.equal(shouldCollapseTurn([tool("a", "read"), tool("b", "grep")]), true);
 	assert.equal(shouldCollapseTurn([thinking("t"), tool("a", "read"), tool("b", "wait")]), true);
+});
+
+test("прерванная короткая серия thinking+tool сворачивается", () => {
+	const collapsed = collapseCompletedTurns(
+		state([
+			{ kind: "user", id: "u1", text: "go" },
+			thinking("t1"),
+			tool("r1", "bash"),
+			{ kind: "assistant", id: "err", text: "Error: Interrupted by user", startedAt: 0, endedAt: 1 },
+			{ kind: "user", id: "u2", text: "next" },
+		]),
+	);
+	const group = collapsed.blocks.find((block) => block.kind === "turnGroup");
+	assert.ok(group && group.kind === "turnGroup");
+	assert.deepEqual(group.steps.map((step) => step.id), ["t1", "r1"]);
+	assert.equal(group.expanded, false);
 });
 
 test("завершённый ход сворачивается, активный — нет", () => {

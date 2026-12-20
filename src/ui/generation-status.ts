@@ -20,11 +20,14 @@ export type GenerationLineOptions = {
 	retry?: GenerationRetry;
 	/** Тишина LLM дольше порога: Gen Bar рисует Stalled цветом warn. */
 	stalledMs?: number;
+	/** Подсказка клавиши отмены: по умолчанию `shift+esc`. */
+	cancelHint?: string;
 };
 
 /** Состояние паузы перед автоматическим повтором хода. */
 export type GenerationRetry = {
 	attempt: number;
+	/** 0 — попытки не ограничены (stall-retry). */
 	maxAttempts: number;
 	/** Текст ошибки провайдера (может быть пустым). */
 	errorMessage?: string;
@@ -64,25 +67,27 @@ export type GenerationSegment = {
 export function generationLineSegments(opts: GenerationLineOptions): GenerationSegment[] {
 	const spinner: GenerationSegment = { text: spinnerFrame(opts.frame), role: "spinner" };
 	const space: GenerationSegment = { text: " ", role: "normal" };
+	const cancelHint = opts.cancelHint?.trim() || "shift+esc";
 	if (opts.stalledMs !== undefined) {
 		const silence = Math.max(1, Math.round(opts.stalledMs / 1000));
-		return [spinner, space, { text: `Stalled (no tokens for ${silence}s) · esc to cancel`, role: "normal" }];
+		return [spinner, space, { text: `Stalled (no tokens for ${silence}s) · ${cancelHint} to cancel`, role: "normal" }];
 	}
 	const elapsedMs = opts.now - (opts.retry?.startedAt ?? opts.startedAt);
 	const seconds = Number.isFinite(elapsedMs) ? Math.floor(Math.max(0, elapsedMs) / 1000) : 0;
 	if (opts.retry) {
 		const attempt = Number.isFinite(opts.retry.attempt) ? Math.max(1, Math.trunc(opts.retry.attempt)) : 1;
-		const max = Number.isFinite(opts.retry.maxAttempts) ? Math.max(attempt, Math.trunc(opts.retry.maxAttempts)) : attempt;
+		const maxAttempts = Number.isFinite(opts.retry.maxAttempts) ? Math.trunc(opts.retry.maxAttempts) : 0;
+		const counter = maxAttempts > 0 ? `${attempt}/${Math.max(attempt, maxAttempts)}` : `${attempt}/∞`;
 		const error = shortRetryError(opts.retry.errorMessage);
 		const detail = error ? ` · ${error}` : "";
-		return [spinner, space, { text: `Retrying (${attempt}/${max})${detail} (${seconds}s · esc to cancel)`, role: "normal" }];
+		return [spinner, space, { text: `Retrying (${counter})${detail} (${seconds}s · ${cancelHint} to cancel)`, role: "normal" }];
 	}
 	const action = opts.action.length > 0 ? opts.action : "Thinking";
 	const label = action.endsWith("...") ? action : `${action}...`;
 	return [
 		spinner,
 		space,
-		{ text: `${label} (${seconds}s · ↑ ${formatTokens(opts.tokens)} tokens · esc to cancel)`, role: "normal" },
+		{ text: `${label} (${seconds}s · ↑ ${formatTokens(opts.tokens)} tokens · ${cancelHint} to cancel)`, role: "normal" },
 	];
 }
 /** Короткий однострочный текст ошибки для Gen Bar. */
@@ -94,8 +99,8 @@ export function shortRetryError(text: string | undefined, maxLength = 48): strin
 }
 
 /**
- * `<spinner> <Action>... (<Xs> · ↑ <N> tokens · esc to cancel)`.
- * Во время auto-retry: `<spinner> Retrying (1/3) · <error> (<Xs> · esc to cancel)`.
+ * `<spinner> <Action>... (<Xs> · ↑ <N> tokens · shift+esc to cancel)`.
+ * Во время auto-retry: `<spinner> Retrying (1/3) · <error> (<Xs> · shift+esc to cancel)`.
  * Многоточие не дублируется, если действие уже им заканчивается.
  */
 export function formatGenerationLine(opts: GenerationLineOptions): string {

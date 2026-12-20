@@ -168,6 +168,36 @@ test("RPC: error без id сразу реджектит pending get_messages", 
 	}
 });
 
+test("RPC: goal и /btw команды", async () => {
+	const { transport, actions } = setup({
+		goal: { goal: { objective: "x" }, state: null },
+		btw: { record: { id: "r1", question: "q", answer: "a", status: "complete" } },
+		btw_cancel: { cancelled: true },
+		get_btw_history: { records: [] },
+	});
+	await actions.goal("create", { objective: "x", tokenBudget: 50 });
+	const goal = transport.last("goal")!;
+	assert.deepEqual(
+		{ type: goal.type, op: goal.op, objective: goal.objective, budget: goal.token_budget },
+		{ type: "goal", op: "create", objective: "x", budget: 50 },
+	);
+	const record = await actions.btw("question", "topic", true);
+	assert.deepEqual(record, { id: "r1", question: "q", answer: "a", status: "complete" });
+	const btw = transport.last("btw")!;
+	assert.deepEqual(
+		{ question: btw.question, recordId: btw.recordId, inject: btw.inject },
+		{ question: "question", recordId: "topic", inject: true },
+	);
+	assert.equal(await actions.btwCancel("topic"), true);
+	assert.deepEqual(
+		{ type: transport.last("btw_cancel")?.type, recordId: transport.last("btw_cancel")?.recordId },
+		{ type: "btw_cancel", recordId: "topic" },
+	);
+	assert.deepEqual(await actions.getBtwHistory(), []);
+	assert.equal(transport.last("get_btw_history")?.type, "get_btw_history");
+	actions.dispose();
+});
+
 test("RPC: extension_ui_request, notice и respondUi", async () => {
 	const { transport, actions } = setup();
 	const requests: string[] = [];

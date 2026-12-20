@@ -11,7 +11,8 @@ import { CliRenderEvents, createCliRenderer, type CliRenderer } from "@opentui/c
 import { writeFileSync } from "node:fs";
 import { App } from "./ui/app.ts";
 import { MockBackend } from "./backend/mock.ts";
-import { OmpRpcBackend, StreamStallWatchdog } from "./backend/rpc.ts";
+import { OmpRpcBackend, StreamStallWatchdog, isCompactionNoOpMessage } from "./backend/rpc.ts";
+import { detectOmpCapabilities } from "./backend/omp-capabilities.ts";
 import { TransportProxy } from "./backend/transport-proxy.ts";
 import type { Backend } from "./backend/types.ts";
 import {
@@ -33,6 +34,7 @@ import { collapseCompletedTurns, expandTurnGroups, flattenTurnGroups } from "./s
 import { PromptHistory } from "./state/history.ts";
 import { parseInput } from "./format/dock.ts";
 import { COMMAND_HELP, builtinCatalog } from "./format/commands.ts";
+import { latinKeyName, shortcutKeyName } from "./format/keyboard.ts";
 import { RpcActions } from "./features/management/services/rpc-actions.ts";
 import { ManagementController, type AskEvent } from "./features/management/controller.ts";
 import { SettingsStore } from "./features/management/services/settings-store.ts";
@@ -77,6 +79,17 @@ import type { BackendEvent, UiState } from "./state/types.ts";
 
 const VERSION = "19.5.0";
 const PLAN_MODE_EXTENSION = fileURLToPath(new URL("./backend/plan-mode-extension.ts", import.meta.url));
+const VIBE_MODE_EXTENSION = fileURLToPath(new URL("./backend/vibe-mode-extension.ts", import.meta.url));
+/** Режимы `/compact <mode>` из omp: это builtin slash-команда, а не customInstructions. */
+const COMPACT_MODES: Record<string, true> = {
+	remote: true,
+	snapcompact: true,
+	handoff: true,
+	soft: true,
+	spotlight: true,
+	shake: true,
+	smolscan: true,
+};
 
 type Args = {
 	mock: boolean;
@@ -236,19 +249,23 @@ async function main(): Promise<void> {
 
 	const registry = loadThemes();
 	const configStore = new ConfigStore({ path: args.configPath });
+	const ompCaps = args.mock ? { command: "", nativePlanMode: false } : detectOmpCapabilities();
 	let themeName = args.theme ?? configStore.config.theme ?? DEFAULT_THEME;
 	if (!registry.has(themeName)) themeName = DEFAULT_THEME;
 	let theme: Theme = registry.get(themeName);
+	const cancelKeyLabel = (): string => (configStore.config.cancelWithEsc ? "Esc" : "Shift+Esc");
 
 	const makeBackend = (): Backend =>
 		args.mock
 			? new MockBackend()
 			: new OmpRpcBackend({
 					cwd: args.cwd,
-					// omp 19.4.0 не умеет нативный plan mode через RPC: расширение
-					// даёт локальную команду `/plan on|off`, ограничивает тулзы и
-					// добавляет read-only инструкцию в системный промпт.
-					args: ["--mode", "rpc-ui", "-e", PLAN_MODE_EXTENSION],
+					// Vibe mode в RPC-режиме omp не имеет нативного входа: расширение
+					// всегда даёт `/vibe on|off` и промпт директора.
+					// На omp >= 19.8.3 plan mode нативный; на старых версиях — fallback.
+					args: ompCaps.nativePlanMode
+						? ["--mode", "rpc-ui", "-e", VIBE_MODE_EXTENSION]
+						: ["--mode", "rpc-ui", "-e", VIBE_MODE_EXTENSION, "-e", PLAN_MODE_EXTENSION],
 					// Диалоги расширений обрабатывает ManagementController через
 					// raw-кадры; backend не должен отвечать за него автоматически.
 					onUiRequest: () => undefined,
@@ -263,6 +280,7 @@ async function main(): Promise<void> {
 	// Реальная git-ветка рабочей директории: если не репозиторий — сегмента не будет.
 	const branch = readGitBranch(args.cwd);
 	let planMode = configStore.config.permissionMode === "plan mode";
+	let vibeMode = false;
 
 	const renderer = await createCliRenderer({
 		screenMode: "alternate-screen",
@@ -376,7 +394,9 @@ async function main(): Promise<void> {
 	);
 	appRef = app;
 	app.setPlanMode(planMode);
+	app.setVibeMode(vibeMode);
 	app.setAnimationSpeed(configStore.config.animationSpeed);
+	app.setCancelKeyHint(cancelKeyLabel().toLowerCase());
 
 	let catalog = builtinCatalog();
 	app.initAutocomplete(catalog, args.cwd);
@@ -390,18 +410,21 @@ async function main(): Promise<void> {
 			keepMenusOpen: configStore.config.keepMenusOpen,
 			collapseLongTurns: configStore.config.collapseLongTurns,
 			animationSpeed: configStore.config.animationSpeed,
+			cancelWithEsc: configStore.config.cancelWithEsc,
 		},
 		{
 			load: () => ({
 				keepMenusOpen: configStore.config.keepMenusOpen,
 				collapseLongTurns: configStore.config.collapseLongTurns,
 				animationSpeed: configStore.config.animationSpeed,
+				cancelWithEsc: configStore.config.cancelWithEsc,
 			}),
 			save: (value) => {
 				configStore.set({
 					keepMenusOpen: value.keepMenusOpen,
 					collapseLongTurns: value.collapseLongTurns,
 					animationSpeed: value.animationSpeed,
+					cancelWithEsc: value.cancelWithEsc,
 				});
 			},
 		},
@@ -409,6 +432,7 @@ async function main(): Promise<void> {
 
 	settings.subscribe((value, changed) => {
 		if ("animationSpeed" in changed) app.setAnimationSpeed(value.animationSpeed);
+		if ("cancelWithEsc" in changed) app.setCancelKeyHint(cancelKeyLabel().toLowerCase());
 		if (!("collapseLongTurns" in changed)) return;
 		state = { ...state, collapseLongTurns: value.collapseLongTurns };
 		state = value.collapseLongTurns ? collapseCompletedTurns(state) : expandTurnGroups(state);
@@ -436,6 +460,17 @@ async function main(): Promise<void> {
 		onTheme: (name) => applyThemeName(name),
 		onNotice: (message) => app.setNotice(message),
 		onEditorText: (text) => app.setInput(text),
+		onCopyText: (text) => {
+			const result = copyText(text, { env: process.env });
+			app.setNotice(result.status);
+		},
+		onUiResponse: (request) => {
+			if (request.approval === true) {
+				// omp выходит из plan mode после Approve; отдельного события нет,
+				// поэтому перечитываем get_state.
+				setTimeout(() => void refreshBackendState(), 120);
+			}
+		},
 		onSheetOpen: () => {
 			app.dismissAutocomplete();
 			// Шторка создаётся после resetModal: снимаем autocompleteDock с
@@ -601,6 +636,8 @@ async function main(): Promise<void> {
 		}
 
 		const mapped = snapshot ? sessionStateFromSnapshot(snapshot, summary?.cwd ?? args.cwd) : {};
+		if (typeof mapped.planModeEnabled === "boolean") syncPlanModeFromBackend(mapped.planModeEnabled);
+		resetVibeModeForSession();
 		const session = {
 			...previousSession,
 			...mapped,
@@ -699,9 +736,19 @@ async function main(): Promise<void> {
 	let lastStalledSeconds = 0;
 	const streamStall = new StreamStallWatchdog({
 		warnMs: envDurationMs(["SHIGMA_STREAM_STALL_WARN_MS", "SHIGMA_STALL_WARN_MS"], 45_000),
-		abortMs: envDurationMs(["SHIGMA_STREAM_STALL_ABORT_MS", "SHIGMA_STALL_ABORT_MS"], 90_000),
+		// Порог тишины = интервал между попытками `resume`; попытки не ограничены.
+		abortMs: envDurationMs(
+			[
+				"SHIGMA_STREAM_STALL_ABORT_MS",
+				"SHIGMA_STALL_ABORT_MS",
+				"SHIGMA_STREAM_STALL_RETRY_MS",
+				"SHIGMA_STALL_RETRY_MS",
+			],
+			90_000,
+		),
 	});
-	const STALL_MAX_RETRIES = 3;
+	/** `maxAttempts: 0` в Gen Bar означает неограниченные попытки. */
+	const STALL_ATTEMPTS_UNLIMITED = 0;
 	let stallRetryPending = false;
 	let stallRetryLabel = false;
 	let stallAttempts = 0;
@@ -842,20 +889,25 @@ async function main(): Promise<void> {
 		earlyCommandResult = undefined;
 		flushTokenStream?.();
 		streamStall.reset();
+		logger.log("turn", "abort requested", { compacting, shellRunning, streaming });
+		if (compacting) {
+			// omp выполняет RPC `compact` на серийной очереди: abort доходит
+			// после компакции и не прерывает её. Не показываем ложный
+			// «Cancelled» — ждём compaction_end; mock пришлёт его синхронно.
+			backend.abort();
+			if (compacting) {
+				generationAction = "Cancelling compaction";
+				updateGeneration();
+				app.setNotice("Cancelling compaction…");
+			}
+			return;
+		}
 		endGeneration();
 		// Abort не гарантирует thinking_end от omp: закрываем открытые блоки
 		// сами, иначе тикер Thinking продолжает идти после остановки.
 		state = finishOpenBlocks(state, Date.now());
 		syncSearch();
 		app.setState(state);
-		logger.log("turn", "abort requested", { compacting, shellRunning, streaming });
-		if (compacting) {
-			compacting = false;
-			streaming = false;
-			backend.abort();
-			app.setNotice("Cancelled");
-			return;
-		}
 		if (shellRunning) {
 			backend.abortShell?.();
 			shellRunning = false;
@@ -875,12 +927,9 @@ async function main(): Promise<void> {
 		app.setNotice("Cancelled");
 	}
 
-	/** Авто-перегенерация после зависшего LLM-стрима (omp `resume`). */
+	/** Авто-перегенерация после зависшего LLM-стрима (omp `resume`).
+	 * Попытки бесконечны: ход завершает только пользователь (Shift+Esc/Ctrl+C). */
 	function retryStalledStream(silenceMs: number): void {
-		if (stallAttempts >= STALL_MAX_RETRIES || !backend.resume) {
-			abortStalledStream(silenceMs);
-			return;
-		}
 		const seconds = Math.max(1, Math.round(silenceMs / 1000));
 		stallAttempts += 1;
 		stallRetryPending = true;
@@ -893,69 +942,38 @@ async function main(): Promise<void> {
 			silenceMs,
 			seconds,
 			attempt: stallAttempts,
-			maxAttempts: STALL_MAX_RETRIES,
 		});
 		generationRetry = {
 			attempt: stallAttempts,
-			maxAttempts: STALL_MAX_RETRIES,
+			maxAttempts: STALL_ATTEMPTS_UNLIMITED,
 			errorMessage: "stream stalled",
 			startedAt: Date.now(),
 		};
 		generationAction = "Retrying";
 		streamStall.reset();
 		updateGeneration();
-		app.setNotice(`Regenerating response after stall (${stallAttempts}/${STALL_MAX_RETRIES})`);
-		void backend.resume().catch((error: unknown) => {
-			if (!stallRetryPending) return;
+		app.setNotice(`Regenerating response after stall (attempt ${stallAttempts})`);
+		if (!backend.resume) {
 			stallRetryPending = false;
-			generationRetry = undefined;
-			watchdogLog.push("error", `stream stall retry: ${error instanceof Error ? error.message : String(error)}`);
-			abortStalledStream(silenceMs);
-		});
-	}
-
-	/** Авто-прерывание зависшего LLM-стрима с возвратом очереди в инпут. */
-	function abortStalledStream(silenceMs: number): void {
-		const seconds = Math.max(1, Math.round(silenceMs / 1000));
-		const message = `Stream stalled (no tokens for ${seconds}s)`;
-		logger.log("turn", "stream_stall_abort", { silenceMs, seconds });
-		app.cancelTransientAnimations();
-		forwardingCommand = false;
-		forwardedCommandId = undefined;
-		earlyCommandResult = undefined;
-		flushTokenStream?.();
-		streaming = false;
-		shellOnly = false;
-		generationStalled = false;
-		stallSilenceMs = 0;
-		lastStalledSeconds = 0;
-		streamStall.reset();
-		generationActive = false;
-		generationRetry = undefined;
-		stallRetryPending = false;
-		stallRetryLabel = false;
-		stallAttempts = 0;
-		app.setGeneration(undefined);
-		state = finishOpenBlocks(state, Date.now());
-		state = applyEvent(state, { type: "turn_error", message, stopReason: "error", terminal: true, at: Date.now() });
-		syncSearch();
-		app.setState(state);
-		const restored = backend.restoreQueue?.();
-		backend.abort();
-		app.focusComposer();
-		if (restored) {
-			void restored
-				.then((queue) => {
-					const text = queue ? [...queue.steering, ...queue.followUp][0] : undefined;
-					if (text) app.setInput(text);
-					app.focusComposer();
-					app.requestRender();
-				})
-				.catch((error: unknown) => {
-					watchdogLog.push("error", `restore queue after stall: ${error instanceof Error ? error.message : String(error)}`);
-				});
+			watchdogLog.push("warn", "stream stall retry: backend.resume unavailable");
+			return;
 		}
-		app.requestRender();
+		void backend.resume().catch((error: unknown) => {
+			// После abort пользователя generationActive уже false — не трогаем UI.
+			if (!generationActive) return;
+			stallRetryPending = false;
+			// Оставляем Retrying-статус; watchdog повторит `resume` через
+			// интервал тишины, не завершая ход ошибкой.
+			generationRetry = {
+				attempt: stallAttempts,
+				maxAttempts: STALL_ATTEMPTS_UNLIMITED,
+				errorMessage: "stream stalled",
+				startedAt: Date.now(),
+			};
+			generationAction = "Retrying";
+			watchdogLog.push("error", `stream stall retry: ${error instanceof Error ? error.message : String(error)}`);
+			updateGeneration();
+		});
 	}
 
 	/** Ctrl+C по матрице resilience: copy → abort → clear input → exit. */
@@ -995,20 +1013,25 @@ async function main(): Promise<void> {
 		}
 		if (!parsed.text) return;
 		history.add(parsed.text);
+		sendUserText(parsed.text, behavior);
+	}
+
+	/** Отправить пользовательский текст (не slash-команду) с учётом очереди/steer. */
+	function sendUserText(text: string, behavior: "followUp" | "steer" = "followUp"): void {
 		if (streaming || generationActive || state.followUp.length > 0 || state.steering.length > 0) {
 			// Не начинаем новый ход: Enter — follow-up, Alt+Enter — steer.
-			logger.log("turn", behavior === "steer" ? "turn_steered" : "turn_queued", { chars: parsed.text.length });
-			if (behavior === "steer" && backend.steerPrompt) backend.steerPrompt(parsed.text);
-			else backend.queuePrompt(parsed.text);
+			logger.log("turn", behavior === "steer" ? "turn_steered" : "turn_queued", { chars: text.length });
+			if (behavior === "steer" && backend.steerPrompt) backend.steerPrompt(text);
+			else backend.queuePrompt(text);
 			return;
 		}
 		lastTurnStartedAt = Date.now();
 		streaming = true;
 		// Новый ход: старые running-агенты/джобы не должны висеть в инспекторе.
 		state = { ...state, subagents: [], jobs: [] };
-		logger.log("turn", "turn_start", { kind: "prompt", chars: parsed.text.length });
+		logger.log("turn", "turn_start", { kind: "prompt", chars: text.length });
 		beginGeneration("Thinking");
-		backend.sendPrompt(parsed.text);
+		backend.sendPrompt(text);
 	}
 
 	async function convertQueuedToSteer(text: string): Promise<void> {
@@ -1142,29 +1165,112 @@ async function main(): Promise<void> {
 		}
 	};
 
-	async function setPlanMode(enabled: boolean): Promise<void> {
+	/** Состояние plan mode пришло из omp (нативный get_state): не трогаем config. */
+	function syncPlanModeFromBackend(enabled: boolean): void {
 		if (enabled === planMode) return;
+		planMode = enabled;
+		app.setPlanMode(enabled);
+	}
+
+	async function refreshBackendState(): Promise<void> {
+		try {
+			const snapshot = await actions.getState();
+			const mapped = sessionStateFromSnapshot(snapshot, state.session.cwd ?? args.cwd);
+			if (typeof mapped.planModeEnabled === "boolean") syncPlanModeFromBackend(mapped.planModeEnabled);
+			state = { ...state, session: { ...state.session, ...mapped } };
+			if (typeof state.session.contextUsed === "number") {
+				state = syncLatestMetricsContext(state, state.session.contextUsed, state.session.contextWindow);
+			}
+			app.setState(state);
+		} catch {
+			// состояние недоступно — оставляем прежнее
+		}
+	}
+
+	async function setPlanMode(enabled: boolean): Promise<boolean> {
+		if (enabled && vibeMode) {
+			app.setNotice("Exit vibe mode first.");
+			return false;
+		}
+		if (enabled === planMode) return true;
 		if (backend.setPlanMode) {
 			try {
 				await backend.setPlanMode(enabled);
 			} catch (error) {
 				app.setNotice(`Plan mode failed: ${error instanceof Error ? error.message : String(error)}`);
-				return;
+				return false;
 			}
 		}
 		planMode = enabled;
 		app.setPlanMode(planMode);
 		configStore.set({ permissionMode: planMode ? "plan mode" : "default" });
 		app.setNotice(planMode ? "Plan mode enabled" : "Plan mode disabled");
+		return true;
 	}
 
 	async function togglePlanMode(argument = ""): Promise<void> {
-		const raw = argument.trim().toLowerCase();
-		if (raw && raw !== "on" && raw !== "off") {
-			app.setNotice("Usage: /plan [on|off]");
+		const raw = argument.trim();
+		const verb = raw.toLowerCase();
+		// `/plan <task>` включает plan mode и сразу отправляет задачу, как в omp.
+		if (raw && verb !== "on" && verb !== "off") {
+			if (!(await setPlanMode(true))) return;
+			sendUserText(raw);
 			return;
 		}
-		await setPlanMode(raw === "on" ? true : raw === "off" ? false : !planMode);
+		await setPlanMode(verb === "on" ? true : verb === "off" ? false : !planMode);
+	}
+
+	/** Сессия сменилась: vibe mode принадлежит одному транскрипту. */
+	function resetVibeModeForSession(): void {
+		if (!vibeMode) return;
+		vibeMode = false;
+		app.setVibeMode(false);
+		void backend.setVibeMode?.(false).catch((error: unknown) => {
+			watchdogLog.push("error", `vibe mode reset: ${error instanceof Error ? error.message : String(error)}`);
+		});
+	}
+
+	function hasActiveGoal(): boolean {
+		const goal = state.session.goal;
+		if (!goal) return false;
+		const status = goal.status ?? goal.state;
+		return goal.enabled === true || status === "active" || status === "paused" || status === "budget-limited";
+	}
+
+	async function setVibeMode(enabled: boolean): Promise<boolean> {
+		if (enabled && planMode) {
+			app.setNotice("Exit plan mode first.");
+			return false;
+		}
+		if (enabled && hasActiveGoal()) {
+			app.setNotice("Exit goal mode first.");
+			return false;
+		}
+		if (enabled === vibeMode) return true;
+		if (backend.setVibeMode) {
+			try {
+				await backend.setVibeMode(enabled);
+			} catch (error) {
+				app.setNotice(`Vibe mode failed: ${error instanceof Error ? error.message : String(error)}`);
+				return false;
+			}
+		}
+		vibeMode = enabled;
+		app.setVibeMode(vibeMode);
+		app.setNotice(vibeMode ? "Vibe mode enabled" : "Vibe mode disabled");
+		return true;
+	}
+
+	async function toggleVibeMode(argument = ""): Promise<void> {
+		const raw = argument.trim();
+		const verb = raw.toLowerCase();
+		// `/vibe <task>` включает режим и сразу отправляет задачу директору.
+		if (raw && verb !== "on" && verb !== "off") {
+			if (!(await setVibeMode(true))) return;
+			sendUserText(raw);
+			return;
+		}
+		await setVibeMode(verb === "on" ? true : verb === "off" ? false : !vibeMode);
 	}
 
 	async function commandFrom(name: string, argument: string): Promise<void> {
@@ -1242,6 +1348,9 @@ async function main(): Promise<void> {
 			case "plan":
 				await togglePlanMode(argument);
 				return;
+			case "vibe":
+				await toggleVibeMode(argument);
+				return;
 			case "model":
 			case "models":
 				// Открываем в следующем тике: внутри обработчика клавиши сцена
@@ -1257,7 +1366,7 @@ async function main(): Promise<void> {
 			case "prompts":
 			case "rewind":
 				if (isBusy()) {
-					app.setNotice("Wait for the current response or press Esc to cancel");
+					app.setNotice(`Wait for the current response or press ${cancelKeyLabel()} to cancel`);
 					return;
 				}
 				app.openPrompts(state.blocks);
@@ -1281,6 +1390,8 @@ async function main(): Promise<void> {
 			case "sessions":
 			case "resume":
 			case "tree":
+			case "goal":
+			case "btw":
 			case "mcp":
 			case "agents":
 			case "subagents":
@@ -1300,7 +1411,7 @@ async function main(): Promise<void> {
 				app.cancelTransientAnimations();
 				await abortGeneration();
 				if (isBusy()) {
-					app.setNotice("Current turn did not stop; press Esc and retry");
+					app.setNotice(`Current turn did not stop; press ${cancelKeyLabel()} and retry`);
 					return;
 				}
 				try {
@@ -1317,22 +1428,31 @@ async function main(): Promise<void> {
 			}
 			case "compact": {
 				if (isBusy()) {
-					app.setNotice("Wait for the current response or press Esc to cancel");
+					app.setNotice(`Wait for the current response or press ${cancelKeyLabel()} to cancel`);
 					return;
 				}
 				if (backend.name === "mock" && !process.env.SHIGMA_MOCK_COMPACT) {
 					app.setNotice(`/${name}: unavailable in mock mode (set SHIGMA_MOCK_COMPACT=1)`);
 					return;
 				}
+				const compactArg = argument.trim();
+				const compactMode = compactArg.split(/\s+/, 1)[0]?.toLowerCase() ?? "";
+				// `/compact <mode>` — builtin-команда omp (soft/remote/shake/...);
+				// RPC `compact` не имеет поля mode и принял бы его за инструкции.
+				if (backend.name !== "mock" && backend.runPrompt && COMPACT_MODES[compactMode] === true) {
+					await forwardSlashCommand(name, `/compact ${compactArg}`);
+					return;
+				}
 				compacting = true;
 				beginGeneration("Compacting context");
 				try {
-					await actions.compact(argument.trim() || undefined);
+					await actions.compact(compactArg || undefined);
 				} catch (error) {
 					compacting = false;
 					endGeneration();
 					const message = error instanceof Error ? error.message : String(error);
-					app.setNotice(/nothing to compact/i.test(message) ? "Nothing to compact" : `Compact failed: ${message}`);
+					if (isCompactionNoOpMessage(message)) app.setNotice("Nothing to compact");
+					else if (!/compaction cancelled|cancelled/i.test(message)) app.setNotice(`Compact failed: ${message}`);
 				}
 				return;
 			}
@@ -1344,43 +1464,46 @@ async function main(): Promise<void> {
 					app.setNotice(`Unknown command /${name}`);
 					return;
 				}
-				const raw = `/${name}${argument.trim() ? ` ${argument.trim()}` : ""}`;
-				// Команды omp (skills, MCP-prompts, presets, slow/ultrafast и т.п.)
-				// отдаём его RPC: локальный ответ придёт кадром command_output.
-				streaming = true;
-				beginGeneration(`/${name}`);
-				forwardingCommand = true;
-				forwardedCommandId = undefined;
-				earlyCommandResult = undefined;
-				try {
-					const result = backend.runPrompt ? await backend.runPrompt(raw) : (backend.sendPrompt(raw), {});
-					if (result.agentInvoked === false) {
-						const output = localCommandOutput(result);
-						if (output) {
-							state = applyEvent(state, { type: "notice", level: "info", text: output });
-							syncSearch();
-							app.setState(state);
-						}
-						finishForwarded({ agentInvoked: false });
-					} else {
-						forwardedCommandId = typeof result.id === "string" ? result.id : undefined;
-						const early = earlyCommandResult as
-							| Extract<BackendEvent, { type: "command_result" }>
-							| undefined;
-						if (early && (!forwardedCommandId || early.id === forwardedCommandId)) {
-							finishForwarded(early);
-						}
-					}
-				} catch (error) {
-					forwardingCommand = false;
-					earlyCommandResult = undefined;
-					forwardedCommandId = undefined;
-					streaming = false;
-					endGeneration();
-					app.setNotice(`/${name}: ${error instanceof Error ? error.message : String(error)}`);
-				}
+				await forwardSlashCommand(name, `/${name}${argument.trim() ? ` ${argument.trim()}` : ""}`);
 				return;
 			}
+		}
+	}
+
+	async function forwardSlashCommand(name: string, raw: string): Promise<void> {
+		// Команды omp (skills, MCP-prompts, presets, slow/ultrafast и т.п.)
+		// отдаём его RPC: локальный ответ придёт кадром command_output.
+		streaming = true;
+		beginGeneration(`/${name}`);
+		forwardingCommand = true;
+		forwardedCommandId = undefined;
+		earlyCommandResult = undefined;
+		try {
+			const result = backend.runPrompt ? await backend.runPrompt(raw) : (backend.sendPrompt(raw), {});
+			if (result.agentInvoked === false) {
+				const output = localCommandOutput(result);
+				if (output) {
+					state = applyEvent(state, { type: "notice", level: "info", text: output });
+					syncSearch();
+					app.setState(state);
+				}
+				finishForwarded({ agentInvoked: false });
+			} else {
+				forwardedCommandId = typeof result.id === "string" ? result.id : undefined;
+				const early = earlyCommandResult as
+					| Extract<BackendEvent, { type: "command_result" }>
+					| undefined;
+				if (early && (!forwardedCommandId || early.id === forwardedCommandId)) {
+					finishForwarded(early);
+				}
+			}
+		} catch (error) {
+			forwardingCommand = false;
+			earlyCommandResult = undefined;
+			forwardedCommandId = undefined;
+			streaming = false;
+			endGeneration();
+			app.setNotice(`/${name}: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 
@@ -1479,7 +1602,15 @@ async function main(): Promise<void> {
 	}
 
 	renderer.keyInput.prependListener("keypress", (key) => {
-		const name = key.name.toLowerCase();
+		// При русской раскладке kitty присылает кириллическую букву с модификатором.
+		// Переводим её в латинскую ДО textarea и остальных обработчиков, чтобы
+		// работали Ctrl+W/Ctrl+C/Ctrl+A и модальные Ctrl+P/N; sequence не трогаем,
+		// чтобы обычный ввод русского текста остался кириллическим.
+		if (key.ctrl || key.meta || key.option || key.super) {
+			const mapped = latinKeyName(key.name ?? "");
+			if (mapped !== key.name) key.name = mapped;
+		}
+		const name = shortcutKeyName(key.name);
 		// Shift+Enter / Ctrl+J — перевод строки. Перехватываем до textarea:
 		// так одинаково работают Kitty `\x1b[13;2u`, modifyOtherKeys
 		// `\x1b[27;2;13~` и обычный shift+return без submit.
@@ -1522,7 +1653,23 @@ async function main(): Promise<void> {
 	renderer.keyInput.on("keypress", (key) => {
 		// prependListener уже обработал клавишу (Shift+Enter/Ctrl+J, steer).
 		if (key.defaultPrevented) return;
-		const pressed = key.name.toLowerCase();
+		// Для клавиш с модификатором имя уже переведено из русской раскладки;
+		// без модификатора кириллица остаётся текстом ввода (например, в
+		// offline-режиме `r`/`l` не должны перехватывать русские буквы).
+		const pressed = shortcutKeyName(key.name);
+		const plainPressed = (key.name ?? "").toLowerCase();
+		// Shift+Esc — отмена активной генерации/хода по умолчанию.
+		if (pressed === "escape" && key.shift) {
+			key.preventDefault();
+			key.stopPropagation();
+			if (key.repeated) return;
+			if (isBusy()) {
+				cancelWork();
+				app.flashComposerRule();
+			}
+			lastEsc = 0;
+			return;
+		}
 		// Открытый /prompts перехватывает ввод целиком.
 		if (app.handlePromptsKey(pressed, Boolean(key.ctrl))) return;
 		// Открытая модалка модуля управления (сессии, дерево, MCP, настройки).
@@ -1537,7 +1684,7 @@ async function main(): Promise<void> {
 			return;
 		}
 		// Alt+Shift+P — переключить plan mode (как в omp).
-		if ((key.meta || key.option) && pressed === "p" && (key.shift || key.name === "P" || key.sequence === "\x1bP")) {
+		if ((key.meta || key.option) && pressed === "p" && (key.shift || latinKeyName(key.name) === "P" || key.sequence === "\x1bP")) {
 			void togglePlanMode();
 			return;
 		}
@@ -1665,8 +1812,12 @@ async function main(): Promise<void> {
 				return;
 			}
 			if (isBusy()) {
-				cancelWork();
-				app.flashComposerRule();
+				// Обычный Esc отменяет ход только при явной настройке;
+				// по умолчанию для этого нужен Shift+Esc (обработан выше).
+				if (configStore.config.cancelWithEsc) {
+					cancelWork();
+					app.flashComposerRule();
+				}
 				lastEsc = 0;
 				return;
 			}
@@ -1705,11 +1856,11 @@ async function main(): Promise<void> {
 			return;
 		}
 		if (watchdog?.stateValue.status === "disconnected") {
-			if (pressed === "r") {
+			if (plainPressed === "r") {
 				void watchdog.restart();
 				return;
 			}
-			if (pressed === "l") {
+			if (plainPressed === "l") {
 				openLogs();
 				return;
 			}
@@ -2002,6 +2153,7 @@ async function main(): Promise<void> {
 			state = applyEvent(state, event);
 			if (event.type === "state_update") {
 				state = syncLatestMetricsContext(state, event.state.contextUsed, event.state.contextWindow);
+				if (typeof event.state.planModeEnabled === "boolean") syncPlanModeFromBackend(event.state.planModeEnabled);
 			}
 
 			// Свежий get_state после agent_end: фоновых джоб больше нет —
@@ -2172,7 +2324,12 @@ async function main(): Promise<void> {
 					else generationAction = "Compacting context";
 					const id = `compact:${event.id}`;
 					if (!state.blocks.some((block) => block.id === id)) {
-						state = applyEvent(state, { type: "tool_call", id, name: "compact", args: { mode: event.mode } });
+						state = applyEvent(state, {
+							type: "tool_call",
+							id,
+							name: "compact",
+							args: { mode: event.mode, ...(event.method ? { method: event.method } : {}) },
+						});
 					}
 					break;
 				}
@@ -2180,9 +2337,9 @@ async function main(): Promise<void> {
 					compacting = false;
 					if (event.mode === "manual" || !streaming) endGeneration();
 					else generationAction = "Thinking";
-					if (event.error) app.setNotice(`Compact failed: ${event.error}`);
-					else if (event.aborted) app.setNotice("Compaction cancelled");
+					if (event.aborted) app.setNotice("Compaction cancelled");
 					else if (event.skipped) app.setNotice("Nothing to compact");
+					else if (event.error) app.setNotice(`Compact failed: ${event.error}`);
 					if (finishedCompactions.has(event.id)) break;
 					finishedCompactions.add(event.id);
 					const id = `compact:${event.id}`;
@@ -2194,8 +2351,9 @@ async function main(): Promise<void> {
 						let after = event.tokensAfter;
 						try {
 							const snapshot = await actions.getState();
-							const mapped = sessionStateFromSnapshot(snapshot, args.cwd);
+							const mapped = sessionStateFromSnapshot(snapshot, state.session.cwd ?? args.cwd);
 							if (after === undefined) after = mapped.contextUsed;
+							if (typeof mapped.planModeEnabled === "boolean") syncPlanModeFromBackend(mapped.planModeEnabled);
 							state = { ...state, session: { ...state.session, ...mapped } };
 							if (typeof state.session.contextUsed === "number") {
 								state = syncLatestMetricsContext(state, state.session.contextUsed, state.session.contextWindow);
@@ -2210,6 +2368,7 @@ async function main(): Promise<void> {
 							tokensBefore: before,
 							tokensAfter: after,
 							summary,
+							...(event.method ? { method: event.method } : {}),
 							...(event.aborted ? { aborted: true } : {}),
 							...(event.skipped ? { skipped: true } : {}),
 							...(event.error ? { error: event.error } : {}),
@@ -2218,7 +2377,7 @@ async function main(): Promise<void> {
 							type: "tool_call",
 							id,
 							name: "compact",
-							args: { mode: event.mode, before, after },
+							args: { mode: event.mode, ...(event.method ? { method: event.method } : {}), before, after },
 						});
 						state = applyEvent(state, {
 							type: "tool_result",
@@ -2395,6 +2554,9 @@ async function main(): Promise<void> {
 				void next.setPlanMode?.(planMode).catch((error: unknown) => {
 					watchdogLog.push("error", `plan mode after restart: ${error instanceof Error ? error.message : String(error)}`);
 				});
+				void next.setVibeMode?.(vibeMode).catch((error: unknown) => {
+					watchdogLog.push("error", `vibe mode after restart: ${error instanceof Error ? error.message : String(error)}`);
+				});
 				return next as unknown as Parameters<typeof restartOnSameSession>[0]["current"];
 			},
 			log: watchdogLog,
@@ -2502,6 +2664,9 @@ async function main(): Promise<void> {
 	backend.start();
 	void backend.setPlanMode?.(planMode).catch((error: unknown) => {
 		watchdogLog.push("error", `plan mode sync: ${error instanceof Error ? error.message : String(error)}`);
+	});
+	void backend.setVibeMode?.(vibeMode).catch((error: unknown) => {
+		watchdogLog.push("error", `vibe mode sync: ${error instanceof Error ? error.message : String(error)}`);
 	});
 	app.setState(state);
 	void applyStartupOptions();

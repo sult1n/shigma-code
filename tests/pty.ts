@@ -24,6 +24,8 @@ export type PtySession = {
 const KEY_SEQUENCES: Record<string, string> = {
 	enter: "\r",
 	escape: "\x1b",
+	"shift+escape": "\x1b[27;2u",
+	"shift+esc": "\x1b[27;2u",
 	tab: "\t",
 	"alt+shift+p": "\x1b[112;4u",
 	"ctrl+t": "\x14",
