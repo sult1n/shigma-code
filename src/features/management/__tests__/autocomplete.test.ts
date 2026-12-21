@@ -40,7 +40,7 @@ test("каталог: все слэш-команды и алиасы, котор
 	const expected = [
 		"model", "models", "switch", "thinking", "sessions", "resume", "name", "new", "fork", "tree",
 		"prompts", "rewind", "mcp", "agents", "subagents", "skills", "theme", "settings", "compact", "handoff", "export",
-		"clear", "copy", "find", "logs", "help", "quit", "exit", "goal", "btw", "vibe",
+		"clear", "copy", "find", "logs", "help", "quit", "exit", "goal", "btw", "vibe", "precise", "loop", "fresh",
 	];
 	const names = new Set(builtinCatalog().map((command) => command.name));
 	for (const name of expected) {
@@ -133,10 +133,10 @@ test("autocomplete: мёртвые TUI-команды omp не попадают 
 test("autocomplete: shigma-code builtins идут первыми в заданном порядке", () => {
 	const index = buildCommandIndex(builtinCatalog());
 	assert.deepEqual(
-		index.commands.map((command) => command.name).slice(0, 25),
+		index.commands.map((command) => command.name).slice(0, 28),
 		[
-			"models", "model", "switch", "sessions", "resume", "goal", "btw", "vibe", "thinking", "effort", "mcp", "agents", "subagents",
-			"prompts", "rewind", "tree", "theme", "settings", "logs", "clear", "copy", "find", "new", "quit", "exit",
+			"models", "model", "switch", "sessions", "resume", "goal", "btw", "vibe", "precise", "loop", "fresh", "thinking", "effort", "mcp",
+			"agents", "subagents", "prompts", "rewind", "tree", "theme", "settings", "logs", "clear", "copy", "find", "new", "quit", "exit",
 		],
 	);
 });
@@ -255,6 +255,35 @@ test("autocomplete: список и счётчик не ограничены к�
 	}));
 	const mention = new AutocompleteController({ files }).update("@file");
 	assert.equal(mention?.items.length, 35);
+});
+
+test("autocomplete: setCwd сбрасывает file index и пересчитывает открытый @mention", () => {
+	const root = mkdtempSync(join(tmpdir(), "shigma-autocomplete-cwd-"));
+	try {
+		const dirA = join(root, "a");
+		const dirB = join(root, "b");
+		mkdirSync(dirA);
+		mkdirSync(dirB);
+		writeFileSync(join(dirA, "alpha.ts"), "a");
+		writeFileSync(join(dirB, "beta.ts"), "b");
+
+		const open = new AutocompleteController({ files: buildFileIndex({ cwd: dirA }) });
+		const before = open.update("@");
+		assert.equal(before?.items[0]?.title, "alpha.ts");
+		open.setCwd(dirB);
+		const after = open.state;
+		assert.equal(after?.items[0]?.title, "beta.ts");
+		assert.ok(!after?.items.some((item) => item.title === "alpha.ts"));
+
+		const lazy = new AutocompleteController({ cwd: dirA, files: buildFileIndex({ cwd: dirA }) });
+		lazy.update("@");
+		lazy.close();
+		lazy.setCwd(dirB);
+		lazy.ensureFiles();
+		assert.equal(lazy.update("@")?.items[0]?.title, "beta.ts");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });
 
 test("autocomplete: контроллер принимает /model и @file", () => {

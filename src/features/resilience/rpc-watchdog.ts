@@ -129,6 +129,13 @@ export class RpcWatchdog {
 		this.update({ status: "ready", exitCode: undefined, signal: undefined, error: undefined, readyAt: this.now() });
 	}
 
+	/** Ошибка переключения/рестарта: показываем disconnected и пишем причину в лог. */
+	markDisconnected(error: string): void {
+		if (this.disposed) return;
+		this.log.push("error", `RPC disconnected: ${error}`);
+		this.update({ status: "disconnected", error });
+	}
+
 	noteStderr(chunk: string): void {
 		this.log.pushStderr(chunk);
 	}
@@ -244,6 +251,11 @@ export type RestartSameSessionOptions = {
 	start: () => Promise<RpcWorker> | RpcWorker;
 	/** По умолчанию берём current.sessionFile, иначе get_state. */
 	sessionFile?: string;
+	/** false — только поднять backend, без восстановления сессии. */
+	restoreSession?: boolean;
+	/** Fallback-модель при восстановлении недоступной сохранённой модели. */
+	provider?: string;
+	modelId?: string;
 	timeoutMs?: number;
 	readyTimeoutMs?: number;
 	log?: RingLog;
@@ -327,7 +339,7 @@ export async function restartOnSameSession(options: RestartSameSessionOptions): 
 	const started = Date.now();
 	const timeoutMs = options.timeoutMs ?? 10_000;
 	let sessionFile = options.sessionFile ?? options.current.sessionFile;
-	if (!sessionFile) {
+	if (options.restoreSession !== false && !sessionFile) {
 		try {
 			const state = await requestFrame(options.current.transport, { type: "get_state" }, timeoutMs);
 			const data = (state.data ?? {}) as Record<string, unknown>;
@@ -358,23 +370,25 @@ export async function restartOnSameSession(options: RestartSameSessionOptions): 
 	}
 
 	let restored = false;
-	if (sessionFile) {
+	if (options.restoreSession !== false && sessionFile) {
+		const modelOverride =
+			options.provider && options.modelId ? { provider: options.provider, modelId: options.modelId } : {};
 		try {
 			const opened = await requestFrame(
 				worker.transport,
-				{ type: "open_session", sessionDir: dirname(sessionFile) },
+				{ type: "open_session", sessionDir: dirname(sessionFile), ...modelOverride },
 				timeoutMs,
 			);
 			const data = (opened.data ?? {}) as Record<string, unknown>;
 			if (typeof data.sessionFile === "string") restored = data.sessionFile === sessionFile;
 			if (!restored) {
-				await requestFrame(worker.transport, { type: "switch_session", sessionPath: sessionFile }, timeoutMs);
+				await requestFrame(worker.transport, { type: "switch_session", sessionPath: sessionFile, ...modelOverride }, timeoutMs);
 				restored = true;
 			}
 		} catch (error) {
 			// Попробовать точный файл, даже если open_session отказал.
 			try {
-				await requestFrame(worker.transport, { type: "switch_session", sessionPath: sessionFile }, timeoutMs);
+				await requestFrame(worker.transport, { type: "switch_session", sessionPath: sessionFile, ...modelOverride }, timeoutMs);
 				restored = true;
 			} catch (switchError) {
 				return {

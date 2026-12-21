@@ -37,6 +37,7 @@ import type { McpConfigPaths } from "./services/mcp-manager.ts";
 import { SKILLS_USAGE, SkillManager, type SkillReport } from "./services/skill-manager.ts";
 import type { RpcActions } from "./services/rpc-actions.ts";
 import { SettingsStore } from "./services/settings-store.ts";
+import type { OpenSessionOutcome, SessionSummary } from "./services/session-store.ts";
 
 export type ManagementModal =
 	| "model"
@@ -81,7 +82,9 @@ export type ManagementControllerOptions = {
 	/** `ask`/`form` начался или получил ответ — для ленты и bell. */
 	onAskEvent?: (event: AskEvent) => void;
 	/** Called after a session is opened/created; undefined = new session. */
-	onSessionChanged?: (session: import("./services/session-store.ts").SessionSummary | undefined) => void;
+	onSessionChanged?: (session: SessionSummary | undefined) => void;
+	/** Переключение на сессию из другого cwd (перезапуск RPC-backend). */
+	onSwitchAcrossCwd?: (session: SessionSummary) => Promise<OpenSessionOutcome>;
 	/** true, пока идёт генерация/стрим. */
 	isGenerating?: () => boolean;
 	/** Безопасно прервать текущий ход и дождаться сброса таймеров. */
@@ -108,8 +111,8 @@ type AnyModal = {
 export class ManagementController {
 	private readonly options: ManagementControllerOptions;
 	private readonly actions: RpcActions;
-	private readonly skills: SkillManager;
-	private readonly autocomplete: AutocompleteController;
+	private skills: SkillManager;
+	private autocomplete: AutocompleteController;
 	private readonly popup: AutocompletePopup;
 	private themeValue: ThemeTokens;
 	private modal: AnyModal | undefined;
@@ -158,6 +161,16 @@ export class ManagementController {
 
 	get settingsStore(): SettingsStore | undefined {
 		return this.options.settings;
+	}
+
+	/** Сменить рабочий каталог после cross-cwd переключения сессии. */
+	setCwd(cwd: string): void {
+		if (this.options.cwd === cwd) return;
+		this.options.cwd = cwd;
+		this.skills = new SkillManager({ cwd });
+		this.filesLoaded = false;
+		this.autocomplete = new AutocompleteController({ cwd, catalog: this.catalog });
+		this.hideAutocomplete();
 	}
 
 	/** Тема App поменялась — обновляем открытую модалку, extension и popup. */
@@ -210,7 +223,7 @@ export class ManagementController {
 						return;
 					}
 					const result = await this.actions.newSession();
-					this.notice(result.cancelled ? "New session cancelled by extension" : "New session");
+					this.notice(result.cancelled ? "New session cancelled" : "New session");
 				});
 			case "fork":
 				return this.run(async () => {
@@ -358,6 +371,7 @@ export class ManagementController {
 			isGenerating: this.options.isGenerating,
 			abortGeneration: this.options.abortGeneration,
 			onSessionChanged: (session) => this.options.onSessionChanged?.(session),
+			onSwitchAcrossCwd: this.options.onSwitchAcrossCwd,
 			onNotice: (message) => this.notice(message),
 			onClose: () => this.clearModal("sessions"),
 		});

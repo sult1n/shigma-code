@@ -10,7 +10,9 @@ import {
 	openSessionSafely,
 	readSessionMessages,
 	readSessionSummary,
+	sameCwd,
 	sessionDirForCwd,
+	shouldRestartForCwd,
 	splitModelRef,
 } from "../services/session-store.ts";
 import { RpcError } from "../types.ts";
@@ -95,6 +97,23 @@ test("sessions: индекс JSONL — title slot, legacy header, превью, 
 		const bucket = indexSessions({ sessionsRoot: root, all: true });
 		assert.equal(bucket.length, 2);
 		assert.deepEqual(bucket.map((item) => item.id).sort(), ["a", "b"]);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("sessions: shouldRestartForCwd нормализует путь, хвостовой слэш и симлинк", () => {
+	const root = temp("shigma-cwd");
+	try {
+		const real = join(root, "real-project");
+		const link = join(root, "link-project");
+		mkdirSync(real, { recursive: true });
+		symlinkSync(real, link, "dir");
+		assert.equal(sameCwd(real, link), true);
+		assert.equal(shouldRestartForCwd(real, `${link}/`), false);
+		assert.equal(shouldRestartForCwd(join(root, "a", "..", "real-project"), real), false);
+		assert.equal(shouldRestartForCwd(real, join(root, "other")), true);
+		assert.equal(shouldRestartForCwd(real, undefined), false);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

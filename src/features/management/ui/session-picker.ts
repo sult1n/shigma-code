@@ -10,6 +10,7 @@ import {
 	formatSessionRow,
 	indexSessions,
 	openSessionSafely,
+	shouldRestartForCwd,
 	type OpenSessionOutcome,
 	type SessionSummary,
 } from "../services/session-store.ts";
@@ -36,6 +37,8 @@ export type SessionPickerModalOptions = {
 	isGenerating?: () => boolean;
 	/** Прервать текущий ход перед сменой сессии, чтобы не залочить UI. */
 	abortGeneration?: () => Promise<void>;
+	/** Переключение на сессию из другого cwd (перезапуск backend). */
+	onSwitchAcrossCwd?: (session: SessionSummary) => Promise<OpenSessionOutcome>;
 };
 
 function previewSession(item: PickerItem): PreviewData | undefined {
@@ -222,7 +225,7 @@ export class SessionPickerModal extends ModalPicker {
 		try {
 			const result = await this.actions.newSession();
 			if (result.cancelled) {
-				this.setFooter("switch cancelled by extension");
+				this.setFooter("switch cancelled");
 			} else {
 				this.sessionOptions.onSessionChanged?.(undefined);
 				this.dismiss();
@@ -314,10 +317,21 @@ export class SessionPickerModal extends ModalPicker {
 		if (!summary) return;
 		this.busy = true;
 		this.setFooter(`opening ${summary.id.slice(0, 8)}…`);
-		const outcome = await openSessionSafely(
-			{ sessionFile: summary.path, sessionDir: summary.path.slice(0, summary.path.lastIndexOf("/")) },
-			{ actions: this.actions },
-		);
+		const sessionDir = summary.path.slice(0, summary.path.lastIndexOf("/"));
+		let outcome: OpenSessionOutcome;
+		try {
+			outcome =
+				this.sessionOptions.onSwitchAcrossCwd && shouldRestartForCwd(this.sessionOptions.cwd, summary.cwd)
+					? await this.sessionOptions.onSwitchAcrossCwd(summary)
+					: await openSessionSafely({ sessionFile: summary.path, sessionDir }, { actions: this.actions });
+		} catch (error) {
+			outcome = {
+				status: "failed",
+				sessionDir,
+				sessionFile: summary.path,
+				error: error instanceof Error ? error.message : String(error),
+			};
+		}
 		await this.handleOutcome(outcome, summary);
 	}
 
@@ -335,7 +349,7 @@ export class SessionPickerModal extends ModalPicker {
 				this.sessionOptions.onClose?.();
 				return;
 			case "cancelled":
-				this.setFooter("switch cancelled by extension");
+				this.setFooter("switch cancelled");
 				return;
 			case "failed":
 				this.setFooter(`Error: ${outcome.error}`);

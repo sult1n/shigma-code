@@ -17,6 +17,8 @@ export interface Backend {
 	setPlanMode?(enabled: boolean): Promise<void>;
 	/** Включить/выключить vibe mode (через extension в RPC-режиме). */
 	setVibeMode?(enabled: boolean): Promise<void>;
+	/** Включить/выключить precise mode (prompt-only extension в RPC-режиме). */
+	setPreciseMode?(enabled: boolean): Promise<void>;
 	/** Продолжить/перегенерировать прерванный ответ без дублирования промпта. */
 	resume?(): Promise<void>;
 	/** Прерывание текущей генерации. */

@@ -15,7 +15,11 @@ It is not an `omp` fork: it is a standalone TypeScript/OpenTUI application that 
 - **Management panels**: `/model`, `/thinking`, `/sessions`, `/tree`, `/mcp`, `/skills`, `/agents` (Agent Hub), `/settings`, `/theme`, `/logs`, `/prompts`.
 - **Agent Hub**: live subagent roster, preview, transcript viewer, steering, and kill.
 - **Plan mode**: `/plan [on|off|task]`; native RPC plan mode with plan approval on `omp >= 19.8.3`, fallback extension that adds a planning instruction to the system prompt on older versions; `>> plan mode` indicator in the info bar.
-- **Vibe mode**: `/vibe [on|off|task]` — director mode: a system-prompt instruction to delegate work to worker subagents via `task` (tools are not filtered or blocked); `>> vibe mode` indicator in the info bar.
+- **Vibe mode**: `/vibe [on|off|task]` — director mode: the extension registers persistent worker tools `vibe_spawn`/`vibe_send`/`vibe_wait`/`vibe_kill`/`vibe_list` (headless `omp --mode rpc-ui` subprocesses) and adds them to the active tool set on enable; the director prompt uses these tools, with `task` as fallback; `fast`/`good` flavor is a role label and workers use omp's configured model; `>> vibe mode` indicator in the info bar.
+- **Precise mode**: `/precise [on|off|task]` — prompt-only fallback requiring rigorous, verified answers (no Jev classifier in RPC 19.6.1); `>> precise mode` indicator in the info bar.
+- **Mode auto-switch**: plan, vibe and precise are mutually exclusive — enabling one silently disables another; goal still blocks vibe/precise with `Exit goal mode first.`
+- **Loop**: `/loop [count|duration] [--while|--until '<cmd>'] [prompt]` — local orchestration of repeated turns with limits, shell conditions, pause on cancelling the current turn (`Shift+Esc`, or `Esc` with `cancelWithEsc: true`) and optional compaction between iterations; `>> loop`, `>> loop 2/10`, `>> loop paused` indicators.
+- **Fresh**: `/fresh` resets provider stream state through the built-in omp slash command without clearing the transcript.
 - **Animations**: restrained `Thinking`, tool, subagent, prompt flash, and cancel animations with an adjustable speed setting.
 - **Keyboard layout**: hotkeys (`Ctrl+C`, `Ctrl+W`, `Ctrl+A/E/U/K`, `Alt+P`, etc.) work with the Russian (ЙЦУКЕН) layout as well.
 - **Resilience**: stall watchdog with automatic `omp resume` regeneration, RPC watchdog/restart, ring log, crash dump, and clean terminal restoration on exit.
@@ -79,9 +83,11 @@ Usage: shigma [options]   (alias: shigma-code)
 
 Clicking a `Thinking` header, tool row, or turn group toggles it; the mouse wheel scrolls the transcript.
 
+In modal input windows (`InputModal`: `/goal`, `/tree` rename, extension input/editor, custom instructions; `/ask`; `/btw` follow-up; add-model form; `/find`/search bar) these keys work: `Ctrl+A`/`Ctrl+E`/`Ctrl+W`/`Ctrl+U`/`Ctrl+K`, `Alt+Backspace`, `Ctrl+Left`/`Ctrl+Right`, `Alt+B`/`Alt+F`, `Home`/`End`, arrows and `Delete`, plus the Russian keyboard layout. The main composer uses its own `TEXTAREA_KEY_BINDINGS`.
+
 ## Slash commands and panels
 
-Built-in commands: `/model` (`/models`, `/switch`), `/thinking` (`/effort`), `/plan`, `/vibe`, `/goal`, `/btw`, `/sessions` (`/resume`), `/tree`, `/mcp`, `/skills`, `/agents` (`/subagents`), `/settings`, `/theme`, `/prompts` (`/rewind`), `/name`, `/new`, `/fork`, `/compact`, `/handoff`, `/export`, `/clear`, `/copy`, `/find`, `/logs`, `/help`, `/quit` (`/exit`).
+Built-in commands: `/model` (`/models`, `/switch`), `/thinking` (`/effort`), `/plan`, `/vibe`, `/precise`, `/loop`, `/fresh`, `/goal`, `/btw`, `/sessions` (`/resume`), `/tree`, `/mcp`, `/skills`, `/agents` (`/subagents`), `/settings`, `/theme`, `/prompts` (`/rewind`), `/name`, `/new`, `/fork`, `/compact`, `/handoff`, `/export`, `/clear`, `/copy`, `/find`, `/logs`, `/help`, `/quit` (`/exit`).
 
 The dynamic `omp` catalog (`available_commands_update`) adds skill and MCP-prompt commands. Commands not handled locally are forwarded to `omp` as prompts when present in that catalog.
 
@@ -94,6 +100,9 @@ The dynamic `omp` catalog (`available_commands_update`) adds skill and MCP-promp
 - **`/prompts`** — user prompts list; `Enter` jumps, `R` rewinds via `navigate_tree` and restores text to the composer.
 - **`/goal`** — session goal mode via RPC `goal`: `/goal <objective>`, `/goal set <objective>`, `/goal show`, `/goal pause`, `/goal resume`, `/goal drop`. With no argument it opens the active/paused goal menu or prompts for an objective. The info bar shows `Goal` with token usage.
 - **`/btw`** — side question via RPC `btw`: `/btw <question>` streams the answer in a sheet; `/btw` opens history. Keys: `f` follow-up, `c` copy, `Esc` cancel a running answer or close.
+- **`/loop`** — repeat a prompt: `/loop` (or `off`/`stop`) disables; `/loop compact` toggles compaction between iterations; `/loop reset` resets the counter and timer; `/loop resume` continues after a pause; `/loop [count|duration] [--while|--until '<cmd>'] [prompt]` starts a loop. `count` is a positive integer (`10`), `duration` is `30s`, `10m`, or `1h`. With no prompt the loop is `armed`: the next ordinary user prompt becomes the loop prompt. The condition command runs through a shell in the session cwd: `0` — continue, `1` — stop, `>=2`/error/signal — error and disable; for `--until` `0` stops the loop (condition satisfied), for `--while` `1` stops it (condition no longer holds). Cancelling the current turn (`Shift+Esc`, or `Esc` with `cancelWithEsc: true`) sets `>> loop paused`; `/loop resume` continues (immediately when idle). While a loop is active, ordinary typing during a turn is sent as a single steer.
+- **`/fresh`** — resets provider stream state without clearing the transcript; mock shows a notice, real RPC forwards `/fresh` to omp and renders `command_output` as a notice.
+- **`/precise`** — prompt-only precision mode; omp 19.6.1 has no classifier/Jev mode over RPC, so an extension injects a system-prompt instruction (tools are not filtered).
 
 ### Agent Hub
 
@@ -117,7 +126,25 @@ On `omp < 19.8.3` (including 19.6.1), shigma-code loads the fallback extension `
 
 `/vibe [on|off|task]`.
 
-`omp` does not expose `/vibe` in RPC mode (it is TUI-only), so shigma-code loads `src/backend/vibe-mode-extension.ts`. A director instruction is appended to the top-level session's system prompt: delegate work to workers via `task`, verify with `read`, never edit files yourself and do not run shell; tools are not filtered or blocked. Worker subagents get the prompt without the director instruction. The info bar shows `>> vibe mode`. The mode resets on session switch (`/new`, `/fork`, `/sessions`).
+`omp` does not expose `/vibe` in RPC mode (it is TUI-only), so shigma-code loads `src/backend/vibe-mode-extension.ts`. On enable the extension registers persistent worker tools `vibe_spawn`, `vibe_send`, `vibe_wait`, `vibe_kill`, `vibe_list` (workers are headless `omp --mode rpc-ui` subprocesses over JSONL RPC) and adds them to the active tool set without filtering or blocking existing tools. `fast`/`good` flavor is a worker role label; the worker uses omp's configured model. A director instruction is appended to the top-level session's system prompt: delegate work to workers via `vibe_*` tools, verify with `read`, never edit files yourself and do not run shell; `task` is a fallback when `vibe_*` tools are unavailable. Worker subagents get the prompt without the director instruction. The info bar shows `>> vibe mode`; the mode and worker processes reset on session switch/clear (`/new`, `/fork`, `/sessions`, `/clear`).
+
+## Precise mode
+
+`/precise [on|off|task]`.
+
+omp 19.6.1 has no native precise/Jev classifier over RPC, so shigma-code loads the prompt-only extension `src/backend/precise-mode-extension.ts`: it appends a requirement for rigorous, verified answers and minimal changes to the system prompt; tools are not filtered or blocked. The info bar shows `>> precise mode`. The mode resets on session switch/clear.
+
+## Mode auto-switch
+
+Plan, vibe and precise are mutually exclusive: enabling vibe disables plan/precise silently (no `Exit plan mode first.` error and no extra notice), and enabling plan or precise silently disables the others. An active session goal (`/goal`) still blocks vibe/precise with the `Exit goal mode first.` notice. On session switch (`/new`, `/fork`, `/sessions`) and `/clear`, vibe, precise, and loop reset; plan persists (as `permissionMode` in config). `/loop reset` resets only the loop counter and timer.
+
+## Loop
+
+Local orchestration lives in `src/features/management/services/loop.ts` (omp 19.6.1 has no loop mode via RPC). Syntax and semantics are listed with the slash commands above: count/duration limits, `--while`/`--until` shell conditions, pause on cancelling the current turn (`Shift+Esc`, or `Esc` with `cancelWithEsc: true`), `/loop resume`, `/loop compact` (compaction between iterations continues after `compaction_end`, including skipped/no-op). Loop state resets on session switch, `/new`, `/fork`, and `/clear`.
+
+## Fresh
+
+`/fresh` is omp's built-in slash command that resets provider stream state without clearing the transcript. In `--mock` a deterministic notice is shown; with a real backend the command is forwarded to omp and its `command_output` is shown as a notice.
 
 ## Configuration
 
@@ -170,7 +197,7 @@ The script finds `omp` via `$OMP_BIN` / `~/.local/bin/omp` / `PATH` and verifies
 | State and reducer | `src/state/{types,reducer,metrics,details,history,turn-groups}.ts` |
 | Transcript and formatting | `src/ui/transcript.ts`, `src/format/{tools,commands,dock,paste,osc52}.ts` |
 | TUI | `src/ui/app.ts`, `src/ui/{animation,generation-status,input-keymap,styled}.ts` |
-| Backend | `src/backend/{rpc,mock,types,rpc-chunk,transport-proxy,plan-mode-extension}.ts` |
+| Backend | `src/backend/{rpc,mock,types,rpc-chunk,transport-proxy,plan-mode-extension,precise-mode-extension}.ts` |
 | Management and modals | `src/features/management/` |
 | Resilience and diagnostics | `src/features/resilience/` |
 | Themes | `src/themes/` |

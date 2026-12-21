@@ -6,6 +6,8 @@ import type { CliRenderer, KeyEvent, PasteEvent } from "@opentui/core";
 import type { ThemeTokens } from "../types.ts";
 import { ModalFrame, type RowView } from "./frame.ts";
 import { pasteText } from "../../../format/paste.ts";
+import { LineInput } from "../../../format/line-input.ts";
+import { shortcutKeyName } from "../../../format/keyboard.ts";
 
 export type InputModalOptions = {
 	title: string;
@@ -22,7 +24,7 @@ export type InputModalOptions = {
 };
 
 export class InputModal extends ModalFrame {
-	private value: string;
+	private readonly input: LineInput;
 	private readonly inputOptions: InputModalOptions;
 	private closed = false;
 
@@ -37,7 +39,7 @@ export class InputModal extends ModalFrame {
 				(options.multiline ? "Enter newline · Ctrl+Enter submit · Esc cancel" : "Enter apply · Esc cancel"),
 		});
 		this.inputOptions = options;
-		this.value = options.initial ?? "";
+		this.input = new LineInput(options.initial ?? "", { multiline: options.multiline === true, cursor: "end" });
 		this.render();
 	}
 
@@ -46,32 +48,26 @@ export class InputModal extends ModalFrame {
 	}
 
 	get text(): string {
-		return this.value;
+		return this.input.value;
 	}
 
 	handleKey(key: KeyEvent): boolean {
 		if (this.closed) return false;
-		if (key.name === "escape") {
+		const name = shortcutKeyName(key.name);
+		if (name === "escape") {
 			this.cancel();
 			return true;
 		}
-		if (key.name === "return" || key.name === "enter") {
+		if (name === "return" || name === "enter" || name === "linefeed") {
 			if (this.inputOptions.multiline && !key.ctrl) {
-				this.value += "\n";
+				this.input.insert("\n");
 				this.render();
 				return true;
 			}
 			this.submit();
 			return true;
 		}
-		if (key.name === "backspace") {
-			this.value = this.value.slice(0, -1);
-			this.render();
-			return true;
-		}
-		if (key.ctrl || key.meta || key.option) return false;
-		if (typeof key.sequence === "string" && key.sequence.length === 1 && key.sequence >= " ") {
-			this.value += key.sequence;
+		if (this.input.handleKey(key)) {
 			this.render();
 			return true;
 		}
@@ -82,7 +78,7 @@ export class InputModal extends ModalFrame {
 		if (this.closed) return false;
 		const text = pasteText(event.bytes, { multiline: this.inputOptions.multiline });
 		if (!text) return true;
-		this.value += text;
+		this.input.insert(text);
 		this.render();
 		return true;
 	}
@@ -95,7 +91,7 @@ export class InputModal extends ModalFrame {
 
 	submit(): void {
 		if (this.closed) return;
-		const value = this.value;
+		const value = this.input.value;
 		this.closed = true;
 		this.destroy();
 		this.inputOptions.onSubmit(value);
@@ -113,29 +109,52 @@ export class InputModal extends ModalFrame {
 	}
 
 	protected render(): void {
-		const shown = this.inputOptions.secret ? this.value.replace(/./g, "•") : this.value;
 		const rows: RowView[] = [];
 		const rule = "─".repeat(Math.max(8, this.innerWidth));
 		if (this.inputOptions.multiline) {
-			const lines = shown.split("\n");
-			const visible = lines.slice(-Math.max(1, this.innerHeight - 3));
-			for (const line of visible) {
-				rows.push({ parts: [{ text: "  ", fg: this.theme.dim }, { text: line || " ", fg: this.theme.fg }] });
+			const value = this.input.value;
+			const lines = value.split("\n");
+			const { line: cursorLine, column } = this.input.lineColumn();
+			const visibleCount = Math.max(1, this.innerHeight - 3);
+			let start = Math.max(0, lines.length - visibleCount);
+			if (cursorLine < start) start = cursorLine;
+			else if (cursorLine >= start + visibleCount) start = cursorLine - visibleCount + 1;
+			start = Math.max(0, Math.min(start, Math.max(0, lines.length - visibleCount)));
+			const secret = this.inputOptions.secret === true;
+			for (let index = start; index < Math.min(lines.length, start + visibleCount); index += 1) {
+				const rawLine = lines[index] ?? "";
+				const line = secret ? "•".repeat(Array.from(rawLine).length) : rawLine;
+				if (index === cursorLine) {
+					const chars = Array.from(line);
+					const at = Math.max(0, Math.min(column, chars.length));
+					rows.push({
+						parts: [
+							{ text: "  ", fg: this.theme.dim },
+							{ text: chars.slice(0, at).join(""), fg: this.theme.fg },
+							{ text: "▏", fg: this.theme.accent },
+							{ text: chars.slice(at).join(""), fg: this.theme.fg },
+						],
+					});
+				} else {
+					rows.push({ parts: [{ text: "  ", fg: this.theme.dim }, { text: line || " ", fg: this.theme.fg }] });
+				}
 			}
 			rows.push({ parts: [{ text: rule, fg: this.theme.rule }] });
 			rows.push({
 				parts: [{ text: "> ", fg: this.theme.accent, bold: true }, { text: "Ctrl+Enter submit", fg: this.theme.dim }],
 			});
 		} else {
+			const { before, after } = this.input.split(this.inputOptions.secret === true);
 			rows.push({
 				parts: [
 					{ text: "> ", fg: this.theme.accent, bold: true },
-					{ text: shown, fg: this.theme.fg },
+					{ text: before, fg: this.theme.fg },
 					{ text: "▏", fg: this.theme.accent },
+					{ text: after, fg: this.theme.fg },
 				],
 			});
 			rows.push({ parts: [{ text: rule, fg: this.theme.accent }] });
-			if (this.value.length === 0 && this.inputOptions.placeholder) {
+			if (this.input.value.length === 0 && this.inputOptions.placeholder) {
 				rows.push({ parts: [{ text: `  ${this.inputOptions.placeholder}`, fg: this.theme.dim }] });
 			}
 		}

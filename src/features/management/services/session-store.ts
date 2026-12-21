@@ -556,6 +556,18 @@ function normalizedCwdKey(path: string, home: string): string {
 	return canonical || "/";
 }
 
+/** Один и тот же каталог с учётом `~`, relative-путей, `..` и симлинков. */
+export function sameCwd(a: string, b: string, home = homedir()): boolean {
+	return normalizedCwdKey(a, home) === normalizedCwdKey(b, home);
+}
+
+/** Нужно ли перезапускать backend при переходе из `currentCwd` в `targetCwd`. */
+export function shouldRestartForCwd(currentCwd: string | undefined, targetCwd: string | undefined): boolean {
+	if (!targetCwd) return false;
+	if (!currentCwd) return true;
+	return !sameCwd(currentCwd, targetCwd);
+}
+
 /** Список сессий: по умолчанию для `cwd`, иначе все. Свежие сверху. */
 export function indexSessions(options: SessionIndexOptions = {}): SessionSummary[] {
 	const root = options.sessionsRoot ?? defaultSessionsRoot();

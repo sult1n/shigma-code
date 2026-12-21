@@ -14,6 +14,9 @@ export const BUILTIN_COMMANDS: readonly SlashCommandInfo[] = [
 	{ name: "model", source: "builtin", aliases: ["switch"], description: "select model and thinking level (Alt+P)" },
 	{ name: "plan", source: "builtin", description: "toggle plan mode (agent plans before executing)" },
 	{ name: "vibe", source: "builtin", description: "toggle vibe mode (director delegates work to worker subagents)" },
+	{ name: "precise", source: "builtin", description: "toggle precise mode (rigorous, verified answers)" },
+	{ name: "loop", source: "builtin", description: "repeat a prompt until a count, duration, or condition" },
+	{ name: "fresh", source: "builtin", description: "reset provider stream state without clearing the transcript" },
 	{ name: "goal", source: "builtin", description: "toggle goal mode (persistent autonomous objective for this session)" },
 	{ name: "btw", source: "builtin", description: "ask a side question, or browse this session's BTW history" },
 	{ name: "sessions", source: "builtin", aliases: ["resume"], description: "list and switch sessions" },
@@ -66,6 +69,9 @@ const BUILTIN_ORDER = [
 	"goal",
 	"btw",
 	"vibe",
+	"precise",
+	"loop",
+	"fresh",
 	"thinking",
 	"mcp",
 	"agents",
@@ -500,6 +506,7 @@ export type AutocompleteOptions = {
 export class AutocompleteController {
 	private index: CommandIndex;
 	private fileList: readonly FileEntry[];
+	private cwd?: string;
 	/** Явный лимит для popup; по умолчанию не обрезаем — счётчик должен быть точным. */
 	private readonly limit?: number;
 	private trigger: AutocompleteTrigger | null = null;
@@ -509,6 +516,7 @@ export class AutocompleteController {
 	constructor(options: AutocompleteOptions = {}) {
 		this.index = buildCommandIndex(options.catalog ?? []);
 		this.fileList = options.files ?? [];
+		this.cwd = options.cwd;
 		this.limit = options.limit;
 	}
 
@@ -525,9 +533,20 @@ export class AutocompleteController {
 	}
 
 	/** Индекс файлов лениво строится из cwd. */
-	ensureFiles(cwd = process.cwd()): void {
+	ensureFiles(cwd = this.cwd ?? process.cwd()): void {
 		if (this.fileList.length > 0) return;
 		this.fileList = buildFileIndex({ cwd });
+	}
+
+	/** Сменить cwd: сбросить индекс файлов и пересчитать открытый `@`-триггер. */
+	setCwd(cwd: string): void {
+		this.cwd = cwd;
+		this.fileList = [];
+		const current = this.trigger;
+		if (current?.kind === "mention") {
+			this.fileList = buildFileIndex({ cwd });
+			this.recompute(current);
+		}
 	}
 
 	/** Триггер в позиции курсора (без учёта списка). */

@@ -209,6 +209,8 @@ export class App {
 	};
 	private planMode = false;
 	private vibeMode = false;
+	private preciseMode = false;
+	private loopState?: string;
 	/** Следующий submit должен уйти как steer (Alt/Ctrl+Enter). */
 	private nextSubmitSteer = false;
 	private readonly info: AppInfo;
@@ -935,6 +937,16 @@ export class App {
 		this.updateAutocomplete();
 	}
 
+	/** Сменить рабочий каталог после cross-cwd переключения сессии. */
+	setCwd(cwd: string): void {
+		if (this.cwd === cwd) return;
+		this.cwd = cwd;
+		this.info.cwd = cwd;
+		this.autocomplete?.setCwd(cwd);
+		this.updateAutocomplete();
+		this.renderer.requestRender?.();
+	}
+
 	/** Сколько строк занято низом: верхняя линия + композер + инфобар (2) + dock/notice/newOutput/generation. */
 	private bottomRows(): number {
 		const ruleRows = Math.max(1, Number(this.composerTopRule.height) || 1);
@@ -956,6 +968,8 @@ export class App {
 		const wasOpen = Boolean(this.autocomplete.state);
 		const text = this.getInput();
 		const cursor = Math.max(0, Math.min(text.length, this.textarea.cursorOffset ?? text.length));
+		const trigger = this.autocomplete.detect(text, cursor);
+		if (trigger?.kind === "mention") this.autocomplete.ensureFiles(this.cwd);
 		const state = this.autocomplete.update(text, cursor);
 		if (state?.trigger.kind === "mention") this.autocomplete.ensureFiles(this.cwd);
 		const isOpen = Boolean(this.autocomplete.state);
@@ -1068,6 +1082,19 @@ export class App {
 	setVibeMode(enabled: boolean): void {
 		if (this.vibeMode === enabled) return;
 		this.vibeMode = enabled;
+		this.renderStatus();
+	}
+
+	setPreciseMode(enabled: boolean): void {
+		if (this.preciseMode === enabled) return;
+		this.preciseMode = enabled;
+		this.renderStatus();
+	}
+
+	/** Текст индикатора /loop (`>> loop`, `>> loop 2/10`, `>> loop paused`). */
+	setLoopState(label: string | undefined): void {
+		if (this.loopState === label) return;
+		this.loopState = label;
 		this.renderStatus();
 	}
 
@@ -2308,6 +2335,8 @@ export class App {
 		const mcpText = `MCP: ${session.mcpServers ?? 0} servers`;
 		const plan = this.planMode;
 		const vibe = this.vibeMode;
+		const precise = this.preciseMode;
+		const loop = this.loopState;
 		const goal = goalIndicator(session.goal);
 		const goalFg =
 			goal?.tone === "warn" ? t.warn : goal?.tone === "success" ? t.success : goal?.tone === "dim" ? t.dim : t.accent;
@@ -2319,7 +2348,7 @@ export class App {
 		const widthOf = (parts: readonly { text: string }[]) => parts.reduce((sum, part) => sum + part.text.length, 0);
 		const buildLine2 = (
 			pathWidth: number | undefined,
-			options: { branch: boolean; mcp: boolean; plan: boolean; vibe: boolean },
+			options: { branch: boolean; mcp: boolean; plan: boolean; vibe: boolean; precise: boolean; loop: boolean },
 		): Array<{ text: string; fg: string }> => {
 			const parts: Array<{ text: string; fg: string }> = [
 				{ text: formatCwd(cwd, pathWidth === undefined ? {} : { width: pathWidth }), fg: t.muted },
@@ -2337,16 +2366,21 @@ export class App {
 			}
 			if (options.plan) parts.push({ text: " | ", fg: t.dim }, { text: ">> plan mode", fg: t.modePlan });
 			if (options.vibe) parts.push({ text: " | ", fg: t.dim }, { text: ">> vibe mode", fg: t.accent });
+			if (options.precise) parts.push({ text: " | ", fg: t.dim }, { text: ">> precise mode", fg: t.modeEdit });
+			if (options.loop && loop) {
+				parts.push({ text: " | ", fg: t.dim }, { text: loop, fg: loop === ">> loop paused" ? t.dim : t.warn });
+			}
 			parts.push(...hints2);
 			return parts;
 		};
-		let line2 = buildLine2(undefined, { branch: true, mcp: true, plan, vibe });
-		if (widthOf(line2) > width2 && branch) line2 = buildLine2(undefined, { branch: false, mcp: true, plan, vibe });
+		const lineOptions = { branch: true, mcp: true, plan, vibe, precise, loop: Boolean(loop) };
+		let line2 = buildLine2(undefined, lineOptions);
+		if (widthOf(line2) > width2 && branch) line2 = buildLine2(undefined, { ...lineOptions, branch: false });
 		if (widthOf(line2) > width2) {
-			line2 = buildLine2(undefined, { branch: false, mcp: false, plan, vibe });
+			line2 = buildLine2(undefined, { ...lineOptions, branch: false, mcp: false });
 		}
 		if (widthOf(line2) > width2) {
-			line2 = buildLine2(Math.max(6, width2 - widthOf(hints2)), { branch: false, mcp: false, plan, vibe });
+			line2 = buildLine2(Math.max(6, width2 - widthOf(hints2)), { ...lineOptions, branch: false, mcp: false });
 		}
 		this.infoLine2.content = styled(line2);
 	}

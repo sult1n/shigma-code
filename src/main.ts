@@ -8,7 +8,7 @@
  * по умолчанию: omp --mode rpc-ui (JSONL, protocol v2)
  */
 import { CliRenderEvents, createCliRenderer, type CliRenderer } from "@opentui/core";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { App } from "./ui/app.ts";
 import { MockBackend } from "./backend/mock.ts";
 import { OmpRpcBackend, StreamStallWatchdog, isCompactionNoOpMessage } from "./backend/rpc.ts";
@@ -42,8 +42,38 @@ import { readMcpSnapshot, resolveMcpPaths } from "./features/management/services
 import type { McpReconnectResult } from "./features/management/ui/mcp-modal.ts";
 import { blocksFromHistory, sessionStateFromSnapshot } from "./features/management/services/session-history.ts";
 import { loadSessionHistory } from "./features/management/services/session-history-loader.ts";
-import { findSession, indexSessions, readSessionMessages, readSessionSummary, type SessionSummary } from "./features/management/services/session-store.ts";
+import {
+	findSession,
+	indexSessions,
+	openSessionSafely,
+	readSessionMessages,
+	readSessionSummary,
+	shouldRestartForCwd,
+	type OpenSessionOutcome,
+	type SessionSummary,
+} from "./features/management/services/session-store.ts";
 import type { ConfiguredThinkingLevel } from "./features/management/types.ts";
+import {
+	applyLoopSpec,
+	beginLoopIteration,
+	disableLoop,
+	evaluateLoopCondition,
+	evaluateLoopLimit,
+	finishLoopIteration,
+	initialLoopState,
+	loopConditionNotice,
+	loopIndicator,
+	parseLoopCommand,
+	pauseLoop,
+	resetLoopCounter,
+	resumeLoop,
+	shouldSteerLoopMessage,
+	toggleLoopCompact,
+	withLoopPrompt,
+	type LoopCondition,
+	type LoopConditionExit,
+	type LoopState,
+} from "./features/management/services/loop.ts";
 import { ModelPickerModal } from "./features/management/ui/model-picker.ts";
 import { ThemePickerModal, type ThemeChoice } from "./features/management/ui/theme-picker.ts";
 import {
@@ -55,7 +85,7 @@ import {
 import { BELL } from "./format/osc52.ts";
 import { isRealBackgroundJob } from "./format/dock.ts";
 import type { GenerationRetry, GenerationStatus } from "./ui/generation-status.ts";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_THEME, loadThemes, type Theme } from "./themes/index.ts";
@@ -80,6 +110,7 @@ import type { BackendEvent, UiState } from "./state/types.ts";
 const VERSION = "19.5.0";
 const PLAN_MODE_EXTENSION = fileURLToPath(new URL("./backend/plan-mode-extension.ts", import.meta.url));
 const VIBE_MODE_EXTENSION = fileURLToPath(new URL("./backend/vibe-mode-extension.ts", import.meta.url));
+const PRECISE_MODE_EXTENSION = fileURLToPath(new URL("./backend/precise-mode-extension.ts", import.meta.url));
 /** Режимы `/compact <mode>` из omp: это builtin slash-команда, а не customInstructions. */
 const COMPACT_MODES: Record<string, true> = {
 	remote: true,
@@ -255,17 +286,29 @@ async function main(): Promise<void> {
 	let theme: Theme = registry.get(themeName);
 	const cancelKeyLabel = (): string => (configStore.config.cancelWithEsc ? "Esc" : "Shift+Esc");
 
+	let backendCwd = args.cwd;
 	const makeBackend = (): Backend =>
 		args.mock
 			? new MockBackend()
 			: new OmpRpcBackend({
-					cwd: args.cwd,
+					cwd: backendCwd,
 					// Vibe mode в RPC-режиме omp не имеет нативного входа: расширение
 					// всегда даёт `/vibe on|off` и промпт директора.
+					// Precise mode — prompt-only fallback на всех версиях omp (в RPC
+					// нет классификатора/Jev-режима).
 					// На omp >= 19.8.3 plan mode нативный; на старых версиях — fallback.
 					args: ompCaps.nativePlanMode
-						? ["--mode", "rpc-ui", "-e", VIBE_MODE_EXTENSION]
-						: ["--mode", "rpc-ui", "-e", VIBE_MODE_EXTENSION, "-e", PLAN_MODE_EXTENSION],
+						? ["--mode", "rpc-ui", "-e", VIBE_MODE_EXTENSION, "-e", PRECISE_MODE_EXTENSION]
+						: [
+								"--mode",
+								"rpc-ui",
+								"-e",
+								VIBE_MODE_EXTENSION,
+								"-e",
+								PLAN_MODE_EXTENSION,
+								"-e",
+								PRECISE_MODE_EXTENSION,
+							],
 					// Диалоги расширений обрабатывает ManagementController через
 					// raw-кадры; backend не должен отвечать за него автоматически.
 					onUiRequest: () => undefined,
@@ -278,9 +321,18 @@ async function main(): Promise<void> {
 
 	let state: UiState = { ...initialState(), collapseLongTurns: configStore.config.collapseLongTurns };
 	// Реальная git-ветка рабочей директории: если не репозиторий — сегмента не будет.
-	const branch = readGitBranch(args.cwd);
+	let branch = readGitBranch(backendCwd);
 	let planMode = configStore.config.permissionMode === "plan mode";
 	let vibeMode = false;
+	let preciseMode = false;
+	let loop: LoopState = initialLoopState();
+	/** Эпоха состояния loop: отменяет устаревшие async-проверки условий/компакции. */
+	let loopEpoch = 0;
+	let loopAdvancing = false;
+	let loopConditionSeq = 0;
+	let loopConditionChild: ChildProcess | undefined;
+	let loopCompactionSeq = 0;
+	let pendingLoopCompaction: { token: number; finish: () => void } | undefined;
 
 	const renderer = await createCliRenderer({
 		screenMode: "alternate-screen",
@@ -317,7 +369,7 @@ async function main(): Promise<void> {
 	const app = new App(
 		renderer,
 		theme,
-		{ version: VERSION, cwd: args.cwd },
+		{ version: VERSION, cwd: backendCwd },
 		{
 			onSubmit: (text, behavior) => void submit(text, behavior),
 			onAbort: () => cancelWork(),
@@ -395,11 +447,13 @@ async function main(): Promise<void> {
 	appRef = app;
 	app.setPlanMode(planMode);
 	app.setVibeMode(vibeMode);
+	app.setPreciseMode(preciseMode);
+	app.setLoopState(loopIndicator(loop));
 	app.setAnimationSpeed(configStore.config.animationSpeed);
 	app.setCancelKeyHint(cancelKeyLabel().toLowerCase());
 
 	let catalog = builtinCatalog();
-	app.initAutocomplete(catalog, args.cwd);
+	app.initAutocomplete(catalog, backendCwd);
 	const actions = new RpcActions(transportProxy as never, {
 		negotiateV2: false,
 		onNotice: (notice) => app.setNotice(notice.message),
@@ -455,7 +509,7 @@ async function main(): Promise<void> {
 		theme: theme.colors,
 		actions,
 		settings,
-		cwd: args.cwd,
+		cwd: backendCwd,
 		themes: registry.names,
 		onTheme: (name) => applyThemeName(name),
 		onNotice: (message) => app.setNotice(message),
@@ -480,6 +534,7 @@ async function main(): Promise<void> {
 		onSheetClose: () => syncAfterSheetClose(),
 		onAskEvent: (event) => handleAskEvent(event),
 		onSessionChanged: (summary) => void loadSession(summary),
+		onSwitchAcrossCwd: (summary) => switchSessionAcrossCwd(summary),
 		isGenerating: () => isBusy(),
 		abortGeneration,
 		onModelsChanged: async () => {
@@ -488,10 +543,10 @@ async function main(): Promise<void> {
 		onMcpReconnect: async () =>
 			reconnectMcp
 				? reconnectMcp()
-				: {
-						snapshot: readMcpSnapshot(resolveMcpPaths({ cwd: args.cwd })),
-						activeCount: readMcpSnapshot(resolveMcpPaths({ cwd: args.cwd })).activeCount,
-					},
+					: {
+							snapshot: readMcpSnapshot(resolveMcpPaths({ cwd: backendCwd })),
+							activeCount: readMcpSnapshot(resolveMcpPaths({ cwd: backendCwd })).activeCount,
+						},
 		onSkillsChanged: async () => {
 			await watchdog?.restart();
 		},
@@ -527,7 +582,7 @@ async function main(): Promise<void> {
 				if (slash > 0) {
 					await actions.setModel(args.model.slice(0, slash), args.model.slice(slash + 1));
 					const snapshot = await actions.getState();
-					state = { ...state, session: { ...state.session, ...sessionStateFromSnapshot(snapshot, args.cwd) } };
+					state = { ...state, session: { ...state.session, ...sessionStateFromSnapshot(snapshot, backendCwd) } };
 					app.setState(state);
 				}
 			}
@@ -538,11 +593,20 @@ async function main(): Promise<void> {
 					: findSession(indexSessions({ all: true, collapseContinuations: false }), args.resume);
 				if (!summary) app.setNotice(`Resume target not found: ${args.resume}`);
 			} else if (args.continueSession) {
-				summary = indexSessions({ cwd: args.cwd })[0];
+				summary = indexSessions({ cwd: backendCwd })[0];
 			}
 			if (summary) {
-				const result = await actions.switchSession(summary.path);
-				if (!result?.cancelled) await loadSession(summary);
+				const outcome =
+					backend instanceof OmpRpcBackend && shouldRestartForCwd(backendCwd, summary.cwd)
+						? await switchSessionAcrossCwd(summary)
+						: await openSessionSafely(
+								{ sessionFile: summary.path, sessionDir: dirname(summary.path) },
+								{ actions },
+							);
+				if (outcome.status === "opened") await loadSession(summary);
+				else if (outcome.status === "failed") app.setNotice(`Resume failed: ${outcome.error}`);
+				else if (outcome.status === "model_unavailable") app.setNotice(`Cannot restore model: ${outcome.requestedModel ?? outcome.error}`);
+				else app.setNotice("Resume cancelled");
 			}
 		} catch (error) {
 			watchdogLog.push("error", `startup options: ${error instanceof Error ? error.message : String(error)}`);
@@ -552,6 +616,7 @@ async function main(): Promise<void> {
 	/** Replace the feed with the selected session history. */
 	async function loadSession(summary?: SessionSummary): Promise<void> {
 		app.cancelTransientAnimations();
+		resetSessionModes();
 		const previousSession = state.session;
 		const collapseLongTurns = state.collapseLongTurns;
 		state = {
@@ -635,14 +700,13 @@ async function main(): Promise<void> {
 			logger.log("warn", "history", { warning, source });
 		}
 
-		const mapped = snapshot ? sessionStateFromSnapshot(snapshot, summary?.cwd ?? args.cwd) : {};
+		const mapped = snapshot ? sessionStateFromSnapshot(snapshot, summary?.cwd ?? backendCwd) : {};
 		if (typeof mapped.planModeEnabled === "boolean") syncPlanModeFromBackend(mapped.planModeEnabled);
-		resetVibeModeForSession();
 		const session = {
 			...previousSession,
 			...mapped,
 			...(summary?.model ? { model: summary.model } : {}),
-			cwd: mapped.cwd ?? summary?.cwd ?? args.cwd,
+			cwd: mapped.cwd ?? summary?.cwd ?? backendCwd,
 			...(summary ? {} : { contextUsed: 0 }),
 		};
 		const blocks = blocksFromHistory(messages, { contextWindow: session.contextWindow });
@@ -754,7 +818,7 @@ async function main(): Promise<void> {
 	let stallAttempts = 0;
 
 	function isBusy(): boolean {
-		return generationActive || streaming || shellRunning || compacting || forwardingCommand;
+		return generationActive || streaming || shellRunning || compacting || forwardingCommand || loop.compacting;
 	}
 
 	/** Чистый LLM-стрим: без выполняющихся тулзов/wait/task и без auto-retry. */
@@ -882,6 +946,16 @@ async function main(): Promise<void> {
 	function cancelWork(): void {
 		lastEsc = 0;
 		app.cancelTransientAnimations();
+		// Отмена активного /loop ставит цикл на паузу, а не выключает его.
+		const loopWasActive = loop.status === "running" || loop.status === "armed";
+		if (loopWasActive) {
+			abortLoopCondition();
+			loopCompactionSeq += 1;
+			finishPendingLoopCompaction();
+			loopAdvancing = false;
+			setLoop(pauseLoop(loop), { epoch: true });
+		}
+		const cancelNotice = (text: string): void => app.setNotice(loopWasActive ? "Loop paused" : text);
 		// Forwarded slash-command мог оставить флаг навсегда: после abort
 		// isBusy() обязан сброситься, иначе смена сессии залочена.
 		forwardingCommand = false;
@@ -898,7 +972,7 @@ async function main(): Promise<void> {
 			if (compacting) {
 				generationAction = "Cancelling compaction";
 				updateGeneration();
-				app.setNotice("Cancelling compaction…");
+				cancelNotice("Cancelling compaction…");
 			}
 			return;
 		}
@@ -911,7 +985,7 @@ async function main(): Promise<void> {
 		if (shellRunning) {
 			backend.abortShell?.();
 			shellRunning = false;
-			app.setNotice("Cancelled");
+			cancelNotice("Cancelled");
 			return;
 		}
 		void backend
@@ -924,7 +998,7 @@ async function main(): Promise<void> {
 		backend.abort();
 		streaming = false;
 		shellOnly = false;
-		app.setNotice("Cancelled");
+		cancelNotice("Cancelled");
 	}
 
 	/** Авто-перегенерация после зависшего LLM-стрима (omp `resume`).
@@ -1016,15 +1090,8 @@ async function main(): Promise<void> {
 		sendUserText(parsed.text, behavior);
 	}
 
-	/** Отправить пользовательский текст (не slash-команду) с учётом очереди/steer. */
-	function sendUserText(text: string, behavior: "followUp" | "steer" = "followUp"): void {
-		if (streaming || generationActive || state.followUp.length > 0 || state.steering.length > 0) {
-			// Не начинаем новый ход: Enter — follow-up, Alt+Enter — steer.
-			logger.log("turn", behavior === "steer" ? "turn_steered" : "turn_queued", { chars: text.length });
-			if (behavior === "steer" && backend.steerPrompt) backend.steerPrompt(text);
-			else backend.queuePrompt(text);
-			return;
-		}
+	/** Начать новый ход с готовым prompt (обычным или loop-итерацией). */
+	function sendPromptNow(text: string): void {
 		lastTurnStartedAt = Date.now();
 		streaming = true;
 		// Новый ход: старые running-агенты/джобы не должны висеть в инспекторе.
@@ -1032,6 +1099,29 @@ async function main(): Promise<void> {
 		logger.log("turn", "turn_start", { kind: "prompt", chars: text.length });
 		beginGeneration("Thinking");
 		backend.sendPrompt(text);
+	}
+
+	/** Отправить пользовательский текст (не slash-команду) с учётом очереди/steer. */
+	function sendUserText(text: string, behavior: "followUp" | "steer" = "followUp"): void {
+		const busy =
+			streaming || generationActive || state.followUp.length > 0 || state.steering.length > 0 || isBusy();
+		// Armed loop: следующий обычный пользовательский промпт становится loop prompt.
+		if (loop.status === "armed" && !busy) {
+			setLoop(withLoopPrompt(loop, text), { epoch: true });
+			startLoopIteration();
+			return;
+		}
+		if (busy) {
+			// При активном loop ввод во время хода уходит как steer один раз,
+			// а не в follow-up очередь и не новой loop-итерацией.
+			if (shouldSteerLoopMessage(loop)) behavior = "steer";
+			// Не начинаем новый ход: Enter — follow-up, Alt+Enter — steer.
+			logger.log("turn", behavior === "steer" ? "turn_steered" : "turn_queued", { chars: text.length });
+			if (behavior === "steer" && backend.steerPrompt) backend.steerPrompt(text);
+			else backend.queuePrompt(text);
+			return;
+		}
+		sendPromptNow(text);
 	}
 
 	async function convertQueuedToSteer(text: string): Promise<void> {
@@ -1175,7 +1265,7 @@ async function main(): Promise<void> {
 	async function refreshBackendState(): Promise<void> {
 		try {
 			const snapshot = await actions.getState();
-			const mapped = sessionStateFromSnapshot(snapshot, state.session.cwd ?? args.cwd);
+			const mapped = sessionStateFromSnapshot(snapshot, state.session.cwd ?? backendCwd);
 			if (typeof mapped.planModeEnabled === "boolean") syncPlanModeFromBackend(mapped.planModeEnabled);
 			state = { ...state, session: { ...state.session, ...mapped } };
 			if (typeof state.session.contextUsed === "number") {
@@ -1187,10 +1277,102 @@ async function main(): Promise<void> {
 		}
 	}
 
+	function setLoop(next: LoopState, options: { epoch?: boolean } = {}): void {
+		loop = next;
+		if (options.epoch) loopEpoch += 1;
+		app.setLoopState(loopIndicator(loop));
+	}
+
+	function abortLoopCondition(): void {
+		loopConditionSeq += 1;
+		if (!loopConditionChild) return;
+		try {
+			loopConditionChild.kill();
+		} catch {
+			// процесс условия уже завершился
+		}
+		loopConditionChild = undefined;
+	}
+
+	function finishPendingLoopCompaction(): void {
+		const pending = pendingLoopCompaction;
+		pendingLoopCompaction = undefined;
+		pending?.finish();
+	}
+
+	/** Выполнить shell-условие `/loop` в cwd сессии; коды выхода трактует evaluateLoopCondition. */
+	function runLoopCondition(condition: LoopCondition): Promise<LoopConditionExit> {
+		return new Promise((resolve) => {
+			const token = ++loopConditionSeq;
+			let settled = false;
+			const finish = (exit: LoopConditionExit): void => {
+				if (settled) return;
+				settled = true;
+				if (token === loopConditionSeq) loopConditionChild = undefined;
+				resolve(exit);
+			};
+			let child: ChildProcess;
+			try {
+				child = spawn("bash", ["-c", condition.command], {
+					cwd: state.session.cwd ?? backendCwd,
+					stdio: "ignore",
+					env: process.env,
+				});
+			} catch (error) {
+				finish({ exitCode: null, error: error instanceof Error ? error.message : String(error) });
+				return;
+			}
+			loopConditionChild = child;
+			child.once("error", (error) => finish({ exitCode: null, error: error.message }));
+			child.once("close", (code, signal) => finish({ exitCode: code, signal }));
+		});
+	}
+
+	/** Тихий авто-выход из plan mode при переключении на vibe/precise. */
+	async function disablePlanForSwitch(): Promise<void> {
+		if (!planMode) return;
+		if (backend.setPlanMode) {
+			try {
+				await backend.setPlanMode(false);
+			} catch (error) {
+				watchdogLog.push("error", `plan mode auto-disable: ${error instanceof Error ? error.message : String(error)}`);
+			}
+		}
+		planMode = false;
+		app.setPlanMode(false);
+		configStore.set({ permissionMode: "default" });
+	}
+
+	async function disableVibeForSwitch(): Promise<void> {
+		if (!vibeMode) return;
+		if (backend.setVibeMode) {
+			try {
+				await backend.setVibeMode(false);
+			} catch (error) {
+				watchdogLog.push("error", `vibe mode auto-disable: ${error instanceof Error ? error.message : String(error)}`);
+			}
+		}
+		vibeMode = false;
+		app.setVibeMode(false);
+	}
+
+	async function disablePreciseForSwitch(): Promise<void> {
+		if (!preciseMode) return;
+		if (backend.setPreciseMode) {
+			try {
+				await backend.setPreciseMode(false);
+			} catch (error) {
+				watchdogLog.push("error", `precise mode auto-disable: ${error instanceof Error ? error.message : String(error)}`);
+			}
+		}
+		preciseMode = false;
+		app.setPreciseMode(false);
+	}
+
 	async function setPlanMode(enabled: boolean): Promise<boolean> {
-		if (enabled && vibeMode) {
-			app.setNotice("Exit vibe mode first.");
-			return false;
+		if (enabled) {
+			await disableVibeForSwitch();
+			await disablePreciseForSwitch();
 		}
 		if (enabled === planMode) return true;
 		if (backend.setPlanMode) {
@@ -1220,7 +1402,7 @@ async function main(): Promise<void> {
 		await setPlanMode(verb === "on" ? true : verb === "off" ? false : !planMode);
 	}
 
-	/** Сессия сменилась: vibe mode принадлежит одному транскрипту. */
+	/** Сессия сменилась: vibe/precise принадлежат одному транскрипту. */
 	function resetVibeModeForSession(): void {
 		if (!vibeMode) return;
 		vibeMode = false;
@@ -1228,6 +1410,31 @@ async function main(): Promise<void> {
 		void backend.setVibeMode?.(false).catch((error: unknown) => {
 			watchdogLog.push("error", `vibe mode reset: ${error instanceof Error ? error.message : String(error)}`);
 		});
+	}
+
+	function resetPreciseModeForSession(): void {
+		if (!preciseMode) return;
+		preciseMode = false;
+		app.setPreciseMode(false);
+		void backend.setPreciseMode?.(false).catch((error: unknown) => {
+			watchdogLog.push("error", `precise mode reset: ${error instanceof Error ? error.message : String(error)}`);
+		});
+	}
+
+	function resetLoopForSession(): void {
+		abortLoopCondition();
+		loopCompactionSeq += 1;
+		finishPendingLoopCompaction();
+		loopAdvancing = false;
+		loopEpoch += 1;
+		loop = initialLoopState();
+		app.setLoopState(undefined);
+	}
+
+	function resetSessionModes(): void {
+		resetVibeModeForSession();
+		resetPreciseModeForSession();
+		resetLoopForSession();
 	}
 
 	function hasActiveGoal(): boolean {
@@ -1238,13 +1445,13 @@ async function main(): Promise<void> {
 	}
 
 	async function setVibeMode(enabled: boolean): Promise<boolean> {
-		if (enabled && planMode) {
-			app.setNotice("Exit plan mode first.");
-			return false;
-		}
 		if (enabled && hasActiveGoal()) {
 			app.setNotice("Exit goal mode first.");
 			return false;
+		}
+		if (enabled) {
+			await disablePlanForSwitch();
+			await disablePreciseForSwitch();
 		}
 		if (enabled === vibeMode) return true;
 		if (backend.setVibeMode) {
@@ -1273,6 +1480,229 @@ async function main(): Promise<void> {
 		await setVibeMode(verb === "on" ? true : verb === "off" ? false : !vibeMode);
 	}
 
+	async function setPreciseMode(enabled: boolean): Promise<boolean> {
+		if (enabled && hasActiveGoal()) {
+			app.setNotice("Exit goal mode first.");
+			return false;
+		}
+		if (enabled) {
+			await disablePlanForSwitch();
+			await disableVibeForSwitch();
+		}
+		if (enabled === preciseMode) return true;
+		if (backend.setPreciseMode) {
+			try {
+				await backend.setPreciseMode(enabled);
+			} catch (error) {
+				app.setNotice(`Precise mode failed: ${error instanceof Error ? error.message : String(error)}`);
+				return false;
+			}
+		}
+		preciseMode = enabled;
+		app.setPreciseMode(preciseMode);
+		app.setNotice(preciseMode ? "Precise mode enabled" : "Precise mode disabled");
+		return true;
+	}
+
+	async function togglePreciseMode(argument = ""): Promise<void> {
+		const raw = argument.trim();
+		const verb = raw.toLowerCase();
+		// `/precise <task>` включает режим и сразу отправляет задачу.
+		if (raw && verb !== "on" && verb !== "off") {
+			if (!(await setPreciseMode(true))) return;
+			sendUserText(raw);
+			return;
+		}
+		await setPreciseMode(verb === "on" ? true : verb === "off" ? false : !preciseMode);
+	}
+
+	function disableActiveLoop(message?: string): void {
+		abortLoopCondition();
+		loopCompactionSeq += 1;
+		finishPendingLoopCompaction();
+		loopAdvancing = false;
+		setLoop(disableLoop(loop), { epoch: true });
+		if (message) app.setNotice(message);
+	}
+
+	function startLoopIteration(): void {
+		if (loop.status !== "running" || !loop.prompt) return;
+		if (isBusy()) {
+			setLoop({ ...loop, inFlight: true }, { epoch: false });
+			return;
+		}
+		const next = beginLoopIteration(loop, Date.now());
+		setLoop(next, { epoch: false });
+		sendPromptNow(next.prompt);
+	}
+
+	/** `/compact` между итерациями: ждём compaction_end (включая skipped/no-op), но не зависаем. */
+	async function runLoopCompactionBetweenIterations(): Promise<boolean> {
+		const token = ++loopCompactionSeq;
+		const epoch = loopEpoch;
+		setLoop({ ...loop, compacting: true }, { epoch: false });
+		const done = new Promise<void>((resolve) => {
+			let finished = false;
+			let fallback: ReturnType<typeof setTimeout> | undefined;
+			const finish = (): void => {
+				if (finished) return;
+				finished = true;
+				if (fallback) clearTimeout(fallback);
+				if (pendingLoopCompaction?.token === token) pendingLoopCompaction = undefined;
+				resolve();
+			};
+			pendingLoopCompaction = { token, finish };
+			const fallbackMs = backend.name === "mock" && !process.env.SHIGMA_MOCK_COMPACT ? 0 : 800;
+			fallback = setTimeout(finish, fallbackMs);
+			fallback.unref?.();
+		});
+		try {
+			await actions.compact();
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			if (isCompactionNoOpMessage(message)) app.setNotice("Nothing to compact");
+			else if (!/compaction cancelled|cancelled/i.test(message)) app.setNotice(`Compact failed: ${message}`);
+		}
+		await done;
+		if (token !== loopCompactionSeq || epoch !== loopEpoch) return false;
+		if (loop.status !== "running" || !loop.compacting) return false;
+		if (compacting) {
+			compacting = false;
+			endGeneration();
+		}
+		setLoop({ ...loop, compacting: false }, { epoch: false });
+		return true;
+	}
+
+	async function advanceLoopAfterTurn(): Promise<void> {
+		if (loopAdvancing) return;
+		if (loop.status !== "running" || loop.inFlight || loop.compacting) return;
+		loopAdvancing = true;
+		const epoch = loopEpoch;
+		try {
+			const limit = evaluateLoopLimit(loop, Date.now());
+			if (limit.reached) {
+				disableActiveLoop(
+					limit.reason === "count"
+						? "Loop limit reached. Loop mode disabled."
+						: "Loop time limit reached. Loop mode disabled.",
+				);
+				return;
+			}
+			const condition = loop.condition;
+			if (condition) {
+				const exit = await runLoopCondition(condition);
+				if (epoch !== loopEpoch || loop.status !== "running" || loop.inFlight || loop.compacting) return;
+				const verdict = evaluateLoopCondition(condition.kind, exit);
+				if (verdict.action !== "continue") {
+					disableActiveLoop(loopConditionNotice(condition.kind, condition.command, verdict));
+					return;
+				}
+			}
+			if (epoch !== loopEpoch || loop.status !== "running" || loop.inFlight || loop.compacting) return;
+			if (loop.compactBetween) {
+				const completed = await runLoopCompactionBetweenIterations();
+				if (!completed) return;
+				if (epoch !== loopEpoch || loop.status !== "running" || loop.inFlight || loop.compacting) return;
+				const afterLimit = evaluateLoopLimit(loop, Date.now());
+				if (afterLimit.reached) {
+					disableActiveLoop(
+						afterLimit.reason === "count"
+							? "Loop limit reached. Loop mode disabled."
+							: "Loop time limit reached. Loop mode disabled.",
+					);
+					return;
+				}
+				startLoopIteration();
+				return;
+			}
+			startLoopIteration();
+		} finally {
+			loopAdvancing = false;
+		}
+	}
+
+	/** Завершённый ход (turn_metrics/session_settled): проверить лимит/условие и повторить prompt. */
+	function maybeCompleteLoopTurn(): void {
+		if (loop.status !== "running" || !loop.inFlight || loop.compacting) return;
+		if (stallRetryPending || generationRetry || compacting || forwardingCommand) return;
+		if (streaming || generationActive || shellRunning) return;
+		setLoop(finishLoopIteration(loop), { epoch: false });
+		void advanceLoopAfterTurn().catch((error: unknown) => {
+			watchdogLog.push("error", `loop: ${error instanceof Error ? error.message : String(error)}`);
+		});
+	}
+
+	async function handleLoopCommand(argument: string): Promise<void> {
+		const parsed = parseLoopCommand(argument);
+		if (parsed.kind === "error") {
+			app.setNotice(parsed.message);
+			return;
+		}
+		if (parsed.kind === "off") {
+			if (loop.status === "off") {
+				app.setNotice("Loop mode is not active");
+				return;
+			}
+			disableActiveLoop("Loop mode disabled");
+			return;
+		}
+		if (parsed.kind === "compact") {
+			const next = toggleLoopCompact(loop);
+			setLoop(next, { epoch: false });
+			app.setNotice(`Loop compaction between iterations: ${next.compactBetween ? "on" : "off"}`);
+			return;
+		}
+		if (parsed.kind === "reset") {
+			if (loop.status === "off") {
+				app.setNotice("Loop mode is not active");
+				return;
+			}
+			abortLoopCondition();
+			const reset = resetLoopCounter(loop, Date.now());
+			setLoop(reset, { epoch: true });
+			app.setNotice("Loop counter reset");
+			if (reset.status === "running" && reset.prompt && !reset.inFlight && !isBusy()) startLoopIteration();
+			return;
+		}
+		if (parsed.kind === "resume") {
+			if (loop.status === "off") {
+				app.setNotice("Loop mode is not active");
+				return;
+			}
+			if (loop.status !== "paused") {
+				app.setNotice("Loop is not paused");
+				return;
+			}
+			const resumed = resumeLoop(loop);
+			setLoop(resumed, { epoch: true });
+			app.setNotice("Loop resumed");
+			if (!resumed.prompt) return;
+			if (isBusy()) {
+				setLoop({ ...resumed, inFlight: true }, { epoch: false });
+				return;
+			}
+			startLoopIteration();
+			return;
+		}
+		abortLoopCondition();
+		const next = applyLoopSpec(loop, parsed.spec, Date.now());
+		if (!parsed.spec.prompt) {
+			setLoop(next, { epoch: true });
+			app.setNotice("Loop mode enabled; send a prompt to start the loop");
+			return;
+		}
+		if (isBusy()) {
+			// Prompt заменён; текущий ход не трогаем, новая итерация пойдёт после него.
+			setLoop({ ...next, status: "running", inFlight: true }, { epoch: true });
+			app.setNotice("Loop prompt updated; will run after the current turn");
+			return;
+		}
+		setLoop(next, { epoch: true });
+		startLoopIteration();
+		app.setNotice("Loop mode enabled");
+	}
+
 	async function commandFrom(name: string, argument: string): Promise<void> {
 		switch (name) {
 			case "quit":
@@ -1290,12 +1720,13 @@ async function main(): Promise<void> {
 					const previous = state.session;
 					const collapseLongTurns = state.collapseLongTurns;
 					const result = await actions.clearContext();
+					resetSessionModes();
 					state = { ...initialState(), collapseLongTurns, session: { ...previous } };
 					syncSearch();
 					app.setState(state);
 					try {
 						const snapshot = await actions.getState();
-						state = { ...state, session: { ...state.session, ...sessionStateFromSnapshot(snapshot, args.cwd) } };
+						state = { ...state, session: { ...state.session, ...sessionStateFromSnapshot(snapshot, backendCwd) } };
 						app.setState(state);
 					} catch {
 						// состояние недоступно — оставляем прежнюю модель
@@ -1351,6 +1782,24 @@ async function main(): Promise<void> {
 			case "vibe":
 				await toggleVibeMode(argument);
 				return;
+			case "precise":
+				await togglePreciseMode(argument);
+				return;
+			case "loop":
+				await handleLoopCommand(argument);
+				return;
+			case "fresh": {
+				if (isBusy()) {
+					app.setNotice(`Wait for the current response or press ${cancelKeyLabel()} to cancel`);
+					return;
+				}
+				if (backend.name === "mock") {
+					app.setNotice("Fresh provider session started (0 provider states pruned)");
+					return;
+				}
+				await forwardSlashCommand(name, "/fresh");
+				return;
+			}
 			case "model":
 			case "models":
 				// Открываем в следующем тике: внутри обработчика клавиши сцена
@@ -1403,7 +1852,10 @@ async function main(): Promise<void> {
 			case "export":
 				// Модалки и RPC-команды модуля управления (sessions/tree/MCP/settings,
 				// fork/handoff/export). Возвращает false, если команда не его.
-				if (await management.handleSlashCommand(name, argument)) return;
+				if (await management.handleSlashCommand(name, argument)) {
+					if (name === "fork") resetSessionModes();
+					return;
+				}
 				app.setNotice(`/${name}: not supported`);
 				return;
 			case "new": {
@@ -1417,7 +1869,7 @@ async function main(): Promise<void> {
 				try {
 					const result = await actions.newSession();
 					if (result?.cancelled) {
-						app.setNotice("New session cancelled by extension");
+						app.setNotice("New session cancelled");
 						return;
 					}
 					await loadSession(undefined);
@@ -2340,7 +2792,10 @@ async function main(): Promise<void> {
 					if (event.aborted) app.setNotice("Compaction cancelled");
 					else if (event.skipped) app.setNotice("Nothing to compact");
 					else if (event.error) app.setNotice(`Compact failed: ${event.error}`);
-					if (finishedCompactions.has(event.id)) break;
+					if (finishedCompactions.has(event.id)) {
+						finishPendingLoopCompaction();
+						break;
+					}
 					finishedCompactions.add(event.id);
 					const id = `compact:${event.id}`;
 					const before = event.tokensBefore;
@@ -2351,7 +2806,7 @@ async function main(): Promise<void> {
 						let after = event.tokensAfter;
 						try {
 							const snapshot = await actions.getState();
-							const mapped = sessionStateFromSnapshot(snapshot, state.session.cwd ?? args.cwd);
+							const mapped = sessionStateFromSnapshot(snapshot, state.session.cwd ?? backendCwd);
 							if (after === undefined) after = mapped.contextUsed;
 							if (typeof mapped.planModeEnabled === "boolean") syncPlanModeFromBackend(mapped.planModeEnabled);
 							state = { ...state, session: { ...state.session, ...mapped } };
@@ -2388,7 +2843,9 @@ async function main(): Promise<void> {
 						});
 						syncSearch();
 						app.setState(state);
-					})();
+					})().finally(() => {
+						finishPendingLoopCompaction();
+					});
 					break;
 				}
 				case "session_settled":
@@ -2441,6 +2898,8 @@ async function main(): Promise<void> {
 			syncSearch();
 			app.setState(state);
 			if (generationActive) updateGeneration();
+			if (event.type === "turn_metrics" && !stallRetryPending) maybeCompleteLoopTurn();
+			if (event.type === "session_settled") maybeCompleteLoopTurn();
 		};
 
 		// Плавный Token Smoother: SSE-пачки провайдера отдаём порциями на 16ms
@@ -2539,26 +2998,30 @@ async function main(): Promise<void> {
 		app.attachOverlay(logs.root);
 	};
 	let watchdog: RpcWatchdog | undefined;
+	const startBackend = (): Backend => {
+		if (shuttingDown) throw new Error("shigma-code is shutting down");
+		const next = makeBackend();
+		backend = next;
+		backendRef = next;
+		transportProxy.attach(next.transport as never);
+		if (next instanceof OmpRpcBackend) next.watchdog = watchdog;
+		bindBackend(next);
+		next.start();
+		void next.setPlanMode?.(planMode).catch((error: unknown) => {
+			watchdogLog.push("error", `plan mode after restart: ${error instanceof Error ? error.message : String(error)}`);
+		});
+		void next.setVibeMode?.(vibeMode).catch((error: unknown) => {
+			watchdogLog.push("error", `vibe mode after restart: ${error instanceof Error ? error.message : String(error)}`);
+		});
+		void next.setPreciseMode?.(preciseMode).catch((error: unknown) => {
+			watchdogLog.push("error", `precise mode after restart: ${error instanceof Error ? error.message : String(error)}`);
+		});
+		return next;
+	};
 	const restarter = () =>
 		restartOnSameSession({
 			current: backend as unknown as Parameters<typeof restartOnSameSession>[0]["current"],
-			start: () => {
-				if (shuttingDown) throw new Error("shigma-code is shutting down");
-				const next = makeBackend();
-				backend = next;
-				backendRef = next;
-				transportProxy.attach(next.transport as never);
-				if (next instanceof OmpRpcBackend) next.watchdog = watchdog;
-				bindBackend(next);
-				next.start();
-				void next.setPlanMode?.(planMode).catch((error: unknown) => {
-					watchdogLog.push("error", `plan mode after restart: ${error instanceof Error ? error.message : String(error)}`);
-				});
-				void next.setVibeMode?.(vibeMode).catch((error: unknown) => {
-					watchdogLog.push("error", `vibe mode after restart: ${error instanceof Error ? error.message : String(error)}`);
-				});
-				return next as unknown as Parameters<typeof restartOnSameSession>[0]["current"];
-			},
+			start: startBackend as unknown as Parameters<typeof restartOnSameSession>[0]["start"],
 			log: watchdogLog,
 		});
 	watchdog = new RpcWatchdog({
@@ -2569,10 +3032,105 @@ async function main(): Promise<void> {
 	watchdogRef = watchdog;
 	ringLogRef = watchdogLog;
 	if (backend instanceof OmpRpcBackend) backend.watchdog = watchdog;
+
+	function syncBackendCwd(cwd: string): void {
+		backendCwd = cwd;
+		branch = readGitBranch(cwd);
+		management.setCwd(cwd);
+		app.setCwd(cwd);
+		state = { ...state, session: { ...state.session, cwd, branch } };
+		app.setState(state);
+	}
+
+	async function restartBackendAt(cwd: string, sessionFile: string | undefined, provider?: string, modelId?: string): Promise<{ ok: boolean; error?: string }> {
+		backendCwd = cwd;
+		try {
+			const report = await restartOnSameSession({
+				current: backend as unknown as Parameters<typeof restartOnSameSession>[0]["current"],
+				sessionFile,
+				restoreSession: sessionFile !== undefined,
+				provider,
+				modelId,
+				timeoutMs: 20_000,
+				readyTimeoutMs: 20_000,
+				start: startBackend as unknown as Parameters<typeof restartOnSameSession>[0]["start"],
+				log: watchdogLog,
+			});
+			return { ok: report.ok, error: report.error };
+		} catch (error) {
+			return { ok: false, error: error instanceof Error ? error.message : String(error) };
+		}
+	}
+
+	async function switchSessionAcrossCwd(
+		summary: SessionSummary,
+		provider?: string,
+		modelId?: string,
+	): Promise<OpenSessionOutcome> {
+		const sessionFile = summary.path;
+		const sessionDir = dirname(sessionFile);
+		if (!(backend instanceof OmpRpcBackend) || !shouldRestartForCwd(backendCwd, summary.cwd)) {
+			return openSessionSafely(
+				{ sessionFile, sessionDir, ...(provider && modelId ? { provider, modelId } : {}) },
+				{ actions },
+			);
+		}
+		if (!existsSync(summary.cwd)) {
+			const error = `Directory does not exist: ${summary.cwd}`;
+			watchdogLog.push("error", `cross-cwd switch failed: ${error}`);
+			return { status: "failed", sessionDir, sessionFile, error };
+		}
+		const fromCwd = backendCwd;
+		const targetCwd = summary.cwd;
+		let oldSessionFile = backend.sessionFile;
+		if (!oldSessionFile) {
+			try {
+				const snapshot = await actions.getState();
+				if (typeof snapshot.sessionFile === "string") oldSessionFile = snapshot.sessionFile;
+			} catch {
+				// восстановим backend без сессии, если её файл неизвестен
+			}
+		}
+		watchdogLog.push("info", `cross-cwd switch: ${fromCwd} -> ${targetCwd} (${sessionFile})`);
+		const report = await restartBackendAt(targetCwd, sessionFile, provider, modelId);
+		if (report.ok) {
+			syncBackendCwd(targetCwd);
+			watchdog?.markReady();
+			watchdogLog.push("info", `cross-cwd switch ready: cwd=${targetCwd}`);
+			return { status: "opened", sessionDir, sessionFile };
+		}
+		const error = report.error ?? "backend restart failed";
+		watchdogLog.push("error", `cross-cwd switch failed (${fromCwd} -> ${targetCwd}): ${error}`);
+		watchdog?.markDisconnected(error);
+		const rollback = await restartBackendAt(fromCwd, oldSessionFile);
+		if (rollback.ok) {
+			syncBackendCwd(fromCwd);
+			watchdog?.markReady();
+			watchdogLog.push("warn", `cross-cwd switch rolled back to ${fromCwd}`);
+		} else {
+			const rollbackError = rollback.error ?? "unknown error";
+			watchdogLog.push("error", `cross-cwd rollback failed: ${rollbackError}`);
+			watchdog?.markDisconnected(`rollback failed: ${rollbackError}`);
+		}
+		const match = /Could not restore model\s+([^\s]+)/i.exec(error);
+		if (match?.[1]) {
+			return {
+				status: "model_unavailable",
+				sessionDir,
+				sessionFile,
+				requestedModel: match[1],
+				error,
+				chooseFallback: (fallbackProvider, fallbackModelId) =>
+					switchSessionAcrossCwd(summary, fallbackProvider, fallbackModelId),
+			};
+		}
+		return { status: "failed", sessionDir, sessionFile, error };
+	}
+
 	reconnectMcp = async () => {
 		const started = Date.now();
 		const report = await watchdog!.restart();
-		const snapshot = readMcpSnapshot(resolveMcpPaths({ cwd: args.cwd }));
+		const snapshot = readMcpSnapshot(resolveMcpPaths({ cwd: backendCwd }));
 		return {
 			snapshot,
 			activeCount: snapshot.activeCount,
@@ -2660,13 +3218,16 @@ async function main(): Promise<void> {
 	telemetryTimer.unref?.();
 	cleanupTimers.add(telemetryTimer);
 
-	state = { ...state, session: { ...state.session, branch, cwd: args.cwd } };
+	state = { ...state, session: { ...state.session, branch, cwd: backendCwd } };
 	backend.start();
 	void backend.setPlanMode?.(planMode).catch((error: unknown) => {
 		watchdogLog.push("error", `plan mode sync: ${error instanceof Error ? error.message : String(error)}`);
 	});
 	void backend.setVibeMode?.(vibeMode).catch((error: unknown) => {
 		watchdogLog.push("error", `vibe mode sync: ${error instanceof Error ? error.message : String(error)}`);
+	});
+	void backend.setPreciseMode?.(preciseMode).catch((error: unknown) => {
+		watchdogLog.push("error", `precise mode sync: ${error instanceof Error ? error.message : String(error)}`);
 	});
 	app.setState(state);
 	void applyStartupOptions();

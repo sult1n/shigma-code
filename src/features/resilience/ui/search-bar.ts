@@ -1,7 +1,7 @@
 /** Однострочная панель Ctrl+F над композером. */
 import { BoxRenderable, TextRenderable, type CliRenderer } from "@opentui/core";
 import type { ThemeTokens } from "../types.ts";
-import { formatSearchBar, type SearchBarState } from "../transcript-search.ts";
+import { formatSearchBar, splitSearchQuery, type SearchBarState } from "../transcript-search.ts";
 import { styled } from "./styled.ts";
 
 export class SearchBar {
@@ -44,9 +44,24 @@ export class SearchBar {
 	setState(state: SearchBarState): void {
 		this.state = state;
 		this.root.visible = state.open;
+		const queryParts = state.cursor === undefined ? undefined : splitSearchQuery(state.query, state.cursor);
+		const empty = state.query.length === 0;
+		const queryRendered =
+			queryParts === undefined
+				? [{ text: state.query || "…", fg: this.theme.fg }]
+				: empty
+					? [
+							{ text: "▏", fg: this.theme.accent },
+							{ text: "…", fg: this.theme.dim },
+						]
+					: [
+							{ text: queryParts.before, fg: this.theme.fg },
+							{ text: "▏", fg: this.theme.accent },
+							{ text: queryParts.after, fg: this.theme.fg },
+						];
 		this.label.content = styled([
-			{ text: state.query ? "Find: " : "Find: ", fg: this.theme.accent, bold: true },
-			{ text: state.query || "…", fg: this.theme.fg },
+			{ text: "Find: ", fg: this.theme.accent, bold: true },
+			...queryRendered,
 			{
 				text: `   ${state.total > 0 ? `${state.index + 1}/${state.total}` : "0/0"}`,
 				fg: state.total > 0 ? this.theme.success : this.theme.muted,

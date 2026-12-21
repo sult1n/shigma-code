@@ -210,6 +210,8 @@ export class OmpRpcBackend implements Backend {
 	private planModeDesired = false;
 	/** Желаемое состояние vibe mode: переживает рестарт и применяется на ready. */
 	private vibeModeDesired = false;
+	/** Желаемое состояние precise mode: переживает рестарт и применяется на ready. */
+	private preciseModeDesired = false;
 	/** Кольцевой лог/watchdog: ставится снаружи до start(). */
 	watchdog?: RpcWatchdog;
 	/** Файл текущей сессии из get_state — для рестарта на той же сессии. */
@@ -257,7 +259,7 @@ export class OmpRpcBackend implements Backend {
 		{ status: JobInfo["status"]; command: string; startedAt: number; output?: string; type?: string; agentId?: string }
 	>();
 	private readonly promptPending = new Map<string, { resolve: (data: Frame) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }>();
-	/** id локальных `/plan` и `/vibe`: их prompt_result не должен сбрасывать текущий ход. */
+	/** id локальных `/plan`, `/vibe` и `/precise`: их prompt_result не должен сбрасывать текущий ход. */
 	private readonly modePromptIds = new Set<string>();
 	/** Команда `resume` (авто-перегенерация после stall): ждём ответа по id. */
 	private readonly resumePending = new Map<string, { resolve: () => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }>();
@@ -386,7 +388,14 @@ export class OmpRpcBackend implements Backend {
 		return this.syncModeCommand("vibe", enabled);
 	}
 
-	private syncModeCommand(mode: "plan" | "vibe", enabled: boolean): Promise<void> {
+	/** Включить/выключить precise mode через локальную команду расширения `/precise`. */
+	setPreciseMode(enabled: boolean): Promise<void> {
+		this.preciseModeDesired = enabled;
+		if (!this.readyReceived) return Promise.resolve();
+		return this.syncModeCommand("precise", enabled);
+	}
+
+	private syncModeCommand(mode: "plan" | "vibe" | "precise", enabled: boolean): Promise<void> {
 		const id = this.nextId(mode);
 		this.modePromptIds.add(id);
 		return new Promise((resolve, reject) => {
@@ -694,6 +703,11 @@ export class OmpRpcBackend implements Backend {
 						this.options.log?.(`vibe mode sync failed: ${error instanceof Error ? error.message : String(error)}`);
 					});
 				}
+				if (this.preciseModeDesired) {
+					void this.syncModeCommand("precise", true).catch((error: unknown) => {
+						this.options.log?.(`precise mode sync failed: ${error instanceof Error ? error.message : String(error)}`);
+					});
+				}
 				return;
 			case "message_start": {
 				const message = (frame.message ?? {}) as Frame;
@@ -905,7 +919,7 @@ export class OmpRpcBackend implements Backend {
 			case "prompt_result": {
 				const id = typeof frame.id === "string" ? frame.id : undefined;
 				if (id && this.modePromptIds.delete(id)) {
-					// Локальная `/plan`/`/vibe` обработана: дожидаемся prompt_result,
+					// Локальная `/plan`/`/vibe`/`/precise` обработана: дожидаемся prompt_result,
 					// чтобы extension успел применить toolset до следующего prompt.
 					const pending = this.promptPending.get(id);
 					if (pending) {
@@ -1733,7 +1747,7 @@ export class OmpRpcBackend implements Backend {
 		}
 		const pendingPromptId = String(frame.id ?? "");
 		if (this.modePromptIds.has(pendingPromptId)) {
-			// Ранний success response команды `/plan`/`/vibe`: результат ещё
+			// Ранний success response команды `/plan`/`/vibe`/`/precise`: результат ещё
 			// не применён; ждём prompt_result.
 			return;
 		}

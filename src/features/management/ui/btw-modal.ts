@@ -8,6 +8,7 @@ import { ModalFrame, type RowView } from "./frame.ts";
 import type { Part } from "./styled.ts";
 import { pasteText } from "../../../format/paste.ts";
 import { shortcutKeyName } from "../../../format/keyboard.ts";
+import { LineInput } from "../../../format/line-input.ts";
 import {
 	applyBtwDelta,
 	btwStatusLabel,
@@ -67,7 +68,7 @@ export class BtwModal extends ModalFrame {
 	private recordValue: BtwHistoryRecord;
 	private closed = false;
 	private followUpMode = false;
-	private followUpBuffer = "";
+	private readonly followUpInput = new LineInput();
 	private scrollValue = 0;
 	private followBottom = true;
 
@@ -101,7 +102,7 @@ export class BtwModal extends ModalFrame {
 			this.scrollValue = 0;
 			this.followBottom = true;
 			this.followUpMode = false;
-			this.followUpBuffer = "";
+			this.followUpInput.clear();
 		}
 		this.recordValue = record;
 		this.render();
@@ -180,7 +181,7 @@ export class BtwModal extends ModalFrame {
 		}
 		if (name === "f" && !running) {
 			this.followUpMode = true;
-			this.followUpBuffer = "";
+			this.followUpInput.clear();
 			this.followBottom = true;
 			this.render();
 			return true;
@@ -197,7 +198,7 @@ export class BtwModal extends ModalFrame {
 		if (!this.followUpMode) return false;
 		const text = pasteText(event.bytes);
 		if (!text) return true;
-		this.followUpBuffer += text;
+		this.followUpInput.insert(text);
 		this.render();
 		return true;
 	}
@@ -227,34 +228,19 @@ export class BtwModal extends ModalFrame {
 		const name = shortcutKeyName(key.name);
 		if (name === "escape") {
 			this.followUpMode = false;
-			this.followUpBuffer = "";
+			this.followUpInput.clear();
 			this.render();
 			return true;
 		}
 		if (name === "return" || name === "enter") {
-			const question = this.followUpBuffer.trim();
+			const question = this.followUpInput.value.trim();
 			this.followUpMode = false;
-			this.followUpBuffer = "";
+			this.followUpInput.clear();
 			this.render();
 			if (question) this.btwOptions.onFollowUp(question, this.recordValue.id);
 			return true;
 		}
-		if (name === "backspace") {
-			this.followUpBuffer = this.followUpBuffer.slice(0, -1);
-			this.render();
-			return true;
-		}
-		if (key.ctrl || key.meta || key.option) return true;
-		if (name === "space" || key.sequence === " ") {
-			this.followUpBuffer += " ";
-			this.render();
-			return true;
-		}
-		if (typeof key.sequence === "string" && key.sequence.length === 1 && key.sequence >= " ") {
-			this.followUpBuffer += key.sequence;
-			this.render();
-			return true;
-		}
+		if (this.followUpInput.handleKey(key)) this.render();
 		return true;
 	}
 
@@ -306,12 +292,18 @@ export class BtwModal extends ModalFrame {
 
 		if (this.followUpMode) {
 			if (rows.length > 0) rows.push({ parts: [{ text: " ", fg: this.theme.muted }], flat: true });
-			const value = this.followUpBuffer;
+			const { before, after } = this.followUpInput.split();
+			const empty = this.followUpInput.value.length === 0;
 			rows.push({
 				parts: [
 					{ text: "> ", fg: this.theme.accent, bold: true },
-					...(value ? [{ text: value, fg: this.theme.fg }] : [{ text: "Ask a follow-up…", fg: this.theme.dim }]),
-					{ text: "▏", fg: this.theme.accent },
+					...(empty
+						? [{ text: "Ask a follow-up…", fg: this.theme.dim }, { text: "▏", fg: this.theme.accent }]
+						: [
+								{ text: before, fg: this.theme.fg },
+								{ text: "▏", fg: this.theme.accent },
+								{ text: after, fg: this.theme.fg },
+							]),
 				],
 				flat: true,
 			});

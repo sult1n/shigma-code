@@ -3,6 +3,7 @@
  * навигация по совпадениям и модель однострочной панели Ctrl+F.
  */
 import type { SearchableBlock } from "./types.ts";
+import { LineInput } from "../../format/line-input.ts";
 
 export type SearchField = "user" | "thinking" | "assistant" | "tool-header" | "tool-details" | "tool-output" | "notice";
 
@@ -254,13 +255,30 @@ export type SearchBarState = {
 	index: number;
 	total: number;
 	error?: string;
+	/** Позиция курсора в query (code points); без поля курсор не рисуется. */
+	cursor?: number;
 };
 
-/** `Find: <query>   3/14   [Enter/Shift+Enter · Esc]` */
+/** Разрезать query вокруг курсора (code points), не ломая суррогатные пары. */
+export function splitSearchQuery(query: string, cursor: number | undefined): { before: string; after: string } {
+	if (cursor === undefined) return { before: query, after: "" };
+	const chars = Array.from(query);
+	const at = Math.max(0, Math.min(chars.length, Math.trunc(cursor)));
+	return { before: chars.slice(0, at).join(""), after: chars.slice(at).join("") };
+}
+
+/** `Find: <query>   3/14   [Enter/Shift+Enter · Esc]`; с курсором — `▏` в позиции. */
 export function formatSearchBar(state: SearchBarState): string {
 	const position = state.total > 0 ? `${state.index + 1}/${state.total}` : "0/0";
 	const error = state.error ? `  ! ${state.error}` : "";
-	return `Find: ${state.query}   ${position}${error}   [Enter/Shift+Enter · Esc]`;
+	const query =
+		state.cursor === undefined
+			? state.query
+			: (() => {
+					const { before, after } = splitSearchQuery(state.query, state.cursor);
+					return `${before}▏${after}`;
+				})();
+	return `Find: ${query}   ${position}${error}   [Enter/Shift+Enter · Esc]`;
 }
 
 export type SearchKey = {
@@ -275,6 +293,7 @@ export type SearchKey = {
 /** Модель панели поиска; UI-слой только рисует `formatSearchBar`. */
 export class SearchBarController {
 	readonly search: TranscriptSearch;
+	private readonly input = new LineInput();
 	private openValue = false;
 	private onChange?: (state: SearchBarState) => void;
 
@@ -294,6 +313,7 @@ export class SearchBarController {
 			index: this.search.state.index,
 			total: this.search.state.total,
 			error: this.search.state.error,
+			cursor: this.input.cursor,
 		};
 	}
 
@@ -306,6 +326,7 @@ export class SearchBarController {
 
 	open(initial = ""): void {
 		this.openValue = true;
+		this.input.setValue(initial, "end");
 		this.search.search(initial);
 		this.emit();
 	}
@@ -328,24 +349,22 @@ export class SearchBarController {
 			this.emit();
 			return true;
 		}
-		if (key.ctrl || key.meta || key.option) return false;
-		if (key.name === "n") {
-			this.search.next();
-			this.emit();
-			return true;
+		if (!key.ctrl && !key.meta && !key.option) {
+			if (key.name === "n") {
+				this.search.next();
+				this.emit();
+				return true;
+			}
+			if (key.name === "N" || (key.shift && key.name === "n")) {
+				this.search.prev();
+				this.emit();
+				return true;
+			}
 		}
-		if (key.name === "N" || (key.shift && key.name === "n")) {
-			this.search.prev();
-			this.emit();
-			return true;
-		}
-		if (key.name === "backspace") {
-			this.search.search(this.search.state.query.slice(0, -1));
-			this.emit();
-			return true;
-		}
-		if (typeof key.sequence === "string" && key.sequence.length === 1 && key.sequence >= " ") {
-			this.search.search(this.search.state.query + key.sequence);
+		const before = this.input.value;
+		if (this.input.handleKey(key)) {
+			const after = this.input.value;
+			if (after !== before) this.search.search(after);
 			this.emit();
 			return true;
 		}

@@ -1726,6 +1726,19 @@ export class MockBackend implements Backend {
 		};
 	})();
 
+	/** В mock режимы хранятся в main; методы нужны для единого контракта с RPC. */
+	setPlanMode(_enabled: boolean): Promise<void> {
+		return Promise.resolve();
+	}
+
+	setVibeMode(_enabled: boolean): Promise<void> {
+		return Promise.resolve();
+	}
+
+	setPreciseMode(_enabled: boolean): Promise<void> {
+		return Promise.resolve();
+	}
+
 	async restoreQueue(): Promise<{ steering: string[]; followUp: string[] } | undefined> {
 		const steering = [...this.steering];
 		const followUp = [...this.queued];

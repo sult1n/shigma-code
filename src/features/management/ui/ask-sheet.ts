@@ -17,6 +17,7 @@ import { ModalFrame, type RowView } from "./frame.ts";
 import { padEnd, styled } from "./styled.ts";
 import { pasteText } from "../../../format/paste.ts";
 import { shortcutKeyName } from "../../../format/keyboard.ts";
+import { LineInput } from "../../../format/line-input.ts";
 import {
 	buildFormData,
 	parseAskForm,
@@ -49,9 +50,13 @@ type SheetQuestion = {
 
 type Draft = {
 	selected: Set<string>;
-	customText: string;
-	note: string;
+	customText: LineInput;
+	note: LineInput;
 };
+
+function createDraft(): Draft {
+	return { selected: new Set(), customText: new LineInput(), note: new LineInput() };
+}
 
 export type AskSheetOptions = {
 	request: ExtensionUiRequest;
@@ -133,15 +138,15 @@ function listTotal(question: SheetQuestion): number {
 }
 
 function isAnswered(draft: Draft, question: SheetQuestion): boolean {
-	if (isFreeText(question)) return draft.customText.trim().length > 0;
-	return draft.selected.size > 0 || draft.customText.trim().length > 0;
+	if (isFreeText(question)) return draft.customText.value.trim().length > 0;
+	return draft.selected.size > 0 || draft.customText.value.trim().length > 0;
 }
 
 function answerLabels(draft: Draft, question: SheetQuestion): string[] {
 	const labels = question.options
 		.filter((option) => draft.selected.has(option.value))
 		.map((option) => option.displayLabel ?? option.label);
-	const custom = draft.customText.trim();
+	const custom = draft.customText.value.trim();
 	if (custom) labels.push(`"${custom}"`);
 	return labels;
 }
@@ -155,7 +160,7 @@ export class AskSheet extends ModalFrame {
 	private cursor = 0;
 	private scroll = 0;
 	private mode: "list" | "custom" | "note" = "list";
-	private buffer = "";
+	private readonly buffer = new LineInput();
 	private responded = false;
 	private closed = false;
 	private tabRanges: TabRange[] = [];
@@ -184,9 +189,9 @@ export class AskSheet extends ModalFrame {
 		this.parseError = parsed && !parsed.ok ? parsed.reason : undefined;
 		this.setSplit(true);
 		for (const question of questions) {
-			const draft: Draft = { selected: new Set(), customText: "", note: "" };
+			const draft = createDraft();
 			if (isFreeText(question)) {
-				draft.customText = question.initial ?? "";
+				draft.customText.setValue(question.initial ?? "", "end");
 			} else if (question.multi) {
 				for (const option of question.options) {
 					if (option.recommended) draft.selected.add(option.value);
@@ -216,7 +221,7 @@ export class AskSheet extends ModalFrame {
 		if (name === "escape") {
 			if (this.mode !== "list") {
 				this.mode = "list";
-				this.buffer = "";
+				this.buffer.clear();
 				this.render();
 				return true;
 			}
@@ -233,18 +238,8 @@ export class AskSheet extends ModalFrame {
 				this.advance();
 				return true;
 			}
-			if (name === "backspace") {
-				const draft = this.draft(question);
-				draft.customText = draft.customText.slice(0, -1);
-				this.render();
-				return true;
-			}
-			if (!key.ctrl && !key.meta && !key.option && typeof key.sequence === "string" && key.sequence >= " ") {
-				const draft = this.draft(question);
-				draft.customText += key.sequence;
-				this.render();
-				return true;
-			}
+			const draft = this.draft(question);
+			if (draft.customText.handleKey(key)) this.render();
 			return true;
 		}
 
@@ -268,7 +263,7 @@ export class AskSheet extends ModalFrame {
 			return true;
 		}
 		if (name === "n" && !key.ctrl && !key.meta) {
-			this.openInput("note", this.draft(question).note);
+			this.openInput("note", this.draft(question).note.value);
 			return true;
 		}
 		if (name === "space" || key.sequence === " ") {
@@ -298,13 +293,13 @@ export class AskSheet extends ModalFrame {
 		if (!text) return true;
 		if (this.isReview()) return true;
 		if (this.mode === "custom" || this.mode === "note") {
-			this.buffer += text;
+			this.buffer.insert(text);
 			this.render();
 			return true;
 		}
 		const question = this.questions[this.index];
 		if (question && isFreeText(question)) {
-			this.draft(question).customText += text;
+			this.draft(question).customText.insert(text);
 			this.render();
 		}
 		return true;
@@ -320,7 +315,7 @@ export class AskSheet extends ModalFrame {
 	private draft(question: SheetQuestion): Draft {
 		let draft = this.drafts.get(question.id);
 		if (!draft) {
-			draft = { selected: new Set(), customText: "", note: "" };
+			draft = createDraft();
 			this.drafts.set(question.id, draft);
 		}
 		return draft;
@@ -342,7 +337,7 @@ export class AskSheet extends ModalFrame {
 		this.cursor = 0;
 		this.scroll = 0;
 		this.mode = "list";
-		this.buffer = "";
+		this.buffer.clear();
 		this.render();
 	}
 
@@ -352,13 +347,13 @@ export class AskSheet extends ModalFrame {
 		this.cursor = 0;
 		this.scroll = 0;
 		this.mode = "list";
-		this.buffer = "";
+		this.buffer.clear();
 		this.render();
 	}
 
 	private openCustom(question: SheetQuestion): void {
 		if (!question.other) return;
-		this.openInput("custom", this.draft(question).customText);
+		this.openInput("custom", this.draft(question).customText.value);
 	}
 
 	private toggleCursor(question: SheetQuestion): void {
@@ -394,7 +389,7 @@ export class AskSheet extends ModalFrame {
 		}
 		draft.selected.clear();
 		draft.selected.add(option.value);
-		draft.customText = "";
+		draft.customText.clear();
 		this.advance();
 	}
 
@@ -425,7 +420,7 @@ export class AskSheet extends ModalFrame {
 
 	private openInput(mode: "custom" | "note", initial: string): void {
 		this.mode = mode;
-		this.buffer = initial;
+		this.buffer.setValue(initial, "end");
 		this.render();
 	}
 
@@ -434,40 +429,26 @@ export class AskSheet extends ModalFrame {
 		if (name === "return" || name === "enter") {
 			const wasCustom = this.mode === "custom";
 			const draft = this.draft(question);
-			const value = this.buffer.trim();
+			const value = this.buffer.value.trim();
 			if (wasCustom) {
-				draft.customText = value;
+				draft.customText.setValue(value, "end");
 				if (!question.multi) draft.selected.clear();
 			} else {
-				draft.note = value;
+				draft.note.setValue(value, "end");
 			}
 			this.mode = "list";
-			this.buffer = "";
+			this.buffer.clear();
 			if (wasCustom && !question.multi) this.advance();
 			else this.render();
 			return true;
 		}
 		if (name === "escape") {
 			this.mode = "list";
-			this.buffer = "";
+			this.buffer.clear();
 			this.render();
 			return true;
 		}
-		if (name === "backspace") {
-			this.buffer = this.buffer.slice(0, -1);
-			this.render();
-			return true;
-		}
-		if (name === "space" || key.sequence === " ") {
-			this.buffer += " ";
-			this.render();
-			return true;
-		}
-		if (!key.ctrl && !key.meta && !key.option && typeof key.sequence === "string" && key.sequence.length === 1 && key.sequence >= " ") {
-			this.buffer += key.sequence;
-			this.render();
-			return true;
-		}
+		if (this.buffer.handleKey(key)) this.render();
 		return true;
 	}
 
@@ -481,7 +462,7 @@ export class AskSheet extends ModalFrame {
 			this.cursor = 0;
 			this.scroll = 0;
 			this.mode = "list";
-			this.buffer = "";
+			this.buffer.clear();
 			this.render();
 		}
 	}
@@ -489,7 +470,7 @@ export class AskSheet extends ModalFrame {
 	private notesSnapshot(): Record<string, string> {
 		const notes: Record<string, string> = {};
 		for (const question of this.questions) {
-			const note = this.draft(question).note.trim();
+			const note = this.draft(question).note.value.trim();
 			if (note) notes[question.id] = note;
 		}
 		return notes;
@@ -507,7 +488,7 @@ export class AskSheet extends ModalFrame {
 			for (const question of this.questions) {
 				const draft = this.draft(question);
 				selected.set(question.id, [...draft.selected]);
-				if (draft.customText.trim()) custom.set(question.id, draft.customText.trim());
+				if (draft.customText.value.trim()) custom.set(question.id, draft.customText.value.trim());
 			}
 			const data = buildFormData(this.formQuestions ?? [], selected, custom);
 			const score: Record<string, string | number | string[] | boolean> = {};
@@ -520,7 +501,7 @@ export class AskSheet extends ModalFrame {
 		}
 		const answers: AskAnswer[] = this.questions.map((question) => {
 			const draft = this.draft(question);
-			const customInput = draft.customText.trim();
+			const customInput = draft.customText.value.trim();
 			const answer: AskAnswer = { id: question.id, selectedOptions: [...draft.selected] };
 			if (customInput) answer.customInput = customInput;
 			return answer;
@@ -578,15 +559,17 @@ export class AskSheet extends ModalFrame {
 
 		if (isFreeText(question)) {
 			const draft = this.draft(question);
+			const { before, after } = draft.customText.split();
 			rows.push({
 				parts: [
 					{ text: "> ", fg: this.theme.accent, bold: true },
-					{ text: draft.customText, fg: this.theme.fg },
+					{ text: before, fg: this.theme.fg },
 					{ text: "▏", fg: this.theme.accent },
+					{ text: after, fg: this.theme.fg },
 				],
 				onPress: () => this.render(),
 			});
-			if (draft.customText.length === 0 && question.placeholder) {
+			if (draft.customText.value.length === 0 && question.placeholder) {
 				rows.push({ parts: [{ text: `  ${question.placeholder}`, fg: this.theme.dim }], flat: true });
 			}
 			this.setRows(rows);
@@ -661,7 +644,7 @@ export class AskSheet extends ModalFrame {
 		this.cursor = 0;
 		this.scroll = 0;
 		this.mode = "list";
-		this.buffer = "";
+		this.buffer.clear();
 		this.render();
 	}
 
@@ -679,7 +662,9 @@ export class AskSheet extends ModalFrame {
 					{ text: selected ? "▸ " : "  ", fg: this.theme.accent },
 					{ text: `${question.header || `Q${index + 1}`}: `, fg: this.theme.muted },
 					{ text: labels.join(", ") || "(none selected)", fg: this.theme.fg },
-					...(this.draft(question).note ? [{ text: `  · note: ${this.draft(question).note}`, fg: this.theme.muted }] : []),
+					...(this.draft(question).note.value
+						? [{ text: `  · note: ${this.draft(question).note.value}`, fg: this.theme.muted }]
+						: []),
 				],
 				selected,
 				onPress: () => {
@@ -725,16 +710,17 @@ export class AskSheet extends ModalFrame {
 
 	private otherRow(question: SheetQuestion, selected: boolean, width: number): RowView {
 		const draft = this.draft(question);
-		const marker = question.multi ? `[${draft.customText ? "✓" : " "}]` : `${question.options.length + 1}.`;
+		const custom = draft.customText.value;
+		const marker = question.multi ? `[${custom ? "✓" : " "}]` : `${question.options.length + 1}.`;
 		const parts = [
 			{ text: selected ? "▸ " : "  ", fg: this.theme.accent },
 			{ text: marker, fg: this.theme.dim },
 			{ text: ` ${OTHER}`, fg: this.theme.fg },
 		];
-		if (draft.customText) {
+		if (custom) {
 			const used = parts.reduce((sum, part) => sum + part.text.length, 0);
-			parts.push({ text: padEnd("", Math.max(1, width - used - Math.min(24, draft.customText.length + 2))), fg: this.theme.bg });
-			parts.push({ text: `"${draft.customText}"`, fg: this.theme.inlineCode });
+			parts.push({ text: padEnd("", Math.max(1, width - used - Math.min(24, custom.length + 2))), fg: this.theme.bg });
+			parts.push({ text: `"${custom}"`, fg: this.theme.inlineCode });
 		}
 		return {
 			parts,
@@ -753,14 +739,22 @@ export class AskSheet extends ModalFrame {
 			this.mode === "note"
 				? "Optional clarification for this choice…"
 				: "Type custom answer and press Enter…";
-		const value = this.buffer;
+		const empty = this.buffer.value.length === 0;
+		const { before, after } = this.buffer.split();
 		return {
 			parts: [
 				{ text: "  ", fg: this.theme.bg },
 				{ text: `${label} `, fg: this.theme.accent, bold: true },
-				{ text: value, fg: this.theme.fg },
-				...(value.length === 0 ? [{ text: placeholder, fg: this.theme.dim }] : []),
-				{ text: "▏", fg: this.theme.accent },
+				...(empty
+					? [
+							{ text: placeholder, fg: this.theme.dim },
+							{ text: "▏", fg: this.theme.accent },
+						]
+					: [
+							{ text: before, fg: this.theme.fg },
+							{ text: "▏", fg: this.theme.accent },
+							{ text: after, fg: this.theme.fg },
+						]),
 			],
 			background: this.theme.bg,
 			flat: true,
@@ -808,7 +802,7 @@ export class AskSheet extends ModalFrame {
 				});
 			}
 		}
-		const note = this.draft(question).note;
+		const note = this.draft(question).note.value;
 		if (note) this.pushWrapped(rows, `Note: ${note}`, this.theme.fg);
 		return rows;
 	}

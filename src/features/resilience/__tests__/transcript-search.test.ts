@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createTestRenderer } from "@opentui/core/testing";
 import {
 	SearchBarController,
 	TranscriptSearch,
 	findMatches,
 	formatSearchBar,
+	splitSearchQuery,
 } from "../transcript-search.ts";
-import type { SearchableBlock } from "../types.ts";
+import { DEFAULT_THEME, type SearchableBlock } from "../types.ts";
+import { SearchBar } from "../ui/search-bar.ts";
 
 const BLOCKS: SearchableBlock[] = [
 	{ kind: "user", id: "u1", text: "Почему падает parser? Error: unexpected token" },
@@ -75,6 +78,16 @@ test("search: формат однострочной панели", () => {
 		"Find: error   3/14   [Enter/Shift+Enter · Esc]",
 	);
 	assert.equal(formatSearchBar({ open: true, query: "", index: 0, total: 0 }), "Find:    0/0   [Enter/Shift+Enter · Esc]");
+	assert.equal(
+		formatSearchBar({ open: true, query: "error", index: 2, total: 14, cursor: 2 }),
+		"Find: er▏ror   3/14   [Enter/Shift+Enter · Esc]",
+	);
+	assert.equal(
+		formatSearchBar({ open: true, query: "", index: 0, total: 0, cursor: 0 }),
+		"Find: ▏   0/0   [Enter/Shift+Enter · Esc]",
+	);
+	assert.deepEqual(splitSearchQuery("a😀b", 2), { before: "a😀", after: "b" });
+	assert.deepEqual(splitSearchQuery("abc", undefined), { before: "abc", after: "" });
 });
 
 test("search: контроллер Ctrl+F — ввод, Enter/Shift+Enter, Esc", () => {
@@ -93,4 +106,96 @@ test("search: контроллер Ctrl+F — ввод, Enter/Shift+Enter, Esc",
 	controller.handleKey({ name: "escape" });
 	assert.equal(controller.isOpen, false);
 	assert.deepEqual(states.at(-1)?.split(":")[0], "false");
+});
+
+test("search: query использует LineInput — Ctrl+A/E/W/U/K, Alt+Backspace, стрелки, русская раскладка", () => {
+	const controller = new SearchBarController(BLOCKS);
+	controller.open();
+	const type = (text: string) => {
+		for (const char of text) controller.handleKey({ name: char === " " ? "space" : char, sequence: char });
+	};
+	type("foo bar baz");
+	assert.equal(controller.state.query, "foo bar baz");
+	// Ctrl+ц = Ctrl+W удаляет слово; Alt+Backspace — тоже.
+	controller.handleKey({ name: "ц", ctrl: true });
+	assert.equal(controller.state.query, "foo bar ");
+	assert.equal(controller.state.cursor, 8);
+	controller.handleKey({ name: "backspace", meta: true });
+	assert.equal(controller.state.query, "foo ");
+	assert.equal(controller.state.cursor, 4);
+	// Ctrl+ф = Ctrl+A, Ctrl+у = Ctrl+E.
+	controller.handleKey({ name: "ф", ctrl: true });
+	assert.equal(controller.state.cursor, 0);
+	controller.handleKey({ name: "x", sequence: "x" });
+	assert.equal(controller.state.query, "xfoo ");
+	assert.equal(controller.state.cursor, 1);
+	controller.handleKey({ name: "у", ctrl: true });
+	assert.equal(controller.state.cursor, 5);
+	// Стрелки и перемещение/удаление по словам.
+	controller.handleKey({ name: "home" });
+	assert.equal(controller.state.cursor, 0);
+	controller.handleKey({ name: "right", ctrl: true });
+	assert.equal(controller.state.cursor, 4);
+	controller.handleKey({ name: "left", ctrl: true });
+	assert.equal(controller.state.cursor, 0);
+	controller.handleKey({ name: "right" });
+	assert.equal(controller.state.cursor, 1);
+	controller.handleKey({ name: "f", meta: true });
+	assert.equal(controller.state.cursor, 4);
+	controller.handleKey({ name: "и", meta: true }); // Alt+и = Alt+B
+	assert.equal(controller.state.cursor, 0);
+	controller.handleKey({ name: "delete" });
+	assert.equal(controller.state.query, "foo ");
+	assert.equal(controller.state.cursor, 0);
+	controller.handleKey({ name: "end" });
+	controller.handleKey({ name: "k", ctrl: true });
+	assert.equal(controller.state.query, "foo ");
+	// Ctrl+K/Ctrl+U на однострочном query.
+	type("abc def");
+	assert.equal(controller.state.query, "foo abc def");
+	controller.handleKey({ name: "ф", ctrl: true });
+	controller.handleKey({ name: "k", ctrl: true });
+	assert.equal(controller.state.query, "");
+	controller.handleKey({ name: "u", ctrl: true });
+	assert.equal(controller.state.query, "");
+	type("абв");
+	assert.equal(controller.state.query, "абв");
+	controller.handleKey({ name: "left" });
+	controller.handleKey({ name: "u", ctrl: true });
+	assert.equal(controller.state.query, "в");
+	controller.handleKey({ name: "e", sequence: "e" });
+	controller.handleKey({ name: "r", sequence: "r" });
+	controller.handleKey({ name: "left" });
+	assert.equal(controller.state.cursor, 1);
+	assert.match(formatSearchBar(controller.state), /Find: e▏rв /);
+});
+
+test("search: движение курсора не сбрасывает выбранное совпадение", () => {
+	const controller = new SearchBarController(BLOCKS);
+	controller.open();
+	for (const char of "error") controller.handleKey({ name: char, sequence: char });
+	controller.handleKey({ name: "return" });
+	const index = controller.state.index;
+	assert.ok(controller.state.total > 1);
+	assert.notEqual(index, 0);
+	controller.handleKey({ name: "left" });
+	assert.equal(controller.state.index, index);
+	assert.equal(controller.state.query, "error");
+});
+
+test("SearchBar: курсор query рисуется в позиции", async () => {
+	const { renderer, renderOnce, captureCharFrame, dispose } = await createTestRenderer({ width: 100, height: 30 });
+	const bar = new SearchBar(renderer, DEFAULT_THEME);
+	try {
+		bar.setState({ open: true, query: "error", index: 0, total: 3, cursor: 2 });
+		await renderOnce();
+		const frame = captureCharFrame();
+		assert.ok(frame.includes("Find: er▏ror"), frame);
+		bar.setState({ open: true, query: "", index: 0, total: 0, cursor: 0 });
+		await renderOnce();
+		assert.ok(captureCharFrame().includes("Find: ▏…"), captureCharFrame());
+	} finally {
+		bar.destroy();
+		await dispose();
+	}
 });
