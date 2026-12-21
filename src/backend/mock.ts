@@ -1739,6 +1739,50 @@ export class MockBackend implements Backend {
 		return Promise.resolve();
 	}
 
+	/** Mock guided-goal interview: один детерминированный вопрос ассистента. */
+	startGuidedGoal(initial: string): Promise<void> {
+		if (!this.started) this.start();
+		this.aborted = false;
+		this.clearTimers();
+		this.streaming = true;
+		const objective = initial.trim();
+		const id = `guided-goal-${++this.turnCounter}`;
+		const question = objective
+			? `Before I set up goal mode for "${objective.length > 60 ? `${objective.slice(0, 59)}…` : objective}": what exact command proves success, and what should stay out of scope?`
+			: "What do you want to achieve with goal mode? Tell me how I should verify success and what to avoid touching.";
+		const now = Date.now();
+		this.emit({ type: "turn_started", at: now });
+		this.emit({ type: "assistant_start", id, at: now });
+		this.timers.push(
+			setTimeout(() => {
+				if (this.aborted) return;
+				this.emit({ type: "assistant_text", id, delta: question });
+			}, 40),
+			setTimeout(() => {
+				if (this.aborted) return;
+				this.emit({ type: "assistant_end", id, at: Date.now() });
+			}, 60),
+			setTimeout(() => {
+				if (this.aborted) return;
+				this.streaming = false;
+				this.emit({
+					type: "turn_metrics",
+					assistantId: id,
+					agent: "shigma code",
+					mode: "build",
+					model: "demo/demo-model",
+					durationMs: 60,
+					streamMs: 20,
+					outputTokens: Math.max(1, Math.round(question.length / 4)),
+					contextUsed: 1200,
+					contextLimit: 128_000,
+				});
+				this.emit({ type: "session_settled", at: Date.now() });
+			}, 80),
+		);
+		return Promise.resolve();
+	}
+
 	async restoreQueue(): Promise<{ steering: string[]; followUp: string[] } | undefined> {
 		const steering = [...this.steering];
 		const followUp = [...this.queued];

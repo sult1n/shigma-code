@@ -241,6 +241,10 @@ export class OmpRpcBackend implements Backend {
 	private isCompacting?: boolean;
 	private planModeEnabled?: boolean;
 	private goalState?: SessionState["goal"];
+	private guidedGoalPending = false;
+	private guidedGoalError?: string;
+	/** id локального prompt `/guided-goal`: его prompt_result не должен сбрасывать стартовавший ход. */
+	private readonly guidedPromptIds = new Set<string>();
 	/** Последний итог компакции: подавляет дублирующий notice от error-ответа RPC. */
 	private lastCompactionOutcome?: { skipped?: boolean; aborted?: boolean; at: number };
 	private fastModeEnabled?: boolean;
@@ -354,8 +358,9 @@ export class OmpRpcBackend implements Backend {
 	}
 
 	/** Slash-команда: omp сам решает, локальная она или запускает агента. */
-	runPrompt(text: string): Promise<Record<string, unknown>> {
+	runPrompt(text: string, onId?: (id: string) => void): Promise<Record<string, unknown>> {
 		const id = this.nextId("prompt");
+		onId?.(id);
 		this.turnStartedAt = Date.now();
 		this.resetRun();
 		this.beginRun(this.turnStartedAt);
@@ -393,6 +398,34 @@ export class OmpRpcBackend implements Backend {
 		this.preciseModeDesired = enabled;
 		if (!this.readyReceived) return Promise.resolve();
 		return this.syncModeCommand("precise", enabled);
+	}
+
+	/** `/guided-goal [objective]`: локальная команда расширения запускает hidden interview. */
+	async startGuidedGoal(initial: string): Promise<void> {
+		const trimmed = initial.trim();
+		const message = trimmed ? `/guided-goal ${trimmed}` : "/guided-goal";
+		this.guidedGoalPending = true;
+		this.guidedGoalError = undefined;
+		try {
+			const result = await this.runPrompt(message, (id) => this.guidedPromptIds.add(id));
+			const errorRecord = result.error && typeof result.error === "object" ? (result.error as Frame) : undefined;
+			const errorText =
+				this.guidedGoalError ??
+				firstString(
+					typeof result.error === "string" ? result.error : undefined,
+					errorRecord?.message as string | undefined,
+					typeof result.errorMessage === "string" ? result.errorMessage : undefined,
+				);
+			if (errorText) throw new Error(errorText);
+			if (result.status === "error") throw new Error("Guided goal failed");
+		} catch (error) {
+			this.turnStartedAt = undefined;
+			this.resetRun();
+			throw error;
+		} finally {
+			this.guidedGoalPending = false;
+			this.guidedGoalError = undefined;
+		}
 	}
 
 	private syncModeCommand(mode: "plan" | "vibe" | "precise", enabled: boolean): Promise<void> {
@@ -931,10 +964,15 @@ export class OmpRpcBackend implements Backend {
 				}
 				const agentInvoked = frame.agentInvoked === true;
 				// Локальная команда не запускает агента: не оставляем ложный
-				// старт хода до следующего prompt.
+				// старт хода до следующего prompt. `/guided-goal` — исключение:
+				// extension запускает hidden interview отдельным ходом, поэтому
+				// ранний prompt_result не должен стирать старт этого хода.
 				if (!agentInvoked) {
-					this.turnStartedAt = undefined;
-					this.resetRun();
+					const guided = id !== undefined && this.guidedPromptIds.delete(id);
+					if (!guided || this.runStartedAt === undefined) {
+						this.turnStartedAt = undefined;
+						this.resetRun();
+					}
 				}
 				const errorRecord = frame.error && typeof frame.error === "object" ? (frame.error as Frame) : undefined;
 				const errorText = firstString(
@@ -967,6 +1005,7 @@ export class OmpRpcBackend implements Backend {
 					typeof frame.error === "object" && frame.error ? (frame.error as Frame).message : undefined,
 					frame.message,
 				) ?? "extension error";
+				if (this.guidedGoalPending) this.guidedGoalError = error;
 				this.emit({
 					type: "extension_error",
 					...(typeof frame.extensionPath === "string" ? { extensionPath: frame.extensionPath } : {}),

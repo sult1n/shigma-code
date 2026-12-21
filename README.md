@@ -87,7 +87,7 @@ Usage: shigma [options]   (alias: shigma-code)
 
 ## Слэш-команды и панели
 
-Встроенные команды: `/model` (`/models`, `/switch`), `/thinking` (`/effort`), `/plan`, `/vibe`, `/precise`, `/loop`, `/fresh`, `/goal`, `/btw`, `/sessions` (`/resume`), `/tree`, `/mcp`, `/skills`, `/agents` (`/subagents`), `/settings`, `/theme`, `/prompts` (`/rewind`), `/name`, `/new`, `/fork`, `/compact`, `/handoff`, `/export`, `/clear`, `/copy`, `/find`, `/logs`, `/help`, `/quit` (`/exit`).
+Встроенные команды: `/model` (`/models`, `/switch`), `/thinking` (`/effort`), `/plan`, `/vibe`, `/precise`, `/loop`, `/fresh`, `/goal`, `/guided-goal`, `/btw`, `/sessions` (`/resume`), `/tree`, `/mcp`, `/skills`, `/agents` (`/subagents`), `/settings`, `/theme`, `/prompts` (`/rewind`), `/name`, `/new`, `/fork`, `/compact`, `/handoff`, `/export`, `/clear`, `/copy`, `/find`, `/logs`, `/help`, `/quit` (`/exit`).
 
 Динамический каталог `omp` (`available_commands_update`) добавляет команды скиллов и MCP-промптов. Команды, которых нет в локальном обработчике `shigma-code`, отправляются в `omp` как prompt, если они присутствуют в его каталоге.
 
@@ -99,6 +99,7 @@ Usage: shigma [options]   (alias: shigma-code)
 - **`/settings`** — тема, скорость анимаций, auto-compaction/retry, `keepMenusOpen`, сворачивание длинных ходов, клавиша отмены генерации (`Shift+Esc` по умолчанию) и другие локальные настройки.
 - **`/prompts`** — список пользовательских промптов; `Enter` — переход, `R` — откат через `navigate_tree` с возвратом текста в инпут.
 - **`/goal`** — цель сессии через RPC `goal`: `/goal <objective>`, `/goal set <objective>`, `/goal show`, `/goal pause`, `/goal resume`, `/goal drop`. Без аргумента открывает меню активной/приостановленной цели или запрашивает objective. В инфобаре показывается `Goal` с расходом токенов.
+- **`/guided-goal`** — интервью в чате перед созданием цели: агент задаёт вопросы по 5 полям (бинарные критерии успеха, метод проверки, лимит попыток, границы scope, условия остановки/эскалации), затем сам вызывает скрытый tool `goal` с `op: "create"`. Аргумент — черновая цель.
 - **`/btw`** — побочный вопрос через RPC `btw`: `/btw <question>` стримит ответ в панели, `/btw` открывает историю. В панели: `f` — follow-up, `c` — копировать, `Esc` — отменить выполняющийся ответ или закрыть.
 - **`/loop`** — повтор промпта: `/loop` (или `off`/`stop`) выключает; `/loop compact` переключает компакцию между итерациями; `/loop reset` сбрасывает счётчик и таймер; `/loop resume` продолжает после паузы; `/loop [count|duration] [--while|--until '<cmd>'] [prompt]` запускает цикл. `count` — положительное целое (`10`), `duration` — `30s`, `10m`, `1h`. Без prompt цикл `armed`: следующий обычный пользовательский промпт становится loop prompt. Команда условия выполняется shell'ом в cwd сессии: `0` — continue, `1` — stop, `>=2`/ошибка/сигнал — ошибка и выключение; для `--until` `0` останавливает цикл (условие выполнено), для `--while` `1` останавливает (условие больше не держится). Отмена текущего хода (`Shift+Esc`, или `Esc` при `cancelWithEsc: true`) ставит `>> loop paused`; `/loop resume` продолжает (сразу, если idle). Во время активного loop обычный ввод во время хода уходит как steer один раз.
 - **`/fresh`** — сброс provider stream state без очистки транскрипта; в mock показывает notice, в реальном RPC пробрасывает `/fresh` в omp (`command_output` отображается notice).
@@ -145,6 +146,14 @@ Plan, vibe и precise взаимно исключаются: включение 
 ## Fresh
 
 `/fresh` — встроенная slash-команда omp, которая сбрасывает provider stream state без очистки транскрипта. В `--mock` показывается детерминированное notice, в реальном RPC команда пробрасывается в omp и её `command_output` выводится как notice.
+
+## Guided goal
+
+`/guided-goal [rough objective]` — интервью в чате, после которого агент создаёт цель через скрытый tool `goal`. Команду регистрирует расширение `src/backend/guided-goal-extension.ts` (в RPC-ui omp 19.6.1 встроенный `/guided-goal` не исполняется). Расширение добавляет `goal` в активный набор tools, сохраняя остальные, и отправляет hidden custom сообщение с шаблоном интервью (в чате оно не показывается как пользовательский bubble).
+
+Шаблон требует уточнить 5 полей: бинарные/детерминированные критерии успеха, метод проверки, лимит попыток, границы scope и условия остановки/эскалации. Когда все поля согласованы, агент вызывает `goal(op: "create")` с objective в структуре `## Objective`, `## Success criteria`, `## Verification`, `## Boundaries`, `## Stop conditions`. После `goal_updated` с созданной целью интервью завершается и `goal` остаётся активным; при dropped/completed/смене или очистке сессии расширение убирает `goal`, если добавляло его само.
+
+Перед стартом доступны проверки: активные plan/vibe/precise требуют выйти из режима (`Exit plan mode first.` и т.п.); активная цель даёт `Goal mode is already active...`, приостановленная — `Resume the current goal first...`; при недоступном goal tool — `Goal mode is disabled. Enable it in settings (goal.enabled).`. В `--mock` показывается детерминированный вопрос интервью.
 
 ## Конфигурация
 

@@ -87,7 +87,7 @@ In modal input windows (`InputModal`: `/goal`, `/tree` rename, extension input/e
 
 ## Slash commands and panels
 
-Built-in commands: `/model` (`/models`, `/switch`), `/thinking` (`/effort`), `/plan`, `/vibe`, `/precise`, `/loop`, `/fresh`, `/goal`, `/btw`, `/sessions` (`/resume`), `/tree`, `/mcp`, `/skills`, `/agents` (`/subagents`), `/settings`, `/theme`, `/prompts` (`/rewind`), `/name`, `/new`, `/fork`, `/compact`, `/handoff`, `/export`, `/clear`, `/copy`, `/find`, `/logs`, `/help`, `/quit` (`/exit`).
+Built-in commands: `/model` (`/models`, `/switch`), `/thinking` (`/effort`), `/plan`, `/vibe`, `/precise`, `/loop`, `/fresh`, `/goal`, `/guided-goal`, `/btw`, `/sessions` (`/resume`), `/tree`, `/mcp`, `/skills`, `/agents` (`/subagents`), `/settings`, `/theme`, `/prompts` (`/rewind`), `/name`, `/new`, `/fork`, `/compact`, `/handoff`, `/export`, `/clear`, `/copy`, `/find`, `/logs`, `/help`, `/quit` (`/exit`).
 
 The dynamic `omp` catalog (`available_commands_update`) adds skill and MCP-prompt commands. Commands not handled locally are forwarded to `omp` as prompts when present in that catalog.
 
@@ -99,6 +99,7 @@ The dynamic `omp` catalog (`available_commands_update`) adds skill and MCP-promp
 - **`/settings`** — theme, animation speed, auto-compaction/retry, `keepMenusOpen`, long-turn collapsing, abort-generation key (`Shift+Esc` by default), and other local settings.
 - **`/prompts`** — user prompts list; `Enter` jumps, `R` rewinds via `navigate_tree` and restores text to the composer.
 - **`/goal`** — session goal mode via RPC `goal`: `/goal <objective>`, `/goal set <objective>`, `/goal show`, `/goal pause`, `/goal resume`, `/goal drop`. With no argument it opens the active/paused goal menu or prompts for an objective. The info bar shows `Goal` with token usage.
+- **`/guided-goal`** — in-chat interview before creating a goal: the agent probes 5 fields (binary success criteria, verification method, attempt cap, scope boundaries, stop/escalation conditions), then calls the hidden `goal` tool with `op: "create"`. The argument is a rough objective.
 - **`/btw`** — side question via RPC `btw`: `/btw <question>` streams the answer in a sheet; `/btw` opens history. Keys: `f` follow-up, `c` copy, `Esc` cancel a running answer or close.
 - **`/loop`** — repeat a prompt: `/loop` (or `off`/`stop`) disables; `/loop compact` toggles compaction between iterations; `/loop reset` resets the counter and timer; `/loop resume` continues after a pause; `/loop [count|duration] [--while|--until '<cmd>'] [prompt]` starts a loop. `count` is a positive integer (`10`), `duration` is `30s`, `10m`, or `1h`. With no prompt the loop is `armed`: the next ordinary user prompt becomes the loop prompt. The condition command runs through a shell in the session cwd: `0` — continue, `1` — stop, `>=2`/error/signal — error and disable; for `--until` `0` stops the loop (condition satisfied), for `--while` `1` stops it (condition no longer holds). Cancelling the current turn (`Shift+Esc`, or `Esc` with `cancelWithEsc: true`) sets `>> loop paused`; `/loop resume` continues (immediately when idle). While a loop is active, ordinary typing during a turn is sent as a single steer.
 - **`/fresh`** — resets provider stream state without clearing the transcript; mock shows a notice, real RPC forwards `/fresh` to omp and renders `command_output` as a notice.
@@ -145,6 +146,14 @@ Local orchestration lives in `src/features/management/services/loop.ts` (omp 19.
 ## Fresh
 
 `/fresh` is omp's built-in slash command that resets provider stream state without clearing the transcript. In `--mock` a deterministic notice is shown; with a real backend the command is forwarded to omp and its `command_output` is shown as a notice.
+
+## Guided goal
+
+`/guided-goal [rough objective]` — an in-chat interview after which the agent creates a goal via the hidden `goal` tool. The command is registered by the `src/backend/guided-goal-extension.ts` extension (omp 19.6.1 does not execute the built-in `/guided-goal` over RPC-ui). The extension adds `goal` to the active tool set while preserving the rest, and sends a hidden custom message with the interview template (it is not shown as a user bubble).
+
+The template pins down 5 fields: binary/deterministic success criteria, verification method, attempt cap, scope boundaries, and stop/escalation conditions. Once all are settled, the agent calls `goal(op: "create")` with the objective structured as `## Objective`, `## Success criteria`, `## Verification`, `## Boundaries`, `## Stop conditions`. A `goal_updated` with the created goal ends the interview and keeps `goal` active; on dropped/completed or session switch/clear the extension removes `goal` if it added it itself.
+
+Pre-start checks: active plan/vibe/precise require leaving the mode (`Exit plan mode first.` etc.); an active goal reports `Goal mode is already active...`, a paused one reports `Resume the current goal first...`; an unavailable goal tool reports `Goal mode is disabled. Enable it in settings (goal.enabled).`. In `--mock` a deterministic interview question is shown.
 
 ## Configuration
 

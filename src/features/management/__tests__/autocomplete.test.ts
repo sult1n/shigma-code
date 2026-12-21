@@ -26,7 +26,7 @@ import {
 	autocompleteTitleWidth,
 } from "../ui/autocomplete-popup.ts";
 import { fuzzyScore } from "../services/fuzzy.ts";
-import { builtinCatalog, SUPPORTED_COMMANDS } from "../../../format/commands.ts";
+import { COMMAND_HELP, builtinCatalog, SUPPORTED_COMMANDS } from "../../../format/commands.ts";
 import { DEFAULT_THEME_TOKENS } from "../types.ts";
 
 test("fuzzy: subsequence, границы слов и регистр", () => {
@@ -40,13 +40,14 @@ test("каталог: все слэш-команды и алиасы, котор
 	const expected = [
 		"model", "models", "switch", "thinking", "sessions", "resume", "name", "new", "fork", "tree",
 		"prompts", "rewind", "mcp", "agents", "subagents", "skills", "theme", "settings", "compact", "handoff", "export",
-		"clear", "copy", "find", "logs", "help", "quit", "exit", "goal", "btw", "vibe", "precise", "loop", "fresh",
+		"clear", "copy", "find", "logs", "help", "quit", "exit", "goal", "guided-goal", "btw", "vibe", "precise", "loop", "fresh",
 	];
 	const names = new Set(builtinCatalog().map((command) => command.name));
 	for (const name of expected) {
 		assert.ok(names.has(name), `/${name} есть в каталоге автокомплита`);
 		assert.ok(SUPPORTED_COMMANDS.has(name), `/${name} обрабатывается commandFrom`);
 	}
+	assert.match(COMMAND_HELP, /\/guided-goal — Have the agent interview you in chat, then set up goal mode/);
 });
 
 test("каталог: видимые имена и описания только на английском", () => {
@@ -133,9 +134,9 @@ test("autocomplete: мёртвые TUI-команды omp не попадают 
 test("autocomplete: shigma-code builtins идут первыми в заданном порядке", () => {
 	const index = buildCommandIndex(builtinCatalog());
 	assert.deepEqual(
-		index.commands.map((command) => command.name).slice(0, 28),
+		index.commands.map((command) => command.name).slice(0, 29),
 		[
-			"models", "model", "switch", "sessions", "resume", "goal", "btw", "vibe", "precise", "loop", "fresh", "thinking", "effort", "mcp",
+			"models", "model", "switch", "sessions", "resume", "goal", "guided-goal", "btw", "vibe", "precise", "loop", "fresh", "thinking", "effort", "mcp",
 			"agents", "subagents", "prompts", "rewind", "tree", "theme", "settings", "logs", "clear", "copy", "find", "new", "quit", "exit",
 		],
 	);

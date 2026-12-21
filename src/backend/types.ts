@@ -19,6 +19,8 @@ export interface Backend {
 	setVibeMode?(enabled: boolean): Promise<void>;
 	/** Включить/выключить precise mode (prompt-only extension в RPC-режиме). */
 	setPreciseMode?(enabled: boolean): Promise<void>;
+	/** Запустить guided-goal интервью через расширение `/guided-goal`. */
+	startGuidedGoal?(initial: string): Promise<void>;
 	/** Продолжить/перегенерировать прерванный ответ без дублирования промпта. */
 	resume?(): Promise<void>;
 	/** Прерывание текущей генерации. */

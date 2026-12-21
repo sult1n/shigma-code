@@ -111,6 +111,7 @@ const VERSION = "19.5.0";
 const PLAN_MODE_EXTENSION = fileURLToPath(new URL("./backend/plan-mode-extension.ts", import.meta.url));
 const VIBE_MODE_EXTENSION = fileURLToPath(new URL("./backend/vibe-mode-extension.ts", import.meta.url));
 const PRECISE_MODE_EXTENSION = fileURLToPath(new URL("./backend/precise-mode-extension.ts", import.meta.url));
+const GUIDED_GOAL_EXTENSION = fileURLToPath(new URL("./backend/guided-goal-extension.ts", import.meta.url));
 /** Режимы `/compact <mode>` из omp: это builtin slash-команда, а не customInstructions. */
 const COMPACT_MODES: Record<string, true> = {
 	remote: true,
@@ -298,7 +299,16 @@ async function main(): Promise<void> {
 					// нет классификатора/Jev-режима).
 					// На omp >= 19.8.3 plan mode нативный; на старых версиях — fallback.
 					args: ompCaps.nativePlanMode
-						? ["--mode", "rpc-ui", "-e", VIBE_MODE_EXTENSION, "-e", PRECISE_MODE_EXTENSION]
+						? [
+								"--mode",
+								"rpc-ui",
+								"-e",
+								VIBE_MODE_EXTENSION,
+								"-e",
+								PRECISE_MODE_EXTENSION,
+								"-e",
+								GUIDED_GOAL_EXTENSION,
+							]
 						: [
 								"--mode",
 								"rpc-ui",
@@ -308,6 +318,8 @@ async function main(): Promise<void> {
 								PLAN_MODE_EXTENSION,
 								"-e",
 								PRECISE_MODE_EXTENSION,
+								"-e",
+								GUIDED_GOAL_EXTENSION,
 							],
 					// Диалоги расширений обрабатывает ManagementController через
 					// raw-кадры; backend не должен отвечать за него автоматически.
@@ -787,6 +799,9 @@ async function main(): Promise<void> {
 	// ── живая строка генерации ───────────────────────────────────────────────
 	let generationActive = false;
 	let generationStartedAt = 0;
+	/** Счётчик stream-событий: watchdog guided-goal понимает, стартовал ли ход. */
+	let streamActivitySeq = 0;
+	let guidedStartSeq = 0;
 	let generationTokens = 0;
 	/** Текущий стримящийся блок (thinking/assistant): токены = round(chars/4), как в заголовке. */
 	let generationChars = 0;
@@ -945,6 +960,7 @@ async function main(): Promise<void> {
 
 	function cancelWork(): void {
 		lastEsc = 0;
+		guidedStartSeq += 1;
 		app.cancelTransientAnimations();
 		// Отмена активного /loop ставит цикл на паузу, а не выключает его.
 		const loopWasActive = loop.status === "running" || loop.status === "armed";
@@ -1788,6 +1804,71 @@ async function main(): Promise<void> {
 			case "loop":
 				await handleLoopCommand(argument);
 				return;
+			case "guided-goal": {
+				if (planMode) {
+					app.setNotice("Exit plan mode first.");
+					return;
+				}
+				if (vibeMode) {
+					app.setNotice("Exit vibe mode first.");
+					return;
+				}
+				if (preciseMode) {
+					app.setNotice("Exit precise mode first.");
+					return;
+				}
+				const goal = state.session.goal;
+				const goalStatus = goal?.status ?? goal?.state;
+				if (
+					goal &&
+					(goal.enabled === true ||
+						goalStatus === "active" ||
+						goalStatus === "budget-limited")
+				) {
+					app.setNotice(
+						"Goal mode is already active. Use /goal to manage it, or /goal drop to start over.",
+					);
+					return;
+				}
+				if (goal && goal.enabled !== true && goalStatus === "paused") {
+					app.setNotice(
+						"Resume the current goal first, or drop it before setting a new objective.",
+					);
+					return;
+				}
+				if (isBusy()) {
+					app.setNotice(`Wait for the current response or press ${cancelKeyLabel()} to cancel`);
+					return;
+				}
+				const initial = argument.trim();
+				streaming = true;
+				lastTurnStartedAt = Date.now();
+				beginGeneration("Guided goal interview");
+				const activityBefore = streamActivitySeq;
+				const seq = ++guidedStartSeq;
+				try {
+					if (!backend.startGuidedGoal) throw new Error("Guided goal is not supported by this backend");
+					await backend.startGuidedGoal(initial);
+					if (seq !== guidedStartSeq) return;
+					app.setNotice("Guided goal interview started.");
+					const timer = setTimeout(() => {
+						if (seq !== guidedStartSeq) return;
+						if (streamActivitySeq !== activityBefore) return;
+						if (!generationActive || generationAction !== "Guided goal interview") return;
+						streaming = false;
+						endGeneration();
+					}, 3_000);
+					timer.unref?.();
+					cleanupTimers.add(timer);
+				} catch (error) {
+					if (seq === guidedStartSeq) {
+						streaming = false;
+						endGeneration();
+						app.setNotice(error instanceof Error ? error.message : String(error));
+					}
+				}
+				return;
+			}
 			case "fresh": {
 				if (isBusy()) {
 					app.setNotice(`Wait for the current response or press ${cancelKeyLabel()} to cancel`);
@@ -2582,6 +2663,7 @@ async function main(): Promise<void> {
 		const processEvent = (event: BackendEvent): void => {
 			logBackendEvent(event);
 			if (isStreamActivityEvent(event)) {
+				streamActivitySeq += 1;
 				streamStall.activity();
 				if (generationStalled) {
 					generationStalled = false;
