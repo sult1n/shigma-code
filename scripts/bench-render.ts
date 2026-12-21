@@ -135,7 +135,7 @@ await measure("gen_bar_tick", 40, (index) => {
 });
 
 await measure("scroll_page", 20, (index) => {
-	app.pageScroll(index % 2 === 0 ? "up" : "down", 3);
+	app.pageScroll(index % 2 === 0 ? "up" : "down", { lines: 3 });
 });
 
 app.destroy();

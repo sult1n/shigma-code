@@ -515,6 +515,41 @@ test("omp ready: подписывается на субагентов и delta m
 	assert.equal(filter.messageUpdates, "delta");
 });
 
+test("omp message_update toolcall: стрим аргументов даёт stream_activity, но не tool_call", () => {
+	const { events, dispatch } = fakeBackend();
+	dispatch({ type: "message_start", messageId: "m1", message: { role: "assistant", content: [] } });
+	dispatch({
+		type: "message_update",
+		messageId: "m1",
+		assistantMessageEvent: { type: "toolcall_start", contentIndex: 0, block: {} },
+	});
+	dispatch({
+		type: "message_update",
+		messageId: "m1",
+		assistantMessageEvent: { type: "toolcall_delta", contentIndex: 0, delta: '{"command":' },
+	});
+	dispatch({
+		type: "message_update",
+		messageId: "m1",
+		assistantMessageEvent: { type: "toolcall_delta", contentIndex: 0, delta: '"echo hi"}' },
+	});
+	dispatch({
+		type: "message_update",
+		messageId: "m1",
+		assistantMessageEvent: {
+			type: "toolcall_end",
+			contentIndex: 0,
+			toolCall: { id: "tc-1", name: "bash", arguments: { command: "echo hi" } },
+		},
+	});
+	// Partial-кадр без assistantMessageEvent (старый/упрощённый формат).
+	dispatch({ type: "message_update", messageId: "m1", message: { role: "assistant", content: [] } });
+	const activity = events.filter((event) => event.type === "stream_activity");
+	assert.equal(activity.length, 6, "message_start + start/2 delta/end + partial");
+	assert.equal(events.filter((event) => event.type === "tool_call").length, 0, "tool_call только из tool_execution_start");
+	assert.equal(events.filter((event) => event.type === "assistant_text").length, 0);
+});
+
 test("omp message_update delta: стриминг работает без partial", () => {
 	const { events, dispatch } = fakeBackend();
 	dispatch({ type: "message_update", messageId: "m1", message: { role: "assistant" }, assistantMessageEvent: { type: "text_start", contentIndex: 0 } });

@@ -212,6 +212,23 @@ function retryFailureScript(): Step[] {
 	];
 }
 
+type MockTodoTask = { content: string; status: "completed" | "in_progress" | "pending" };
+
+function activityTodoTasks(): MockTodoTask[] {
+	if (process.env.SHIGMA_MOCK_MANY_TODOS === "1") {
+		return Array.from({ length: 20 }, (_, index) => ({
+			content: `Todo item ${String(index + 1).padStart(2, "0")}`,
+			status: index < 2 ? "completed" : index < 4 ? "in_progress" : "pending",
+		}));
+	}
+	return [
+		{ content: "Inspect rpc-types.ts & agent-session-events.ts", status: "completed" },
+		{ content: "Wire set_subagent_subscription in rpc.ts", status: "completed" },
+		{ content: "Implement queue strips + subagent activity UI", status: "in_progress" },
+		{ content: "Verify PTY frames via tui-test", status: "pending" },
+	];
+}
+
 /** Долгий сценарий для визуального инспектора: 2 агента, job, todos, очередь. */
 function activityScript(): Step[] {
 	const steps: Step[] = [
@@ -236,12 +253,7 @@ function activityScript(): Step[] {
 			delay: 0,
 			event: {
 				type: "todos_update",
-				phases: [{ name: "Todos", tasks: [
-					{ content: "Inspect rpc-types.ts & agent-session-events.ts", status: "completed" },
-					{ content: "Wire set_subagent_subscription in rpc.ts", status: "completed" },
-					{ content: "Implement queue strips + subagent activity UI", status: "in_progress" },
-					{ content: "Verify PTY frames via tui-test", status: "pending" },
-				] }],
+				phases: [{ name: "Todos", tasks: activityTodoTasks() }],
 			},
 		},
 		{
@@ -366,12 +378,7 @@ function activityScript(): Step[] {
 			delay: 4_500,
 			event: {
 				type: "todos_update",
-				phases: [{ name: "Todos", tasks: [
-					{ content: "Inspect rpc-types.ts & agent-session-events.ts", status: "completed" },
-					{ content: "Wire set_subagent_subscription in rpc.ts", status: "completed" },
-					{ content: "Implement queue strips + subagent activity UI", status: "completed" },
-					{ content: "Verify PTY frames via tui-test", status: "in_progress" },
-				] }],
+				phases: [{ name: "Todos", tasks: activityTodoTasks() }],
 			},
 		},
 		{

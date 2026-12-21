@@ -4,6 +4,7 @@ import type { ThemeTokens } from "../types.ts";
 import { ModalFrame, type RowView } from "./frame.ts";
 import type { Part } from "./styled.ts";
 import { wrapLines } from "./text-wrap.ts";
+import { pageScrollStep } from "../../../format/keyboard.ts";
 
 export type SkillsOutputOptions = {
 	title: string;
@@ -68,7 +69,7 @@ export class SkillsOutputModal extends ModalFrame {
 		}
 		const lines = this.wrapped();
 		const maxScroll = this.maxScroll(lines);
-		const page = Math.max(1, this.innerHeight - 1);
+		const page = pageScrollStep(Math.max(1, this.innerHeight - 1), Boolean(key.shift));
 		if (key.name === "up") {
 			this.scrollValue = Math.max(0, this.scrollValue - 1);
 			this.render();

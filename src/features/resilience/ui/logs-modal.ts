@@ -14,6 +14,7 @@ import type { LogEntry, ThemeTokens } from "../types.ts";
 import { getSheetHost } from "../../management/ui/sheet.ts";
 import { wrapLabeledText } from "../../management/ui/text-wrap.ts";
 import { opaqueParts, styled, type Part } from "./styled.ts";
+import { pageScrollStep } from "../../../format/keyboard.ts";
 
 /** Необязательные данные о состоянии RPC-воркера для правой панели. */
 export type RpcStatus = {
@@ -287,7 +288,7 @@ export class LogsModal {
 
 	handleKey(key: KeyEvent): boolean {
 		if (this.closed) return false;
-		const page = this.maxVisible;
+		const page = pageScrollStep(this.maxVisible, Boolean(key.shift));
 		if (key.name === "escape" || (key.ctrl && key.name === "c")) {
 			this.close();
 			return true;

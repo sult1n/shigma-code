@@ -135,7 +135,9 @@ test("vibe extension: промпт директора только для main, 
 	assert.match(prompt, /Vibe mode ON/);
 	assert.match(prompt, /vibe_spawn/);
 	assert.match(prompt, /vibe_wait/);
+	assert.match(prompt, /including `read`, `edit`, and `bash`/);
 	assert.match(prompt, /task/);
+	assert.doesNotMatch(prompt, /NEVER edit files/);
 	assert.match(prompt, /<\/vibe-mode>/);
 	assert.equal(await mock.handlers.get("before_agent_start")![0]({ systemPrompt: ["base"] }, { agent: { kind: "sub" } }), undefined);
 	await mock.command("off");

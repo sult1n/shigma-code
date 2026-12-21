@@ -52,3 +52,12 @@ export function latinKeyName(name: string): string {
 export function shortcutKeyName(name: string | undefined): string {
 	return latinKeyName(name ?? "").toLowerCase();
 }
+
+/**
+ * Шаг PageUp/PageDown: обычное нажатие листает половину страницы (минимум
+ * строка), Shift сохраняет прежний полный page-step.
+ */
+export function pageScrollStep(fullStep: number, shift = false): number {
+	const full = Math.max(1, Math.floor(fullStep));
+	return shift ? full : Math.max(1, Math.floor(full / 2));
+}

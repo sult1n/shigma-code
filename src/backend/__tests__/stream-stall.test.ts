@@ -21,6 +21,19 @@ test("StreamStallWatchdog: 45s Stalled, 90s abort, activity сбрасывает
 	assert.deepEqual(watchdog.poll(now), { stalled: false, abort: false, silenceMs: 0 });
 });
 
+test("StreamStallWatchdog: непрерывная активность сбрасывает таймер и не даёт abort", () => {
+	let now = 0;
+	const watchdog = new StreamStallWatchdog({ warnMs: 100, abortMs: 200, now: () => now });
+	for (let step = 0; step < 10; step += 1) {
+		now += 150;
+		watchdog.activity(now);
+		assert.deepEqual(watchdog.poll(now), { stalled: false, abort: false, silenceMs: 0 });
+	}
+	assert.equal(watchdog.poll(now + 99).stalled, false);
+	assert.equal(watchdog.poll(now + 100).stalled, true);
+	assert.equal(watchdog.poll(now + 200).abort, true);
+});
+
 test("StreamStallWatchdog: не считает тишину при активном туле/retry", () => {
 	let now = 0;
 	const watchdog = new StreamStallWatchdog({ warnMs: 100, abortMs: 200, now: () => now });

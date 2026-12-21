@@ -131,6 +131,58 @@ test("PTY /logs: модалка показывает кольцевой stderr-�
 	}
 });
 
+function visibleLogIndices(lines: readonly string[]): number[] {
+	const out: number[] = [];
+	for (const line of lines) {
+		const match = /omp stderr line (\d+)/.exec(line);
+		if (match) out.push(Number(match[1]));
+	}
+	return out;
+}
+
+test("PTY /logs: plain PageDown/PageUp — половина страницы, Shift — полная, границы clamp", async () => {
+	const app = await boot("logs", 110, 34);
+	try {
+		await app.wait((s) => s.has("resilience · logs"));
+		await app.write("/logs");
+		await app.key("enter");
+		const screen = await app.wait((s) => s.has("RPC logs") && visibleLogIndices(s.lines()).length > 0);
+		const visible = visibleLogIndices(screen.lines());
+		const full = visible.length;
+		const half = Math.max(1, Math.floor(full / 2));
+		assert.ok(full >= 6, `maxVisible=${full}`);
+		assert.equal(visible[0], 0);
+
+		await app.key("pagedown");
+		await app.wait((s) => visibleLogIndices(s.lines())[0] === half);
+		await app.key("pagedown");
+		await app.wait((s) => visibleLogIndices(s.lines())[0] === half * 2);
+		await app.key("shift+pagedown");
+		await app.wait((s) => visibleLogIndices(s.lines())[0] === half * 2 + full);
+		await app.key("pageup");
+		await app.wait((s) => visibleLogIndices(s.lines())[0] === half + full);
+		await app.key("shift+pageup");
+		await app.wait((s) => visibleLogIndices(s.lines())[0] === half);
+
+		await app.key("home");
+		await app.wait((s) => visibleLogIndices(s.lines())[0] === 0);
+		await app.key("pageup");
+		await app.wait((s) => visibleLogIndices(s.lines())[0] === 0);
+		await app.key("shift+pageup");
+		await app.wait((s) => visibleLogIndices(s.lines())[0] === 0);
+
+		await app.key("end");
+		const bottom = await app.wait((s) => visibleLogIndices(s.lines())[0] === 60 - full);
+		assert.equal(visibleLogIndices(bottom.lines()).length, full);
+		await app.key("pagedown");
+		await app.wait((s) => visibleLogIndices(s.lines())[0] === 60 - full);
+		await app.key("shift+pagedown");
+		await app.wait((s) => visibleLogIndices(s.lines())[0] === 60 - full);
+	} finally {
+		await app.close();
+	}
+});
+
 test("PTY crash: RPC disconnected → R рестарт на той же сессии → L логи", async () => {
 	const app = await boot("crash");
 	try {

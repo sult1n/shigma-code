@@ -8,6 +8,7 @@ import type { PickerItem, ThemeTokens } from "../types.ts";
 import { ModalFrame, type ModalFrameOptions, type RowView } from "./frame.ts";
 import { fuzzyRank } from "../services/fuzzy.ts";
 import { pasteText } from "../../../format/paste.ts";
+import { pageScrollStep } from "../../../format/keyboard.ts";
 import { mixHex, padEnd, truncate, type Part } from "./styled.ts";
 import { wrapLabeledText, wrapParts, wrapText } from "./text-wrap.ts";
 
@@ -232,11 +233,11 @@ export class ModalPicker extends ModalFrame {
 			return true;
 		}
 		if (key.name === "pageup") {
-			this.move(-this.pageSize);
+			this.move(-pageScrollStep(this.pageSize, Boolean(key.shift)));
 			return true;
 		}
 		if (key.name === "pagedown") {
-			this.move(this.pageSize);
+			this.move(pageScrollStep(this.pageSize, Boolean(key.shift)));
 			return true;
 		}
 		if (key.name === "home") {

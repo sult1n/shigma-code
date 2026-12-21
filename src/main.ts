@@ -112,6 +112,7 @@ const PLAN_MODE_EXTENSION = fileURLToPath(new URL("./backend/plan-mode-extension
 const VIBE_MODE_EXTENSION = fileURLToPath(new URL("./backend/vibe-mode-extension.ts", import.meta.url));
 const PRECISE_MODE_EXTENSION = fileURLToPath(new URL("./backend/precise-mode-extension.ts", import.meta.url));
 const GUIDED_GOAL_EXTENSION = fileURLToPath(new URL("./backend/guided-goal-extension.ts", import.meta.url));
+const HARNESS_TUNING_EXTENSION = fileURLToPath(new URL("./backend/harness-tuning-extension.ts", import.meta.url));
 /** Режимы `/compact <mode>` из omp: это builtin slash-команда, а не customInstructions. */
 const COMPACT_MODES: Record<string, true> = {
 	remote: true,
@@ -308,6 +309,8 @@ async function main(): Promise<void> {
 								PRECISE_MODE_EXTENSION,
 								"-e",
 								GUIDED_GOAL_EXTENSION,
+								"-e",
+								HARNESS_TUNING_EXTENSION,
 							]
 						: [
 								"--mode",
@@ -320,6 +323,8 @@ async function main(): Promise<void> {
 								PRECISE_MODE_EXTENSION,
 								"-e",
 								GUIDED_GOAL_EXTENSION,
+								"-e",
+								HARNESS_TUNING_EXTENSION,
 							],
 					// Диалоги расширений обрабатывает ManagementController через
 					// raw-кадры; backend не должен отвечать за него автоматически.
@@ -882,6 +887,7 @@ async function main(): Promise<void> {
 			case "assistant_start":
 			case "assistant_text":
 			case "assistant_end":
+			case "stream_activity":
 			case "tool_call":
 			case "tool_result":
 			case "shell_result":
@@ -2350,7 +2356,23 @@ async function main(): Promise<void> {
 				if (configStore.config.cancelWithEsc) {
 					cancelWork();
 					app.flashComposerRule();
+					lastEsc = 0;
+					return;
 				}
+				if (state.dockExpanded) {
+					state = toggleDock(state);
+					syncSearch();
+					app.setState(state);
+					lastEsc = 0;
+					return;
+				}
+				lastEsc = 0;
+				return;
+			}
+			if (state.dockExpanded) {
+				state = toggleDock(state);
+				syncSearch();
+				app.setState(state);
 				lastEsc = 0;
 				return;
 			}
@@ -2423,11 +2445,15 @@ async function main(): Promise<void> {
 			return;
 		}
 		if (pressed === "pageup" || pressed === "page-up") {
-			app.pageScroll("up");
+			if (!app.scrollInspector("up", { shift: Boolean(key.shift) })) {
+				app.pageScroll("up", { shift: Boolean(key.shift) });
+			}
 			return;
 		}
 		if (pressed === "pagedown" || pressed === "page-down") {
-			app.pageScroll("down");
+			if (!app.scrollInspector("down", { shift: Boolean(key.shift) })) {
+				app.pageScroll("down", { shift: Boolean(key.shift) });
+			}
 			return;
 		}
 		if (pressed === "end") {
@@ -2824,6 +2850,11 @@ async function main(): Promise<void> {
 					}
 					generationChars += event.delta.length;
 					generationTokens = Math.max(0, Math.round(generationChars / 4));
+					break;
+				case "stream_activity":
+					generationRetry = undefined;
+					stallRetryLabel = false;
+					if (generationAction === "Retrying") generationAction = "Generating";
 					break;
 				case "tool_call":
 					generationRetry = undefined;

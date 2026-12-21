@@ -8,6 +8,7 @@ import {
 	parseRpcLine,
 	promptResultError,
 	resolveOmpExecutable,
+	resolveWorkerSessionDir,
 	splitRpcLines,
 	truncateOutput,
 	VibeWorkerRuntime,
@@ -106,7 +107,7 @@ function makeHarness(): Harness {
 	const runtime = new VibeWorkerRuntime({
 		spawn,
 		cwd: "/work",
-		env: { OMP_BIN: "/bin/omp", FOO: "bar" } as NodeJS.ProcessEnv,
+		env: { OMP_BIN: "/bin/omp", FOO: "bar", PI_CODING_AGENT_DIR: "/agent" } as NodeJS.ProcessEnv,
 		readyTimeoutMs: 0,
 		killTimeoutMs: 50,
 	});
@@ -136,6 +137,8 @@ test("vibe runtime helpers: protocol parsing, text extraction, errors, executabl
 	assert.equal(resolveOmpExecutable({ OMP_BIN: "/custom/omp" }, "/usr/bin/node"), "/custom/omp");
 	assert.equal(resolveOmpExecutable({}, "/home/u/.local/bin/omp"), "/home/u/.local/bin/omp");
 	assert.equal(resolveOmpExecutable({}, "/usr/bin/node"), "omp");
+	assert.equal(resolveWorkerSessionDir({ PI_CODING_AGENT_DIR: "/agent" }, "/home/u"), "/agent/vibe-sessions");
+	assert.equal(resolveWorkerSessionDir({}, "/home/u"), "/home/u/.omp/agent/vibe-sessions");
 	assert.match(truncateOutput("x".repeat(20), 10), /^\[truncated\]\nx{10}$/);
 	assert.equal(truncateOutput("short", 10), "short");
 });
@@ -150,7 +153,7 @@ test("vibe runtime: spawn negotiates, runs consecutive turns in one process, ste
 	assert.equal(children.length, 1);
 	const child = children[0];
 	assert.equal(spawned[0].command, "/bin/omp");
-	assert.deepEqual(spawned[0].args, ["--mode", "rpc-ui"]);
+	assert.deepEqual(spawned[0].args, ["--mode", "rpc-ui", "--session-dir", "/agent/vibe-sessions"]);
 	assert.equal(spawned[0].options.cwd, "/work");
 	assert.equal(spawned[0].options.env.PI_NO_TITLE, "1");
 	assert.equal(spawned[0].options.env.FOO, "bar");

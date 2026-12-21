@@ -7,7 +7,7 @@ import type { BtwHistoryRecord, BtwHistoryTurn, ThemeTokens } from "../types.ts"
 import { ModalFrame, type RowView } from "./frame.ts";
 import type { Part } from "./styled.ts";
 import { pasteText } from "../../../format/paste.ts";
-import { shortcutKeyName } from "../../../format/keyboard.ts";
+import { pageScrollStep, shortcutKeyName } from "../../../format/keyboard.ts";
 import { LineInput } from "../../../format/line-input.ts";
 import { wrapLabeledText } from "./text-wrap.ts";
 import {
@@ -130,7 +130,7 @@ export class BtwModal extends ModalFrame {
 			this.render();
 			return true;
 		}
-		const page = Math.max(1, this.innerHeight - 1);
+		const page = pageScrollStep(Math.max(1, this.innerHeight - 1), Boolean(key.shift));
 		if (name === "pageup") {
 			this.scrollValue = Math.max(0, this.scrollValue - page);
 			this.followBottom = false;
@@ -139,7 +139,7 @@ export class BtwModal extends ModalFrame {
 		}
 		if (name === "pagedown") {
 			this.scrollValue += page;
-			this.followBottom = true;
+			this.followBottom = false;
 			this.render();
 			return true;
 		}

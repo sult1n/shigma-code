@@ -747,6 +747,7 @@ export class OmpRpcBackend implements Backend {
 				if (message.role !== "assistant") return;
 				this.beginRun();
 				if (this.streamStartedAt === undefined) this.streamStartedAt = Date.now();
+				this.emit({ type: "stream_activity", at: Date.now() });
 				return;
 			}
 			case "message_end":
@@ -1133,11 +1134,18 @@ export class OmpRpcBackend implements Backend {
 	}
 
 	private handleMessageUpdate(frame: Frame): void {
-		const event = (frame.assistantMessageEvent ?? {}) as Record<string, unknown>;
+		const rawEvent = frame.assistantMessageEvent;
+		const event = (rawEvent && typeof rawEvent === "object" ? rawEvent : {}) as Record<string, unknown>;
 		const kind = String(event.type ?? "");
 		const index = Number(event.contentIndex ?? 0);
 		const messageId = String(frame.messageId ?? "msg");
 		const at = Date.now();
+		if (!kind) {
+			// Старые/упрощённые partial-обновления без assistantMessageEvent.
+			const message = (frame.message ?? {}) as Frame;
+			if (message.role === "assistant") this.emit({ type: "stream_activity", at });
+			return;
+		}
 		switch (kind) {
 			case "thinking_start": {
 				const id = `${messageId}:th:${index}`;
@@ -1157,7 +1165,10 @@ export class OmpRpcBackend implements Backend {
 			}
 			case "thinking_end": {
 				const id = this.thinkingByIndex.get(index);
-				if (!id) return;
+				if (!id) {
+					this.emit({ type: "stream_activity", at });
+					return;
+				}
 				this.emit({ type: "thinking_end", id, at });
 				return;
 			}
@@ -1170,7 +1181,10 @@ export class OmpRpcBackend implements Backend {
 			}
 			case "text_delta": {
 				const id = this.assistantByIndex.get(index);
-				if (!id) return;
+				if (!id) {
+					this.emit({ type: "stream_activity", at });
+					return;
+				}
 				// Провайдеры без reasoning-content могут слать thinking в text_delta.
 				const routed = this.thinkParser.push(String(event.delta ?? ""));
 				if (routed.thinking) {
@@ -1182,6 +1196,7 @@ export class OmpRpcBackend implements Backend {
 					this.emit({ type: "thinking_delta", id: thinkingId, delta: routed.thinking, at });
 				}
 				if (routed.text) this.emit({ type: "assistant_text", id, delta: routed.text });
+				if (!routed.thinking && !routed.text) this.emit({ type: "stream_activity", at });
 				return;
 			}
 			case "text_end": {
@@ -1189,15 +1204,25 @@ export class OmpRpcBackend implements Backend {
 				const flushed = this.thinkParser.flush();
 				this.thinkParser.reset?.();
 				if (id && flushed.text) this.emit({ type: "assistant_text", id, delta: flushed.text });
-				if (!id) return;
+				if (!id) {
+					this.emit({ type: "stream_activity", at });
+					return;
+				}
 				this.emit({ type: "assistant_end", id, at });
 				return;
 			}
 			case "toolcall_start":
+			case "toolcall_delta":
 			case "toolcall_end":
-				// Тулзы приходят канонически из tool_execution_start/end; здесь не дублируем.
+				// Аргументы tool call стримятся без отображаемых дельт; этот
+				// сигнал сбрасывает stall-таймер. Канонический tool_call придёт
+				// из tool_execution_start/end, поэтому блок здесь не создаём.
+				this.emit({ type: "stream_activity", at });
 				return;
 			default:
+				// Прочие message_update от провайдера — тоже валидная активность
+				// стрима (partial tool call и т.п.).
+				this.emit({ type: "stream_activity", at });
 				return;
 		}
 	}

@@ -47,6 +47,7 @@ import {
 } from "./animation.ts";
 import { withArgumentSuffix } from "./input-keymap.ts";
 import { isSheetHosted, setSheetHost } from "../features/management/ui/sheet.ts";
+import { pageScrollStep } from "../format/keyboard.ts";
 
 export type AppHandlers = {
 	onSubmit(text: string, behavior?: "followUp" | "steer"): void;
@@ -160,6 +161,8 @@ export class App {
 	private inspectorTab: "agents" | "todos" | "jobs" = "agents";
 	private inspectorTabPinned = false;
 	private inspectorScroll = 0;
+	private inspectorMaxScroll = 0;
+	private inspectorPanelRows = 0;
 	private selectedAgentId?: string;
 	private lastInspectorTick = 0;
 	private inspectorDirty = false;
@@ -1973,7 +1976,6 @@ export class App {
 		}
 		if (lines.length === 0) lines.push({ parts: [{ text: "No activity", fg: t.dim }] });
 
-		const visible = 8;
 		// Панель не должна выдавливать composer/инфобар: на маленьком экране
 		// ужимаем её, оставляя строку транскрипта и 2 строки инфобара.
 		const fixedBottomRows =
@@ -1986,11 +1988,13 @@ export class App {
 			(this.newOutputRow.height > 0 ? 1 : 0);
 		const maxPanelRows = Math.max(
 			1,
-			Math.min(visible, this.renderer.height - fixedBottomRows - 5),
+			Math.min(lines.length, this.renderer.height - fixedBottomRows - 5),
 		);
 		const maxScroll = Math.max(0, lines.length - maxPanelRows);
+		this.inspectorMaxScroll = maxScroll;
 		this.inspectorScroll = Math.min(this.inspectorScroll, maxScroll);
 		const panelRows = Math.min(maxPanelRows, lines.length);
+		this.inspectorPanelRows = panelRows;
 		this.inspectorPanel = new BoxRenderable(this.renderer, {
 			flexDirection: "column",
 			width: "100%",
@@ -2041,6 +2045,18 @@ export class App {
 		this.syncShortHistoryToViewport();
 		this.renderer.requestRender?.();
 		this.syncAnimationLoop();
+	}
+
+	/** PageUp/PageDown по раскрытой панели инспектора; false — скроллить ленту. */
+	scrollInspector(direction: "up" | "down", options: { shift?: boolean } = {}): boolean {
+		if (!this.stateValue.dockExpanded || this.inspectorMaxScroll <= 0) return false;
+		const page = pageScrollStep(Math.max(1, this.inspectorPanelRows), Boolean(options.shift));
+		this.inspectorScroll = Math.max(
+			0,
+			Math.min(this.inspectorMaxScroll, this.inspectorScroll + (direction === "up" ? -page : page)),
+		);
+		this.renderInspector();
+		return true;
 	}
 
 	/** Полосы `[steer]` / `[queue]` прямо над верхней линией композера. */
@@ -2152,11 +2168,13 @@ export class App {
 		this.renderer.requestRender?.();
 	}
 
-	/** PageUp/PageDown: листание ленты и пауза/возврат автоскролла. */
-	pageScroll(direction: "up" | "down", lines = 10): void {
+	/** PageUp/PageDown: листание ленты и пауза/возврат автоскролла. Shift — полная страница. */
+	pageScroll(direction: "up" | "down", options: { lines?: number; shift?: boolean } = {}): void {
 		this.scrollRequestId += 1;
+		const lines = options.lines ?? 10;
 		const viewport = this.scroll.viewport?.height ?? 10;
-		this.scroll.scrollBy(direction === "up" ? -Math.max(lines, viewport - 1) : Math.max(lines, viewport - 1));
+		const step = pageScrollStep(Math.max(lines, viewport - 1), options.shift);
+		this.scroll.scrollBy(direction === "up" ? -step : step);
 		this.applyWindow(true);
 		const atEnd = this.scroll.scrollTop + viewport >= this.scroll.scrollHeight - 1;
 		this.follow = atEnd;

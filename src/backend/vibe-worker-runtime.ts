@@ -7,7 +7,8 @@
  * both the omp extension and unit tests can use it.
  */
 import { spawn as nodeSpawn } from "node:child_process";
-import { basename } from "node:path";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
 
 export const VIBE_FLAVORS = ["fast", "good"] as const;
 export type VibeFlavor = (typeof VIBE_FLAVORS)[number];
@@ -163,6 +164,15 @@ export function resolveOmpExecutable(env: NodeJS.ProcessEnv = process.env, execP
 	return "omp";
 }
 
+/** Workers keep their transcripts outside the user's sessions bucket. */
+export function resolveWorkerSessionDir(
+	env: NodeJS.ProcessEnv = process.env,
+	home: string = homedir(),
+): string {
+	const agentDir = env.PI_CODING_AGENT_DIR?.trim() || join(home, ".omp", "agent");
+	return join(agentDir, "vibe-sessions");
+}
+
 export function normalizeFlavor(value: unknown): VibeFlavor {
 	if (value === undefined || value === null || value === "") return "good";
 	if (value === "fast" || value === "good") return value;
@@ -307,7 +317,12 @@ export class VibeWorkerRuntime {
 			const command = this.options.command ?? resolveOmpExecutable(this.options.env ?? process.env);
 			const cwd = this.options.cwd ?? process.cwd();
 			const env = { ...(this.options.env ?? process.env), PI_NO_TITLE: "1" };
-			const child = spawner(command, ["--mode", "rpc-ui"], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+			const workerSessionDir = resolveWorkerSessionDir(this.options.env ?? process.env);
+			const child = spawner(command, ["--mode", "rpc-ui", "--session-dir", workerSessionDir], {
+				cwd,
+				env,
+				stdio: ["pipe", "pipe", "pipe"],
+			});
 			worker.child = child;
 			worker.pid = child.pid;
 			child.stdout.setEncoding?.("utf8");

@@ -13,7 +13,7 @@ import { fuzzyRank, fuzzyScore } from "./fuzzy.ts";
 export const BUILTIN_COMMANDS: readonly SlashCommandInfo[] = [
 	{ name: "model", source: "builtin", aliases: ["switch"], description: "select model and thinking level (Alt+P)" },
 	{ name: "plan", source: "builtin", description: "toggle plan mode (agent plans before executing)" },
-	{ name: "vibe", source: "builtin", description: "toggle vibe mode (director delegates work to worker subagents)" },
+	{ name: "vibe", source: "builtin", description: "toggle vibe mode (use tools directly or delegate work to worker subagents)" },
 	{ name: "precise", source: "builtin", description: "toggle precise mode (rigorous, verified answers)" },
 	{ name: "loop", source: "builtin", description: "repeat a prompt until a count, duration, or condition" },
 	{ name: "fresh", source: "builtin", description: "reset provider stream state without clearing the transcript" },

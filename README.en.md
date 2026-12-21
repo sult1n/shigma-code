@@ -15,7 +15,7 @@ It is not an `omp` fork: it is a standalone TypeScript/OpenTUI application that 
 - **Management panels**: `/model`, `/thinking`, `/sessions`, `/tree`, `/mcp`, `/skills`, `/agents` (Agent Hub), `/settings`, `/theme`, `/logs`, `/prompts`.
 - **Agent Hub**: live subagent roster, preview, transcript viewer, steering, and kill.
 - **Plan mode**: `/plan [on|off|task]`; native RPC plan mode with plan approval on `omp >= 19.8.3`, fallback extension that adds a planning instruction to the system prompt on older versions; `>> plan mode` indicator in the info bar.
-- **Vibe mode**: `/vibe [on|off|task]` — director mode: the extension registers persistent worker tools `vibe_spawn`/`vibe_send`/`vibe_wait`/`vibe_kill`/`vibe_list` (headless `omp --mode rpc-ui` subprocesses) and adds them to the active tool set on enable; the director prompt uses these tools, with `task` as fallback; `fast`/`good` flavor is a role label and workers use omp's configured model; `>> vibe mode` indicator in the info bar.
+- **Vibe mode**: `/vibe [on|off|task]` — director mode: the extension registers persistent worker tools `vibe_spawn`/`vibe_send`/`vibe_wait`/`vibe_kill`/`vibe_list` (headless `omp --mode rpc-ui` subprocesses) and adds them to the active tool set on enable; the director prompt allows using available tools directly (including `read`/`edit`/`bash`) and delegating independent or large workstreams to these tools, with `task` as fallback; `fast`/`good` flavor is a role label and workers use omp's configured model; `>> vibe mode` indicator in the info bar.
 - **Precise mode**: `/precise [on|off|task]` — prompt-only fallback requiring rigorous, verified answers (no Jev classifier in RPC 19.6.1); `>> precise mode` indicator in the info bar.
 - **Mode auto-switch**: plan, vibe and precise are mutually exclusive — enabling one silently disables another; goal still blocks vibe/precise with `Exit goal mode first.`
 - **Loop**: `/loop [count|duration] [--while|--until '<cmd>'] [prompt]` — local orchestration of repeated turns with limits, shell conditions, pause on cancelling the current turn (`Shift+Esc`, or `Esc` with `cancelWithEsc: true`) and optional compaction between iterations; `>> loop`, `>> loop 2/10`, `>> loop paused` indicators.
@@ -70,12 +70,12 @@ Usage: shigma [options]   (alias: shigma-code)
 | `Ctrl+C` | Copy selection → abort turn → clear input → exit (priority order) |
 | `↑` / `↓` | Prompt history (preserving the current draft) |
 | `Ctrl+↑` / `Ctrl+↓` | Jump to previous/next prompt |
-| `PageUp` / `PageDown` / `End` | Scroll transcript / return to bottom |
+| `PageUp` / `PageDown` / `End` | Scroll transcript by half a page / return to bottom; `Shift+PageUp`/`Shift+PageDown` — full page |
 | `Ctrl+F` | Transcript search |
 | `Ctrl+T` | Hide/show all `Thinking` bodies |
 | `Ctrl+O` | Expand/collapse all tools and turn groups |
 | `Ctrl+H` | Collapse/expand turn groups |
-| `Ctrl+D` | Expand/collapse the dock (todos, subagents, background jobs) |
+| `Ctrl+D` | Expand/collapse the dock (todos, subagents, background jobs); `Esc` collapses the expanded panel, `PageUp`/`PageDown` scroll its content |
 | `Alt+P` | Model picker |
 | `Alt+Shift+P` | Toggle plan mode |
 | `Alt+A` / `Ctrl+S` | Open Agent Hub |
@@ -91,7 +91,7 @@ Built-in commands: `/model` (`/models`, `/switch`), `/thinking` (`/effort`), `/p
 
 The dynamic `omp` catalog (`available_commands_update`) adds skill and MCP-prompt commands. Commands not handled locally are forwarded to `omp` as prompts when present in that catalog.
 
-- **`/sessions`** — select/switch sessions, fork, create a new session, delete (`d` + `y`), filter. Shows sessions from all projects by default; `a` switches to the current project, `r` refreshes.
+- **`/sessions`** — select/switch sessions, fork, create a new session, delete (`d` + `y`), filter. Shows sessions from all projects by default; `a` switches to the current project, `r` refreshes. `task` subagent sessions are hidden; persistent vibe worker sessions are stored in a separate `vibe-sessions` directory and are not listed.
 - **`/tree`** — session tree navigation, summary, labels, search.
 - **`/mcp`** — inspect and toggle servers from `mcp.json`, restart the RPC worker.
 - **`/skills`** — `search`, `install`, `installed`, `update`, `uninstall`, `learned`, `forget` via `omp skill`.
@@ -127,13 +127,22 @@ On `omp < 19.8.3` (including 19.6.1), shigma-code loads the fallback extension `
 
 `/vibe [on|off|task]`.
 
-`omp` does not expose `/vibe` in RPC mode (it is TUI-only), so shigma-code loads `src/backend/vibe-mode-extension.ts`. On enable the extension registers persistent worker tools `vibe_spawn`, `vibe_send`, `vibe_wait`, `vibe_kill`, `vibe_list` (workers are headless `omp --mode rpc-ui` subprocesses over JSONL RPC) and adds them to the active tool set without filtering or blocking existing tools. `fast`/`good` flavor is a worker role label; the worker uses omp's configured model. A director instruction is appended to the top-level session's system prompt: delegate work to workers via `vibe_*` tools, verify with `read`, never edit files yourself and do not run shell; `task` is a fallback when `vibe_*` tools are unavailable. Worker subagents get the prompt without the director instruction. The info bar shows `>> vibe mode`; the mode and worker processes reset on session switch/clear (`/new`, `/fork`, `/sessions`, `/clear`).
+`omp` does not expose `/vibe` in RPC mode (it is TUI-only), so shigma-code loads `src/backend/vibe-mode-extension.ts`. On enable the extension registers persistent worker tools `vibe_spawn`, `vibe_send`, `vibe_wait`, `vibe_kill`, `vibe_list` (workers are headless `omp --mode rpc-ui` subprocesses over JSONL RPC) and adds them to the active tool set without filtering or blocking existing tools. `fast`/`good` flavor is a worker role label; the worker uses omp's configured model. A director instruction is appended to the top-level session's system prompt: use available tools directly (including `read`, `edit`, and `bash`) when appropriate, delegate independent or large workstreams to workers via `vibe_*` tools, and verify results by reading files; `task` is a fallback when `vibe_*` tools are unavailable. Worker subagents get the prompt without the director instruction. The info bar shows `>> vibe mode`; the mode and worker processes reset on session switch/clear (`/new`, `/fork`, `/sessions`, `/clear`).
 
 ## Precise mode
 
 `/precise [on|off|task]`.
 
 omp 19.6.1 has no native precise/Jev classifier over RPC, so shigma-code loads the prompt-only extension `src/backend/precise-mode-extension.ts`: it appends a requirement for rigorous, verified answers and minimal changes to the system prompt; tools are not filtered or blocked. The info bar shows `>> precise mode`. The mode resets on session switch/clear.
+
+## Context and prompt trimming
+
+The `src/backend/harness-tuning-extension.ts` extension is loaded into every RPC session and trims avoidable model context:
+- appends a no-emoji instruction to the system prompt (`Do not use emojis or emoticons in your responses.`);
+- removes the MCP mount section (`o2ctl mcp mount|unmount|...`) from the `bash` description when the request has no active MCP tools; with MCP servers present the block stays;
+- removes long `(configured models: ... else ...; your model if none is usable)` fallback chains from the `task` description's `# Available Agents` list while preserving agent names, read-only/tools/descriptions and availability;
+- after each response (`agent_end`), drops already-delivered/ephemeral context for subsequent requests: subagent/background results (`async-result`, `async-notify`, `launch-completion`), IRC messages (`irc:incoming`, `irc:relay`, `irc:workpool`), stale `eval-state-context`, `mid-run-todo-nudge`, `todo-error-reminder` and `date-cwd-reminder`;
+- removes completed/dropped goals and completed/abandoned/cancelled todo items from `goal-mode-context`/`todo_context`: active goals and open todos stay, empty phases and fully closed todo blocks are dropped. The session history in the UI and JSONL is left intact; only what is sent to the model is filtered.
 
 ## Mode auto-switch
 

@@ -9,6 +9,11 @@ export type BackendEvent =
 	| { type: "assistant_end"; id: string; at: number }
 	| { type: "tool_call"; id: string; name: string; args: unknown }
 	| {
+			/** Валидная активность провайдера без отображаемого блока (стрим аргументов tool call). */
+			type: "stream_activity";
+			at: number;
+	  }
+	| {
 			type: "tool_result";
 			id: string;
 			ok: boolean;

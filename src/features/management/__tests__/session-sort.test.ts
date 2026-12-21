@@ -85,6 +85,33 @@ test("sessions: последний промпт большого файла чи
 	}
 });
 
+test("sessions: субагентские (task) сессии скрываются из списка", () => {
+	const root = mkdtempSync(join(tmpdir(), "shigma-sessions-subagents-"));
+	const bucket = join(root, "sessions", "--app--");
+	mkdirSync(bucket, { recursive: true });
+	const write = (file: string, id: string, header: Record<string, unknown>): void => {
+		const lines = [
+			JSON.stringify({ type: "session", id, cwd: "/app", timestamp: "2026-12-01T10:00:00.000Z", ...header }),
+			JSON.stringify({
+				type: "message",
+				timestamp: "2026-12-01T10:01:00.000Z",
+				message: { role: "user", content: [{ type: "text", text: id }] },
+			}),
+		];
+		writeFileSync(join(bucket, file), `${lines.join("\n")}\n`);
+	};
+	try {
+		write("root.jsonl", "root", {});
+		write("fork.jsonl", "fork", { parentSession: "root", forkTrigger: "fork" });
+		write("agent.jsonl", "agent", { parentSession: "root", forkTrigger: "task" });
+		const sessions = indexSessions({ sessionsRoot: join(root, "sessions"), cwd: "/app" });
+		assert.deepEqual(sessions.map((item) => item.id).sort(), ["fork", "root"]);
+		assert.equal(sessions.find((item) => item.id === "fork")?.forkTrigger, "fork");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test("sessions: continuation-копии одной сессии схлопываются в одну строку", () => {
 	const root = mkdtempSync(join(tmpdir(), "shigma-sessions-cont-"));
 	const bucket = join(root, "sessions", "--app--");

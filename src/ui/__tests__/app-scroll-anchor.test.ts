@@ -118,7 +118,7 @@ test("App: сворачивание раскрытой серии из сере�
 		app.scrollToBlock("group-50");
 		await renderOnce();
 		await renderOnce();
-		app.pageScroll("down", 15);
+		app.pageScroll("down", { lines: 15 });
 		await renderOnce();
 		await renderOnce();
 		app.setState(toggleTurnGroups(expanded));

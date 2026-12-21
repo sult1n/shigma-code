@@ -31,6 +31,8 @@ const KEY_SEQUENCES: Record<string, string> = {
 	right: "\x1b[C",
 	pageup: "\x1b[5~",
 	pagedown: "\x1b[6~",
+	"shift+pageup": "\x1b[5;2~",
+	"shift+pagedown": "\x1b[6;2~",
 	home: "\x1b[H",
 	end: "\x1b[F",
 	backspace: "\x7f",

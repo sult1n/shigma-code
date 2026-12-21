@@ -15,7 +15,7 @@
 - **Панели управления**: `/model`, `/thinking`, `/sessions`, `/tree`, `/mcp`, `/skills`, `/agents` (Agent Hub), `/settings`, `/theme`, `/logs`, `/prompts`.
 - **Agent Hub**: живой ростер субагентов, preview, просмотр транскрипта, steer и kill.
 - **Plan mode**: `/plan [on|off|task]`; на `omp >= 19.8.3` — нативный RPC plan mode с approval плана, на старых версиях — fallback-расширение с промпт-инструкцией; индикатор `>> plan mode` в инфобаре.
-- **Vibe mode**: `/vibe [on|off|task]` — режим директора: расширение регистрирует persistent worker tools `vibe_spawn`/`vibe_send`/`vibe_wait`/`vibe_kill`/`vibe_list` (headless `omp --mode rpc-ui` subprocess'ы) и добавляет их в активный набор при включении; prompt директора использует эти tools, `task` — fallback; flavor `fast`/`good` — роль-метка, воркер использует настроенную модель omp; индикатор `>> vibe mode` в инфобаре.
+- **Vibe mode**: `/vibe [on|off|task]` — режим директора: расширение регистрирует persistent worker tools `vibe_spawn`/`vibe_send`/`vibe_wait`/`vibe_kill`/`vibe_list` (headless `omp --mode rpc-ui` subprocess'ы) и добавляет их в активный набор при включении; prompt директора разрешает использовать доступные инструменты самому (включая `read`/`edit`/`bash`) и делегировать независимые или крупные потоки работы этим tools, `task` — fallback; flavor `fast`/`good` — роль-метка, воркер использует настроенную модель omp; индикатор `>> vibe mode` в инфобаре.
 - **Precise mode**: `/precise [on|off|task]` — prompt-only fallback с требованием точных, проверенных ответов (без Jev-классификатора в RPC 19.6.1); индикатор `>> precise mode` в инфобаре.
 - **Автопереключение режимов**: plan, vibe и precise взаимно исключаются — включение одного тихо выключает другой; goal по-прежнему блокирует vibe/precise с `Exit goal mode first.`
 - **Loop**: `/loop [count|duration] [--while|--until '<cmd>'] [prompt]` — локальная оркестрация повторных ходов с лимитами, shell-условиями, паузой при отмене текущего хода (`Shift+Esc`, или `Esc` при `cancelWithEsc: true`) и опциональной компакцией между итерациями; индикатор `>> loop`, `>> loop 2/10`, `>> loop paused`.
@@ -70,12 +70,12 @@ Usage: shigma [options]   (alias: shigma-code)
 | `Ctrl+C` | Копировать выделение → отменить ход → очистить ввод → выйти (по приоритету) |
 | `↑` / `↓` | История промптов (с сохранением черновика) |
 | `Ctrl+↑` / `Ctrl+↓` | Переход к предыдущему/следующему промпту |
-| `PageUp` / `PageDown` / `End` | Прокрутка ленты / возврат к низу |
+| `PageUp` / `PageDown` / `End` | Прокрутка ленты на полстраницы / возврат к низу; `Shift+PageUp`/`Shift+PageDown` — полная страница |
 | `Ctrl+F` | Поиск по транскрипту |
 | `Ctrl+T` | Скрыть/показать тело всех `Thinking` |
 | `Ctrl+O` | Раскрыть/свернуть все тулзы и серии шагов |
 | `Ctrl+H` | Свернуть/раскрыть серии шагов |
-| `Ctrl+D` | Раскрыть/свернуть dock с todos, субагентами и фоновыми джобами |
+| `Ctrl+D` | Раскрыть/свернуть dock с todos, субагентами и фоновыми джобами; `Esc` сворачивает раскрытую панель, `PageUp`/`PageDown` прокручивают её содержимое |
 | `Alt+P` | Пикер моделей |
 | `Alt+Shift+P` | Переключить plan mode |
 | `Alt+A` / `Ctrl+S` | Открыть Agent Hub |
@@ -91,7 +91,7 @@ Usage: shigma [options]   (alias: shigma-code)
 
 Динамический каталог `omp` (`available_commands_update`) добавляет команды скиллов и MCP-промптов. Команды, которых нет в локальном обработчике `shigma-code`, отправляются в `omp` как prompt, если они присутствуют в его каталоге.
 
-- **`/sessions`** — выбор сессии, переключение, fork, новая сессия, удаление (`d` + `y`), фильтр. По умолчанию показывает сессии всех проектов; `a` переключает на текущий проект, `r` — refresh.
+- **`/sessions`** — выбор сессии, переключение, fork, новая сессия, удаление (`d` + `y`), фильтр. По умолчанию показывает сессии всех проектов; `a` переключает на текущий проект, `r` — refresh. Сессии субагентов `task` скрываются; сессии persistent vibe-воркеров хранятся в отдельном `vibe-sessions` и в список не попадают.
 - **`/tree`** — дерево сессии: переход, summary, метки, поиск.
 - **`/mcp`** — просмотр и переключение серверов из `mcp.json`, перезапуск RPC-воркера.
 - **`/skills`** — `search`, `install`, `installed`, `update`, `uninstall`, `learned`, `forget` через `omp skill`.
@@ -127,13 +127,22 @@ Usage: shigma [options]   (alias: shigma-code)
 
 `/vibe [on|off|task]`.
 
-`omp` не отдаёт `/vibe` в RPC-режиме (это TUI-only режим), поэтому `shigma-code` подключает расширение `src/backend/vibe-mode-extension.ts`. При включении расширение регистрирует persistent worker tools `vibe_spawn`, `vibe_send`, `vibe_wait`, `vibe_kill`, `vibe_list` (воркеры — headless `omp --mode rpc-ui` subprocess'ы с JSONL RPC) и добавляет их в активный набор tools, не фильтруя и не блокируя существующие инструменты. Flavor `fast`/`good` — роль-метка воркера; воркер использует настроенную модель omp. В системный промпт top-level сессии добавляется инструкция директора: делегировать работу воркерам через `vibe_*` tools, проверять результат через `read`, не менять файлы самому и не запускать shell; `task` — fallback, если `vibe_*` tools недоступны. Воркеры-субагенты получают промпт без инструкции директора. В инфобаре появляется `>> vibe mode`; режим и worker-процессы сбрасываются при смене/очистке сессии (`/new`, `/fork`, `/sessions`, `/clear`).
+`omp` не отдаёт `/vibe` в RPC-режиме (это TUI-only режим), поэтому `shigma-code` подключает расширение `src/backend/vibe-mode-extension.ts`. При включении расширение регистрирует persistent worker tools `vibe_spawn`, `vibe_send`, `vibe_wait`, `vibe_kill`, `vibe_list` (воркеры — headless `omp --mode rpc-ui` subprocess'ы с JSONL RPC) и добавляет их в активный набор tools, не фильтруя и не блокируя существующие инструменты. Flavor `fast`/`good` — роль-метка воркера; воркер использует настроенную модель omp. В системный промпт top-level сессии добавляется инструкция директора: использовать доступные инструменты самому (включая `read`, `edit` и `bash`), когда это уместно, делегировать независимые или крупные потоки работы воркерам через `vibe_*` tools и проверять результат чтением файлов; `task` — fallback, если `vibe_*` tools недоступны. Воркеры-субагенты получают промпт без инструкции директора. В инфобаре появляется `>> vibe mode`; режим и worker-процессы сбрасываются при смене/очистке сессии (`/new`, `/fork`, `/sessions`, `/clear`).
 
 ## Precise mode
 
 `/precise [on|off|task]`.
 
 В RPC-режиме omp 19.6.1 нет нативного precise/Jev-классификатора, поэтому `shigma-code` подключает prompt-only расширение `src/backend/precise-mode-extension.ts`: в системный промпт добавляется требование точных проверенных ответов и минимальных изменений; инструменты не фильтруются и не блокируются. В инфобаре появляется `>> precise mode`. Режим сбрасывается при смене/очистке сессии.
+
+## Контекст и промпт
+
+Расширение `src/backend/harness-tuning-extension.ts` подключается ко всем RPC-сессиям и уменьшает лишний контекст модели:
+- в системный промпт добавляется запрет смайликов/эмодзи в ответах (`Do not use emojis or emoticons in your responses.`);
+- из описания `bash` убирается MCP-блок (`o2ctl mcp mount|unmount|...`), если в запросе нет активных MCP-tools; при наличии MCP-серверов блок остаётся;
+- из `# Available Agents` описания `task` убираются раздутые цепочки `(configured models: ... else ...; your model if none is usable)`, при этом имена агентов, read-only/инструменты/описания и доступность сохраняются;
+- после каждого ответа (`agent_end`) из контекста следующих запросов убираются уже доставленные/отработанные служебные сообщения: результаты субагентов и фоновых задач (`async-result`, `async-notify`, `launch-completion`), IRC (`irc:incoming`, `irc:relay`, `irc:workpool`), устаревшие `eval-state-context`, `mid-run-todo-nudge`, `todo-error-reminder` и `date-cwd-reminder`;
+- из `goal-mode-context`/`todo_context` удаляются завершённые/брошенные цели и пункты todo (`completed`, `abandoned`, `cancelled`): активная цель и открытые todo остаются, пустые фазы и целиком закрытые todo-блоки убираются. Сама история сессии в UI и JSONL не изменяется — фильтруется только то, что отправляется модели.
 
 ## Автопереключение режимов
 

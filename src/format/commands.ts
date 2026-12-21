@@ -6,7 +6,7 @@ type Builtin = { name: string; aliases?: string[]; description: string };
 const BUILTINS: readonly Builtin[] = [
 	{ name: "model", aliases: ["models", "switch"], description: "select model and thinking level (Alt+P)" },
 	{ name: "plan", description: "toggle plan mode (agent plans before executing)" },
-	{ name: "vibe", description: "toggle vibe mode (director delegates work to worker subagents)" },
+	{ name: "vibe", description: "toggle vibe mode (use tools directly or delegate work to worker subagents)" },
 	{ name: "precise", description: "toggle precise mode (rigorous, verified answers)" },
 	{ name: "loop", description: "repeat a prompt until a count, duration, or condition" },
 	{ name: "fresh", description: "reset provider stream state without clearing the transcript" },

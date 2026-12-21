@@ -33,6 +33,8 @@ export type SessionSummary = {
 	/** Полный(ее) первый промпт для split-preview, без дополнительного чтения файла. */
 	prompt?: string;
 	parentSession?: string;
+	/** Причина fork/дочерней сессии (`task` = субагент). */
+	forkTrigger?: string;
 	/** Сессия, которую продолжает этот файл (continuation, не fork). */
 	continuationOf?: string;
 	hasTitleSlot: boolean;
@@ -498,6 +500,7 @@ export function readSessionSummary(path: string, maxFileBytes = 4 * 1024 * 1024)
 		preview: previewOf(firstPrompt || firstAssistant || title || ""),
 		prompt: previewOf(firstPrompt || firstAssistant || title || "", 2000),
 		parentSession: typeof header.parentSession === "string" ? header.parentSession : undefined,
+		forkTrigger: typeof header.forkTrigger === "string" ? header.forkTrigger : undefined,
 		continuationOf: typeof header.continuationOf === "string" ? header.continuationOf : undefined,
 		hasTitleSlot,
 	};
@@ -606,7 +609,8 @@ export function indexSessions(options: SessionIndexOptions = {}): SessionSummary
 	const summaries: SessionSummary[] = [];
 	for (const file of files) {
 		const summary = readSessionSummary(file, options.maxFileBytes);
-		if (summary) summaries.push(summary);
+		// Субагентские (task) сессии не показываем в /sessions.
+		if (summary && summary.forkTrigger !== "task") summaries.push(summary);
 	}
 	const visible = options.collapseContinuations === false ? summaries : collapseContinuationFamilies(summaries, options.preferPath);
 	visible.sort((a, b) => {
