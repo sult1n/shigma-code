@@ -6,6 +6,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import {
+	DEFAULT_TERMINAL_TITLE_PRESET,
+	DEFAULT_TERMINAL_TITLE_SPEED,
+	normalizeTerminalTitlePreset,
+	normalizeTerminalTitleSpeed,
+	type TerminalTitlePresetId,
+} from "../../terminal/title.ts";
 
 export type CliOptions = {
 	/** -c, --continue */
@@ -137,6 +144,10 @@ export type ShigmaConfig = {
 	permissionMode?: PermissionMode;
 	/** Скорость анимаций: 1.00x = 50ms тик, 0.60x ≈ 83ms. */
 	animationSpeed: number;
+	/** Пресет заголовка терминала: 1..6 или id из terminal/title.ts. */
+	terminalTitlePreset: TerminalTitlePresetId;
+	/** Скорость анимации заголовка терминала: 0.25x..2.00x, по умолчанию 0.60x. */
+	terminalTitleSpeed: number;
 	hideThinking: boolean;
 	autoCollapseThinking: boolean;
 	copyOnSelect: boolean;
@@ -149,6 +160,8 @@ export type ShigmaConfig = {
 
 export const DEFAULT_CONFIG: ShigmaConfig = {
 	animationSpeed: 0.6,
+	terminalTitlePreset: DEFAULT_TERMINAL_TITLE_PRESET,
+	terminalTitleSpeed: DEFAULT_TERMINAL_TITLE_SPEED,
 	hideThinking: false,
 	autoCollapseThinking: true,
 	copyOnSelect: false,
@@ -196,6 +209,12 @@ function sanitize(raw: unknown): Partial<ShigmaConfig> {
 	if (typeof record.animationSpeed === "number" && Number.isFinite(record.animationSpeed)) {
 		const clamped = Math.max(0.2, Math.min(2, record.animationSpeed));
 		out.animationSpeed = Number(clamped.toFixed(2));
+	}
+	if (typeof record.terminalTitlePreset === "string" || typeof record.terminalTitlePreset === "number") {
+		out.terminalTitlePreset = normalizeTerminalTitlePreset(record.terminalTitlePreset);
+	}
+	if (typeof record.terminalTitleSpeed === "number" && Number.isFinite(record.terminalTitleSpeed)) {
+		out.terminalTitleSpeed = normalizeTerminalTitleSpeed(record.terminalTitleSpeed);
 	}
 	for (const key of ["hideThinking", "autoCollapseThinking", "copyOnSelect", "dockExpanded", "keepMenusOpen", "collapseLongTurns", "cancelWithEsc"] as const) {
 		if (typeof record[key] === "boolean") out[key] = record[key] as boolean;

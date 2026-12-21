@@ -105,7 +105,15 @@ import {
 	restartOnSameSession,
 } from "./features/resilience/index.ts";
 import { cleanupTerminal, configureTerminalCleanup } from "./terminal/cleanup.ts";
-import { createTerminalTitle, type TerminalTitleController } from "./terminal/title.ts";
+import {
+	createTerminalTitle,
+	findTerminalTitlePreset,
+	formatTerminalTitleSpeed,
+	normalizeTerminalTitlePreset,
+	normalizeTerminalTitleSpeed,
+	terminalTitlePresetLabel,
+	type TerminalTitleController,
+} from "./terminal/title.ts";
 import type { BackendEvent, UiState } from "./state/types.ts";
 
 const VERSION = "19.5.0";
@@ -344,15 +352,86 @@ async function main(): Promise<void> {
 	transportRef = transportProxy;
 
 	let state: UiState = { ...initialState(), collapseLongTurns: configStore.config.collapseLongTurns };
-	terminalTitleRef = createTerminalTitle({ env: process.env });
+	terminalTitleRef = createTerminalTitle({
+		env: process.env,
+		preset: configStore.config.terminalTitlePreset,
+		speed: configStore.config.terminalTitleSpeed,
+	});
+	let titleDoneUntil = 0;
+	let titleDoneElapsedSeconds: number | undefined;
+	let titleLastElapsedSeconds = 0;
 	const updateTerminalTitle = (): void => {
 		const title = terminalTitleRef;
 		if (!title) return;
 		const label = state.session.sessionName?.trim() || basename(state.session.cwd ?? backendCwd);
 		title.setLabel(label);
 		const disconnected = watchdogRef?.stateValue.status === "disconnected";
+		if (disconnected) {
+			title.setDetails({});
+			title.setState("error");
+			return;
+		}
 		const busy = isBusy() || state.session.isCompacting === true;
-		title.setState(disconnected ? "attention" : busy ? "working" : "idle");
+		const now = Date.now();
+		let elapsedSeconds: number | undefined;
+		if (generationActive && generationStartedAt > 0) {
+			titleLastElapsedSeconds = Math.max(0, Math.floor((now - generationStartedAt) / 1000));
+			elapsedSeconds = titleLastElapsedSeconds;
+		} else if (busy) {
+			elapsedSeconds = titleLastElapsedSeconds;
+		} else if (titleDoneUntil > now) {
+			elapsedSeconds = titleDoneElapsedSeconds;
+		}
+		let pendingAsk = false;
+		let pendingTool: string | undefined;
+		const blocks = flattenTurnGroups(state.blocks);
+		for (let index = blocks.length - 1; index >= 0; index -= 1) {
+			const block = blocks[index]!;
+			if (block.kind !== "tool" || block.status !== "pending") continue;
+			const name = block.name.toLowerCase();
+			if (name === "ask" || name === "ask_user_question" || block.id.startsWith("ask:")) {
+				pendingAsk = true;
+				break;
+			}
+			pendingTool ??= block.name;
+		}
+		if (pendingAsk) {
+			title.setDetails({ elapsedSeconds });
+			title.setState("ask");
+			return;
+		}
+		if (busy) {
+			const runningAgents = state.subagents.filter((agent) => agent.status === "running").length;
+			if (runningAgents > 0) {
+				title.setDetails({ agentCount: runningAgents, elapsedSeconds });
+				title.setState("agents");
+				return;
+			}
+			if (pendingTool) {
+				title.setDetails({ toolName: pendingTool, elapsedSeconds });
+				title.setState("tool");
+				return;
+			}
+			if (shellOnly) {
+				title.setDetails({ toolName: "bash", elapsedSeconds });
+				title.setState("tool");
+				return;
+			}
+			title.setDetails({ elapsedSeconds });
+			if (generationStreamKind === "assistant" || generationAction === "Generating") {
+				title.setState("generating");
+			} else {
+				title.setState("thinking");
+			}
+			return;
+		}
+		if (titleDoneUntil > now) {
+			title.setDetails({ elapsedSeconds });
+			title.setState("done");
+			return;
+		}
+		title.setDetails({ elapsedSeconds: undefined });
+		title.setState("idle");
 	};
 	// Реальная git-ветка рабочей директории: если не репозиторий — сегмента не будет.
 	let branch = readGitBranch(backendCwd);
@@ -497,6 +576,8 @@ async function main(): Promise<void> {
 			keepMenusOpen: configStore.config.keepMenusOpen,
 			collapseLongTurns: configStore.config.collapseLongTurns,
 			animationSpeed: configStore.config.animationSpeed,
+			terminalTitlePreset: configStore.config.terminalTitlePreset,
+			terminalTitleSpeed: configStore.config.terminalTitleSpeed,
 			cancelWithEsc: configStore.config.cancelWithEsc,
 		},
 		{
@@ -504,6 +585,8 @@ async function main(): Promise<void> {
 				keepMenusOpen: configStore.config.keepMenusOpen,
 				collapseLongTurns: configStore.config.collapseLongTurns,
 				animationSpeed: configStore.config.animationSpeed,
+				terminalTitlePreset: configStore.config.terminalTitlePreset,
+				terminalTitleSpeed: configStore.config.terminalTitleSpeed,
 				cancelWithEsc: configStore.config.cancelWithEsc,
 			}),
 			save: (value) => {
@@ -511,6 +594,8 @@ async function main(): Promise<void> {
 					keepMenusOpen: value.keepMenusOpen,
 					collapseLongTurns: value.collapseLongTurns,
 					animationSpeed: value.animationSpeed,
+					terminalTitlePreset: value.terminalTitlePreset,
+					terminalTitleSpeed: value.terminalTitleSpeed,
 					cancelWithEsc: value.cancelWithEsc,
 				});
 			},
@@ -520,11 +605,15 @@ async function main(): Promise<void> {
 	settings.subscribe((value, changed) => {
 		if ("animationSpeed" in changed) app.setAnimationSpeed(value.animationSpeed);
 		if ("cancelWithEsc" in changed) app.setCancelKeyHint(cancelKeyLabel().toLowerCase());
-		if (!("collapseLongTurns" in changed)) return;
-		state = { ...state, collapseLongTurns: value.collapseLongTurns };
-		state = value.collapseLongTurns ? collapseCompletedTurns(state) : expandTurnGroups(state);
-		syncSearch();
-		app.setState(state);
+		if ("terminalTitlePreset" in changed) terminalTitleRef?.setPreset(value.terminalTitlePreset);
+		if ("terminalTitleSpeed" in changed) terminalTitleRef?.setSpeed(value.terminalTitleSpeed);
+		if ("terminalTitlePreset" in changed || "terminalTitleSpeed" in changed) updateTerminalTitle();
+		if ("collapseLongTurns" in changed) {
+			state = { ...state, collapseLongTurns: value.collapseLongTurns };
+			state = value.collapseLongTurns ? collapseCompletedTurns(state) : expandTurnGroups(state);
+			syncSearch();
+			app.setState(state);
+		}
 	});
 
 	let reconnectMcp: (() => Promise<McpReconnectResult>) | undefined;
@@ -881,6 +970,7 @@ async function main(): Promise<void> {
 	}
 
 	function beginGeneration(action = "Thinking"): void {
+		titleDoneUntil = 0;
 		generationActive = true;
 		generationStartedAt = Date.now();
 		generationTokens = 0;
@@ -941,6 +1031,10 @@ async function main(): Promise<void> {
 	}
 
 	function endGeneration(): void {
+		if (generationActive && generationStartedAt > 0) {
+			titleDoneElapsedSeconds = Math.max(0, Math.floor((Date.now() - generationStartedAt) / 1000));
+			titleDoneUntil = Date.now() + 1200;
+		}
 		generationActive = false;
 		generationTokens = 0;
 		generationChars = 0;
@@ -1805,6 +1899,35 @@ async function main(): Promise<void> {
 					return;
 				}
 				applyThemeName(next);
+				return;
+			}
+			case "title": {
+				const raw = argument.trim();
+				const currentPreset = configStore.config.terminalTitlePreset;
+				const currentSpeed = configStore.config.terminalTitleSpeed;
+				if (!raw) {
+					app.setNotice(
+						`Title: ${terminalTitlePresetLabel(currentPreset)} · ${formatTerminalTitleSpeed(currentSpeed)} · usage: /title <1-6|id> [speed]`,
+					);
+					return;
+				}
+				const [presetArg, speedArg] = raw.split(/\s+/);
+				const preset = findTerminalTitlePreset(presetArg);
+				if (!preset) {
+					app.setNotice(`Unknown title preset ${presetArg}. Use 1-6 or omp|sparkle|wave|pulse|telemetry|geo`);
+					return;
+				}
+				let speed = currentSpeed;
+				if (speedArg !== undefined) {
+					const parsed = Number(speedArg.replace(/x$/i, ""));
+					if (!Number.isFinite(parsed)) {
+						app.setNotice("Usage: /title <1-6|id> [speed]");
+						return;
+					}
+					speed = normalizeTerminalTitleSpeed(parsed);
+				}
+				settings.set({ terminalTitlePreset: normalizeTerminalTitlePreset(preset.id), terminalTitleSpeed: speed });
+				app.setNotice(`Title preset: ${terminalTitlePresetLabel(preset.id)} · ${formatTerminalTitleSpeed(speed)}`);
 				return;
 			}
 			case "copy": {

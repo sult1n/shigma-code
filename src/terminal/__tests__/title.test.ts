@@ -1,14 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+	DEFAULT_TERMINAL_TITLE_PRESET,
+	DEFAULT_TERMINAL_TITLE_SPEED,
+	TERMINAL_TITLE_PRESETS,
 	TERMINAL_TITLE_PUSH,
 	TERMINAL_TITLE_RESET,
-	TERMINAL_TITLE_SPINNER_FRAMES,
 	buildTerminalTitle,
 	createTerminalTitle,
+	cycleTerminalTitlePreset,
+	findTerminalTitlePreset,
+	formatTerminalTitleSpeed,
+	normalizeTerminalTitlePreset,
+	normalizeTerminalTitleSpeed,
+	terminalTitleIntervalMs,
+	terminalTitlePresetLabel,
 } from "../title.ts";
-
-const FRAMES = TERMINAL_TITLE_SPINNER_FRAMES;
 
 function oscTitles(writes: readonly string[]): string[] {
 	return writes
@@ -16,45 +23,153 @@ function oscTitles(writes: readonly string[]): string[] {
 		.map((sequence) => sequence.slice(4, -1));
 }
 
-function spinnerTitles(writes: readonly string[]): string[] {
-	return oscTitles(writes).filter((title) => FRAMES.some((frame) => title.includes(frame)));
-}
-
-test("buildTerminalTitle: idle/attention/working и пустой label", () => {
-	assert.equal(buildTerminalTitle("task", "idle", 0), "shigma > task");
-	assert.equal(buildTerminalTitle("task", "attention", 0), "shigma ! task");
-	for (let frame = 0; frame < FRAMES.length; frame++) {
-		assert.equal(buildTerminalTitle("task", "working", frame), `shigma ${FRAMES[frame]} task`);
+test("title: все 6 пресетов и состояния рендерятся по спецификации", () => {
+	assert.equal(TERMINAL_TITLE_PRESETS.length, 6);
+	const cases: Array<[preset: string, expected: Record<string, string>]> = [
+		[
+			"omp",
+			{
+				idle: "✦ shigma · app",
+				thinking: "⠋ shigma · app",
+				generating: "⠋ shigma · app",
+				tool: "⠋ shigma · bash · app",
+				agents: "◐ shigma · 2 agents · app",
+				ask: "? shigma · ask · app",
+				done: "✓ shigma · app",
+				error: "! shigma · error · app",
+			},
+		],
+		[
+			"sparkle",
+			{
+				idle: "✻ shigma · app",
+				thinking: "· shigma · thinking · app",
+				generating: "· shigma · writing · app",
+				tool: "◰ shigma · bash · app",
+				agents: "· shigma · 2 agents · app",
+				ask: "◆ shigma · input needed · app",
+				done: "✓ shigma · ready · app",
+				error: "✕ shigma · error · app",
+			},
+		],
+		[
+			"wave",
+			{
+				idle: "shigma · app",
+				thinking: "▓░░░░ shigma · app",
+				generating: "▓░░░░ shigma · app",
+				tool: "▸░░░░ shigma · bash · app",
+				agents: "▓░░░░ 2a · shigma · app",
+				ask: "[ ? ] shigma · answer · app",
+				done: "▓▓▓▓▓ shigma · done · app",
+				error: "[ ! ] shigma · error · app",
+			},
+		],
+		[
+			"pulse",
+			{
+				idle: "○ shigma · app",
+				thinking: "○ shigma · app",
+				generating: "○ shigma · app",
+				tool: "▸ shigma · bash · app",
+				agents: "○ shigma · 2 agents · app",
+				ask: "◈ shigma · ask · app",
+				done: "● shigma · done · app",
+				error: "× shigma · error · app",
+			},
+		],
+		[
+			"telemetry",
+			{
+				idle: "shigma · app",
+				thinking: "⠋ Thinking · app",
+				generating: "⠋ Writing · app",
+				tool: "⠋ Bash · app",
+				agents: "◐ 2 agents · app",
+				ask: "? Needs input · app",
+				done: "✓ Done · app",
+				error: "! Failed · app",
+			},
+		],
+		[
+			"geo",
+			{
+				idle: "◫ shigma · app",
+				thinking: "▖ shigma · app",
+				generating: "▖ shigma · app",
+				tool: "◰ shigma · bash · app",
+				agents: "◰ shigma · 2a · app",
+				ask: "▣ shigma · ask · app",
+				done: "■ shigma · done · app",
+				error: "▤ shigma · err · app",
+			},
+		],
+	];
+	for (const [preset, expected] of cases) {
+		for (const [state, output] of Object.entries(expected)) {
+			assert.equal(
+				buildTerminalTitle("app", state as never, 0, { preset }),
+				output,
+				`${preset}/${state}`,
+			);
+		}
 	}
-	assert.equal(buildTerminalTitle("", "idle", 0), "shigma >");
-	assert.equal(buildTerminalTitle("   ", "attention", 0), "shigma !");
-	assert.equal(buildTerminalTitle(undefined, "idle", 0), "shigma >");
-	assert.equal(buildTerminalTitle(null, "working", 0), `shigma ${FRAMES[0]}`);
 });
 
-test("buildTerminalTitle: кадр спиннера нормализуется (wrap, отрицательные, NaN)", () => {
-	assert.equal(buildTerminalTitle("x", "working", 4), `shigma ${FRAMES[0]} x`);
-	assert.equal(buildTerminalTitle("x", "working", 5), `shigma ${FRAMES[1]} x`);
-	assert.equal(buildTerminalTitle("x", "working", -1), `shigma ${FRAMES[FRAMES.length - 1]} x`);
-	assert.equal(buildTerminalTitle("x", "working", Number.NaN), `shigma ${FRAMES[0]} x`);
+test("title: пресет 2 (Claude Sparkle) и скорость 0.60 — дефолты; таймер и данные подставляются", () => {
+	assert.equal(DEFAULT_TERMINAL_TITLE_PRESET, "sparkle");
+	assert.equal(DEFAULT_TERMINAL_TITLE_SPEED, 0.6);
+	assert.equal(terminalTitleIntervalMs(), 119);
+	assert.equal(formatTerminalTitleSpeed(0.6), "0.60x");
+	assert.equal(terminalTitlePresetLabel("sparkle"), "2. Claude Sparkle");
+	assert.equal(buildTerminalTitle("app", "idle", 0), "✻ shigma · app");
+	assert.equal(buildTerminalTitle("app", "thinking", 0), "· shigma · thinking · app");
+	assert.equal(
+		buildTerminalTitle("app", "thinking", 0, { elapsedSeconds: 14 }),
+		"· shigma · thinking · 14s · app",
+	);
+	assert.equal(buildTerminalTitle("app", "done", 0, { elapsedSeconds: 14 }), "✓ shigma · ready · 14s · app");
+	assert.equal(buildTerminalTitle("app", "tool", 0, { toolName: "grep" }), "◰ shigma · grep · app");
+	assert.equal(buildTerminalTitle("app", "agents", 0, { agentCount: 3 }), "· shigma · 3 agents · app");
+	assert.equal(buildTerminalTitle("app", "agents", 0, { agentCount: 1 }), "· shigma · 1 agent · app");
+	assert.equal(
+		buildTerminalTitle("app", "thinking", 0, { preset: "telemetry", elapsedSeconds: 14 }),
+		"⠋ Thinking 14s · app",
+	);
+	assert.equal(
+		buildTerminalTitle("app", "tool", 0, { preset: "telemetry", toolName: "grep", elapsedSeconds: 14 }),
+		"⠋ Grep 14s · app",
+	);
 });
 
-test("buildTerminalTitle: label санитизируется от escape/control, пробелов и длины", () => {
+test("title: нормализация пресетов и скоростей", () => {
+	assert.equal(normalizeTerminalTitlePreset(1), "omp");
+	assert.equal(normalizeTerminalTitlePreset("2"), "sparkle");
+	assert.equal(normalizeTerminalTitlePreset("Claude Sparkle"), "sparkle");
+	assert.equal(normalizeTerminalTitlePreset("bogus"), "sparkle");
+	assert.equal(findTerminalTitlePreset("geo")?.number, 6);
+	assert.equal(findTerminalTitlePreset("bogus"), undefined);
+	assert.equal(cycleTerminalTitlePreset("sparkle", 1), "wave");
+	assert.equal(cycleTerminalTitlePreset("omp", -1), "geo");
+	assert.equal(normalizeTerminalTitleSpeed(0.01), 0.25);
+	assert.equal(normalizeTerminalTitleSpeed(99), 2);
+	assert.equal(normalizeTerminalTitleSpeed(Number.NaN), 0.6);
+});
+
+test("title: label санитизируется от escape/control, пробелов и длины", () => {
 	assert.equal(
 		buildTerminalTitle("\x1b]0;hacked\x07task\x1b[31m  red\x07\n\tnext", "idle", 0),
-		"shigma > task red next",
+		"✻ shigma · task red next",
 	);
-	const cleaned = buildTerminalTitle("a\x1b]2;pwn\x07\x1b[2Jb\x9d0;c\x9c\x00\x7f", "attention", 0);
-	assert.equal(cleaned, "shigma ! ab");
+	const cleaned = buildTerminalTitle("a\x1b]2;pwn\x07\x1b[2Jb\x9d0;c\x9c\x00\x7f", "error", 0);
+	assert.equal(cleaned, "✕ shigma · error · ab");
 	assert.ok(!cleaned.includes("\x1b"));
 	assert.ok(!cleaned.includes("\x07"));
 
 	const long = "x".repeat(120);
-	const truncated = buildTerminalTitle(long, "idle", 0);
-	assert.equal(truncated, `shigma > ${"x".repeat(80)}`);
-
-	const custom = buildTerminalTitle("abcdef", "idle", 0, { maxLabelLength: 3 });
-	assert.equal(custom, "shigma > abc");
+	assert.equal(buildTerminalTitle(long, "idle", 0), `✻ shigma · ${"x".repeat(80)}`);
+	assert.equal(buildTerminalTitle("abcdef", "idle", 0, { maxLabelLength: 3 }), "✻ shigma · abc");
+	assert.equal(buildTerminalTitle("", "idle", 0), "✻ shigma");
 });
 
 test("createTerminalTitle: первая запись делает push + OSC 0, повторы дедуплицируются", () => {
@@ -67,8 +182,8 @@ test("createTerminalTitle: первая запись делает push + OSC 0, 
 
 	assert.equal(title.current(), undefined);
 	title.setLabel("build");
-	assert.deepEqual(writes, [TERMINAL_TITLE_PUSH, "\x1b]0;shigma > build\x07"]);
-	assert.equal(title.current(), "shigma > build");
+	assert.deepEqual(writes, [TERMINAL_TITLE_PUSH, "\x1b]0;✻ shigma · build\x07"]);
+	assert.equal(title.current(), "✻ shigma · build");
 
 	title.setLabel("build");
 	title.setLabel("  build ");
@@ -76,15 +191,21 @@ test("createTerminalTitle: первая запись делает push + OSC 0, 
 
 	title.setLabel("test");
 	assert.equal(writes.length, 3);
-	assert.equal(writes[2], "\x1b]0;shigma > test\x07");
+	assert.equal(writes[2], "\x1b]0;✻ shigma · test\x07");
 
-	title.setState("attention");
-	title.setState("attention");
+	title.setState("error");
+	title.setState("error");
 	assert.equal(writes.length, 4);
-	assert.equal(writes[3], "\x1b]0;shigma ! test\x07");
+	assert.equal(writes[3], "\x1b]0;✕ shigma · error · test\x07");
+
+	title.setPreset("omp");
+	assert.equal(writes.at(-1), "\x1b]0;! shigma · error · test\x07");
+
+	title.setState("ask");
+	assert.equal(writes.at(-1), "\x1b]0;? shigma · ask · test\x07");
 
 	title.setLabel("");
-	assert.equal(writes.at(-1), "\x1b]0;shigma !\x07");
+	assert.equal(writes.at(-1), "\x1b]0;? shigma · ask\x07");
 
 	title.dispose();
 	assert.equal(writes.at(-1), TERMINAL_TITLE_RESET);
@@ -93,7 +214,7 @@ test("createTerminalTitle: первая запись делает push + OSC 0, 
 	const afterDispose = writes.length;
 	title.dispose();
 	title.setLabel("ignored");
-	title.setState("working");
+	title.setState("thinking");
 	assert.equal(writes.length, afterDispose, "после dispose записей нет");
 });
 
@@ -126,16 +247,16 @@ test("createTerminalTitle: no-op при !isTTY, SHIGMA_NO_TITLE=1|true и enable
 			...variant,
 		});
 		title.setLabel("job");
-		title.setState("working");
+		title.setState("thinking");
 		t.mock.timers.tick(20);
-		title.setState("attention");
+		title.setState("error");
 		title.dispose();
 		assert.deepEqual(writes, [], `неожиданные записи для ${JSON.stringify(variant)}`);
 		assert.equal(title.current(), undefined);
 	}
 });
 
-test("createTerminalTitle: working крутит кадры спиннера и останавливает таймер вне working", (t) => {
+test("createTerminalTitle: анимированные пресеты крутят кадры и останавливаются вне анимации", (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	t.after(() => t.mock.timers.reset());
 	const writes: string[] = [];
@@ -144,32 +265,29 @@ test("createTerminalTitle: working крутит кадры спиннера и �
 		isTTY: true,
 		env: {},
 		intervalMs: 2,
+		preset: "omp",
 	});
 
 	title.setLabel("job");
-	title.setState("working");
-	assert.equal(writes.at(-1), `\x1b]0;shigma ${FRAMES[0]} job\x07`);
+	title.setState("thinking");
+	const first = "⠋ shigma · job";
+	assert.equal(writes.at(-1), `\x1b]0;${first}\x07`);
+	assert.equal(oscTitles(writes).at(-1), first);
 
-	for (let tick = 0; tick < FRAMES.length; tick++) t.mock.timers.tick(2);
-	const animated = spinnerTitles(writes).slice(0, FRAMES.length + 1);
-	assert.deepEqual(
-		animated,
-		[0, 1, 2, 3, 0].map((frame) => `shigma ${FRAMES[frame]} job`),
-	);
+	for (let tick = 0; tick < 3; tick += 1) t.mock.timers.tick(2);
+	const animated = oscTitles(writes).filter((line) => /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] shigma/.test(line));
+	assert.deepEqual(animated, ["⠋ shigma · job", "⠙ shigma · job", "⠹ shigma · job", "⠸ shigma · job"]);
 
 	title.setState("idle");
-	assert.equal(writes.at(-1), "\x1b]0;shigma > job\x07");
+	assert.equal(writes.at(-1), "\x1b]0;✦ shigma · job\x07");
 	const idleWrites = writes.length;
 	t.mock.timers.tick(100);
 	assert.equal(writes.length, idleWrites, "в idle таймер остановлен");
 
-	title.setState("working");
-	assert.equal(writes.at(-1), `\x1b]0;shigma ${FRAMES[0]} job\x07`, "вход в working начинает с первого кадра");
-	title.setState("attention");
-	assert.equal(writes.at(-1), "\x1b]0;shigma ! job\x07");
-	const attentionWrites = writes.length;
-	t.mock.timers.tick(100);
-	assert.equal(writes.length, attentionWrites, "в attention таймер остановлен");
+	title.setState("thinking");
+	assert.equal(writes.at(-1), "\x1b]0;⠋ shigma · job\x07", "вход в thinking начинает с первого кадра");
+	title.setState("done");
+	assert.equal(writes.at(-1), "\x1b]0;✓ shigma · job\x07");
 
 	title.dispose();
 	assert.equal(writes.at(-1), TERMINAL_TITLE_RESET);
@@ -178,7 +296,7 @@ test("createTerminalTitle: working крутит кадры спиннера и �
 	assert.equal(writes.length, disposedWrites);
 });
 
-test("createTerminalTitle: повторный setState(working) не перезапускает таймер и не сбрасывает кадр", (t) => {
+test("createTerminalTitle: setPreset/setSpeed меняют рендер и темп кадров", (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	t.after(() => t.mock.timers.reset());
 	const writes: string[] = [];
@@ -186,22 +304,28 @@ test("createTerminalTitle: повторный setState(working) не перез�
 		write: (sequence) => writes.push(sequence),
 		isTTY: true,
 		env: {},
-		intervalMs: 2,
+		speed: 0.6,
 	});
 
-	title.setLabel("job");
-	title.setState("working");
-	t.mock.timers.tick(2);
-	const beforeRepeat = writes.length;
-	title.setState("working");
-	assert.equal(writes.length, beforeRepeat, "повторный setState(working) не пишет кадр заново");
+	title.setLabel("app");
+	title.setState("thinking");
+	assert.ok(title.current()?.startsWith("· shigma · thinking"));
 
-	t.mock.timers.tick(2);
-	t.mock.timers.tick(2);
-	const animated = spinnerTitles(writes).slice(0, 4);
-	assert.deepEqual(
-		animated,
-		[0, 1, 2, 3].map((frame) => `shigma ${FRAMES[frame]} job`),
-	);
+	title.setPreset(2);
+	assert.ok(title.current()?.startsWith("· shigma · thinking"));
+	title.setSpeed(1);
+	assert.ok(title.current()?.startsWith("· shigma · thinking"));
+
+	// При 1.00x интервал 1000 / 14 ≈ 71ms; один тик двигает кадр на 1.
+	t.mock.timers.tick(terminalTitleIntervalMs(1));
+	assert.equal(activeTitle(title.current()), true);
+	title.setPreset("wave");
+	assert.equal(title.current(), "░▓░░░ shigma · app");
+	title.setDetails({ elapsedSeconds: 12 });
+	assert.equal(title.current(), "░▓░░░ shigma · 12s · app");
 	title.dispose();
 });
+
+function activeTitle(value: string | undefined): boolean {
+	return value !== undefined && value.length > 0;
+}

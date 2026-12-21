@@ -12,6 +12,12 @@ import {
 	type SettingsChange,
 } from "../services/settings-store.ts";
 import { formatAnimationSpeed, nextAnimationSpeed } from "../../../ui/animation.ts";
+import {
+	cycleTerminalTitlePreset,
+	formatTerminalTitleSpeed,
+	nextTerminalTitleSpeed,
+	terminalTitlePresetLabel,
+} from "../../../terminal/title.ts";
 import { ModalPicker } from "./modal-picker.ts";
 import type { Part } from "./styled.ts";
 
@@ -51,7 +57,14 @@ export class SettingsModal extends ModalPicker {
 		if (key.name === "left" || key.name === "right") {
 			const item = picker.selectedItem;
 			const row = SETTING_ROWS.find((setting) => setting.key === item?.id);
-			if (row?.kind === "theme" || row?.kind === "speed") void this.apply(item, key.name === "right" ? 1 : -1);
+			if (
+				row?.kind === "theme" ||
+				row?.kind === "speed" ||
+				row?.kind === "titlePreset" ||
+				row?.kind === "titleSpeed"
+			) {
+				void this.apply(item, key.name === "right" ? 1 : -1);
+			}
 			return true;
 		}
 		if ((key.name === "space" || key.sequence === " ") && picker.query === "") {
@@ -77,6 +90,18 @@ export class SettingsModal extends ModalPicker {
 			const next = nextAnimationSpeed(current.animationSpeed, direction);
 			this.update({ animationSpeed: next });
 			this.modalOptions.onNotice?.(`Animation speed: ${formatAnimationSpeed(next)}`);
+			return;
+		}
+		if (row.kind === "titlePreset") {
+			const next = cycleTerminalTitlePreset(current.terminalTitlePreset, direction);
+			this.update({ terminalTitlePreset: next });
+			this.modalOptions.onNotice?.(`Title preset: ${terminalTitlePresetLabel(next)}`);
+			return;
+		}
+		if (row.kind === "titleSpeed") {
+			const next = nextTerminalTitleSpeed(current.terminalTitleSpeed, direction);
+			this.update({ terminalTitleSpeed: next });
+			this.modalOptions.onNotice?.(`Title speed: ${formatTerminalTitleSpeed(next)}`);
 			return;
 		}
 		const key = row.key as keyof ManagementSettings;
@@ -121,9 +146,13 @@ function itemsFor(settings: ManagementSettings): PickerItem[] {
 		const badge =
 			row.kind === "speed"
 				? formatAnimationSpeed(Number(value))
-				: isBoolean
-					? value ? "on" : "off"
-					: String(value);
+				: row.kind === "titlePreset"
+					? terminalTitlePresetLabel(value)
+					: row.kind === "titleSpeed"
+						? formatTerminalTitleSpeed(Number(value))
+						: isBoolean
+							? value ? "on" : "off"
+							: String(value);
 		return {
 			id: row.key,
 			title: row.label,

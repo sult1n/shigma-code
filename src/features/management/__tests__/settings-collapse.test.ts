@@ -32,3 +32,11 @@ test("settings: Cancel generation with Esc по умолчанию off, наст
 	assert.equal(store.current.cancelWithEsc, false);
 	assert.equal(saved, false);
 });
+
+test("settings: Terminal title preset по умолчанию 2 (Claude Sparkle), скорость 0.60", () => {
+	assert.equal(DEFAULT_SETTINGS.terminalTitlePreset, "sparkle");
+	assert.equal(DEFAULT_SETTINGS.terminalTitleSpeed, 0.6);
+	const rows = SETTING_ROWS.map((row) => row.key);
+	assert.ok(rows.includes("terminalTitlePreset"));
+	assert.ok(rows.includes("terminalTitleSpeed"));
+});

@@ -5,11 +5,24 @@
  */
 import type { SettingRow } from "../types.ts";
 import { DEFAULT_ANIMATION_SPEED, formatAnimationSpeed, normalizeAnimationSpeed } from "../../../ui/animation.ts";
+import {
+	DEFAULT_TERMINAL_TITLE_PRESET,
+	DEFAULT_TERMINAL_TITLE_SPEED,
+	formatTerminalTitleSpeed,
+	normalizeTerminalTitlePreset,
+	normalizeTerminalTitleSpeed,
+	terminalTitlePresetLabel,
+	type TerminalTitlePresetId,
+} from "../../../terminal/title.ts";
 
 export type ManagementSettings = {
 	theme: string;
 	/** Скорость анимаций: 0.60x baseline, допустимо 0.20–2.00. */
 	animationSpeed: number;
+	/** Пресет заголовка терминала (по умолчанию 2 — Claude Sparkle). */
+	terminalTitlePreset: TerminalTitlePresetId;
+	/** Скорость анимации заголовка терминала (по умолчанию 0.60x). */
+	terminalTitleSpeed: number;
 	autoCompaction: boolean;
 	autoRetry: boolean;
 	/** Скрывать thinking-блоки в ленте (Ctrl+T). */
@@ -31,6 +44,8 @@ export type ManagementSettings = {
 export const DEFAULT_SETTINGS: ManagementSettings = {
 	theme: "claude-dark",
 	animationSpeed: DEFAULT_ANIMATION_SPEED,
+	terminalTitlePreset: DEFAULT_TERMINAL_TITLE_PRESET,
+	terminalTitleSpeed: DEFAULT_TERMINAL_TITLE_SPEED,
 	autoCompaction: true,
 	autoRetry: true,
 	hideThinking: false,
@@ -65,6 +80,8 @@ export class SettingsStore {
 		this.storage = storage;
 		this.value = { ...DEFAULT_SETTINGS, ...fromDisk, ...initial };
 		this.value.animationSpeed = normalizeAnimationSpeed(this.value.animationSpeed);
+		this.value.terminalTitlePreset = normalizeTerminalTitlePreset(this.value.terminalTitlePreset);
+		this.value.terminalTitleSpeed = normalizeTerminalTitleSpeed(this.value.terminalTitleSpeed);
 	}
 
 	get current(): ManagementSettings {
@@ -107,10 +124,12 @@ export const SETTING_ROWS: ReadonlyArray<{
 	key: keyof ManagementSettings;
 	label: string;
 	hint: string;
-	kind: "boolean" | "theme" | "speed";
+	kind: "boolean" | "theme" | "speed" | "titlePreset" | "titleSpeed";
 }> = [
 	{ key: "theme", label: "Theme", hint: "←/→ change theme", kind: "theme" },
 	{ key: "animationSpeed", label: "Animation speed", hint: "←/→ change speed", kind: "speed" },
+	{ key: "terminalTitlePreset", label: "Title preset", hint: "←/→ cycle 1–6 (default 2)", kind: "titlePreset" },
+	{ key: "terminalTitleSpeed", label: "Title speed", hint: "←/→ cycle speed (default 0.60x)", kind: "titleSpeed" },
 	{ key: "autoCompaction", label: "Auto-compaction", hint: "set_auto_compaction", kind: "boolean" },
 	{ key: "autoRetry", label: "Auto-retry", hint: "set_auto_retry", kind: "boolean" },
 	{ key: "keepMenusOpen", label: "Keep menus open", hint: "stay open after choosing", kind: "boolean" },
@@ -128,9 +147,13 @@ export function describeSettings(settings: ManagementSettings): SettingRow[] {
 			value:
 				row.kind === "speed"
 					? formatAnimationSpeed(Number(value))
-					: typeof value === "boolean"
-						? value ? "on" : "off"
-						: String(value),
+					: row.kind === "titlePreset"
+						? terminalTitlePresetLabel(value)
+						: row.kind === "titleSpeed"
+							? formatTerminalTitleSpeed(Number(value))
+							: typeof value === "boolean"
+								? value ? "on" : "off"
+								: String(value),
 			hint: row.hint,
 		};
 	});

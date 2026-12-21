@@ -33,6 +33,7 @@ export const BUILTIN_COMMANDS: readonly SlashCommandInfo[] = [
 	{ name: "export", source: "builtin", description: "export session to HTML" },
 	{ name: "name", source: "builtin", description: "rename session" },
 	{ name: "theme", source: "builtin", description: "switch theme" },
+	{ name: "title", source: "builtin", description: "terminal title preset and speed" },
 	{ name: "help", source: "builtin", description: "help" },
 	{ name: "quit", source: "builtin", aliases: ["q", "exit"], description: "quit" },
 ];

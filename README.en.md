@@ -12,7 +12,7 @@ It is not an `omp` fork: it is a standalone TypeScript/OpenTUI application that 
 - **Autocomplete**: `/` for built-in and dynamic `omp` commands (skills, MCP prompts), `@` for fuzzy file search honoring `.gitignore`.
 - **Navigation**: mouse wheel and `PageUp`/`PageDown` scrolling (half-page; `Shift` — full page), autoscroll pause, `Ctrl+F` transcript search, prompt jumps, `Esc+Esc` → `/prompts`.
 - **Startup**: a gradient intro animation of the mascot and `shigma code` right in the app header, like omp's welcome intro; `SHIGMA_NO_SPLASH=1` disables it.
-- **Terminal title**: `shigma > <session>` when idle, `shigma ⠙ <session>` with an animated spinner while working, `shigma ! <session>` on disconnect; the shell title is restored on exit; `SHIGMA_NO_TITLE=1` disables it.
+- **Terminal title**: 6 animated presets (`omp Classic`, `Claude Sparkle`, `Scanner Wave`, `Quiet Pulse`, `Rich Telemetry`, `Shigma Geometric`) with idle/thinking/writing/tool/agents/ask/done/error states, timer and folder. Default is preset 2 (`Claude Sparkle`) at `0.60x`; choose in `/settings` or `/title <1-6|id> [speed]`; the shell title is restored on exit; `SHIGMA_NO_TITLE=1` disables it.
 - **Selection and copy**: mouse drag selection, `Ctrl+C` copy to the host clipboard via OSC 52, `/copy` for the last answer; spaces at soft-wrap boundaries are preserved when copying.
 - **Management panels**: `/model`, `/thinking`, `/sessions`, `/tree`, `/mcp`, `/skills`, `/agents` (Agent Hub), `/settings`, `/theme`, `/logs`, `/prompts`.
 - **Agent Hub**: live subagent roster, preview, transcript viewer, steering, and kill.
@@ -89,7 +89,7 @@ In modal input windows (`InputModal`: `/goal`, `/tree` rename, extension input/e
 
 ## Slash commands and panels
 
-Built-in commands: `/model` (`/models`, `/switch`), `/thinking` (`/effort`), `/plan`, `/vibe`, `/precise`, `/loop`, `/fresh`, `/goal`, `/guided-goal`, `/btw`, `/sessions` (`/resume`), `/tree`, `/mcp`, `/skills`, `/agents` (`/subagents`), `/settings`, `/theme`, `/prompts` (`/rewind`), `/name`, `/new`, `/fork`, `/compact`, `/handoff`, `/export`, `/clear`, `/copy`, `/find`, `/logs`, `/help`, `/quit` (`/exit`).
+Built-in commands: `/model` (`/models`, `/switch`), `/thinking` (`/effort`), `/plan`, `/vibe`, `/precise`, `/loop`, `/fresh`, `/goal`, `/guided-goal`, `/btw`, `/sessions` (`/resume`), `/tree`, `/mcp`, `/skills`, `/agents` (`/subagents`), `/settings`, `/theme`, `/title`, `/prompts` (`/rewind`), `/name`, `/new`, `/fork`, `/compact`, `/handoff`, `/export`, `/clear`, `/copy`, `/find`, `/logs`, `/help`, `/quit` (`/exit`).
 
 The dynamic `omp` catalog (`available_commands_update`) adds skill and MCP-prompt commands. Commands not handled locally are forwarded to `omp` as prompts when present in that catalog.
 
@@ -98,7 +98,8 @@ The dynamic `omp` catalog (`available_commands_update`) adds skill and MCP-promp
 - **`/mcp`** — inspect and toggle servers from `mcp.json`, restart the RPC worker.
 - **`/skills`** — `search`, `install`, `installed`, `update`, `uninstall`, `learned`, `forget` via `omp skill`.
 - **`/models`** — model and reasoning-level picker; add (`a`) custom models to `models.yml` (provider, id, endpoint, key/env, context window, reasoning).
-- **`/settings`** — theme, animation speed, auto-compaction/retry, `keepMenusOpen`, long-turn collapsing, abort-generation key (`Shift+Esc` by default), and other local settings.
+- **`/settings`** — theme, animation speed, terminal title preset and speed, auto-compaction/retry, `keepMenusOpen`, long-turn collapsing, abort-generation key (`Shift+Esc` by default), and other local settings.
+- **`/title`** — terminal title preset and speed: `/title <1-6|id> [speed]`; with no argument shows the current preset.
 - **`/prompts`** — user prompts list; `Enter` jumps, `R` rewinds via `navigate_tree` and restores text to the composer.
 - **`/goal`** — session goal mode via RPC `goal`: `/goal <objective>`, `/goal set <objective>`, `/goal show`, `/goal pause`, `/goal resume`, `/goal drop`. With no argument it opens the active/paused goal menu or prompts for an objective. The info bar shows `Goal` with token usage.
 - **`/guided-goal`** — in-chat interview before creating a goal: the agent probes 5 fields (binary success criteria, verification method, attempt cap, scope boundaries, stop/escalation conditions), then calls the hidden `goal` tool with `op: "create"`. The argument is a rough objective.

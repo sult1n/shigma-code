@@ -59,6 +59,8 @@ test("config: отсутствие файла → defaults", () => {
 	};
 	const loaded = loadConfig("/tmp/config.json", io);
 	assert.deepEqual(loaded.config, DEFAULT_CONFIG);
+	assert.equal(loaded.config.terminalTitlePreset, "sparkle");
+	assert.equal(loaded.config.terminalTitleSpeed, 0.6);
 	assert.equal(loaded.exists, false);
 });
 
@@ -84,6 +86,8 @@ test("config: валидные поля применяются, мусор иг�
 				dockExpanded: true,
 				collapseLongTurns: false,
 				cancelWithEsc: true,
+				terminalTitlePreset: "4",
+				terminalTitleSpeed: 1.25,
 				bogus: 1,
 			}),
 		writeFile: () => undefined,
@@ -97,6 +101,8 @@ test("config: валидные поля применяются, мусор иг�
 	assert.equal(loaded.config.dockExpanded, true);
 	assert.equal(loaded.config.collapseLongTurns, false);
 	assert.equal(loaded.config.cancelWithEsc, true);
+	assert.equal(loaded.config.terminalTitlePreset, "pulse");
+	assert.equal(loaded.config.terminalTitleSpeed, 1.25);
 });
 
 test("config: read-only/ошибка записи → warning, приложение живо", () => {

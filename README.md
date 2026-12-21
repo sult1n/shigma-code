@@ -12,7 +12,7 @@
 - **Автодополнение**: `/` — встроенные и динамические команды `omp` (скиллы, MCP-промпты), `@` — fuzzy-поиск файлов с учётом `.gitignore`.
 - **Навигация**: прокрутка колесом и `PageUp`/`PageDown` (полстраницы; `Shift` — полная страница), пауза автопрокрутки, поиск `Ctrl+F`, переходы между промптами, `Esc+Esc` → `/prompts`.
 - **Запуск**: стартовая градиентная анимация маскота и `shigma code` прямо в заголовке приложения, как welcome-intro в omp; отключается `SHIGMA_NO_SPLASH=1`.
-- **Заголовок терминала**: `shigma > <сессия>` в ожидании, `shigma ⠙ <сессия>` с анимированным спиннером во время работы, `shigma ! <сессия>` при обрыве; при выходе заголовок шелла восстанавливается; отключается `SHIGMA_NO_TITLE=1`.
+- **Заголовок терминала**: 6 анимированных пресетов (`omp Classic`, `Claude Sparkle`, `Scanner Wave`, `Quiet Pulse`, `Rich Telemetry`, `Shigma Geometric`) с состояниями idle/thinking/writing/tool/agents/ask/done/error, таймером и папкой. По умолчанию пресет 2 (`Claude Sparkle`) со скоростью `0.60x`; выбор в `/settings` или `/title <1-6|id> [speed]`; при выходе заголовок шелла восстанавливается; отключается `SHIGMA_NO_TITLE=1`.
 - **Выделение и копирование**: drag-выделение мышью, `Ctrl+C` в буфер через OSC 52, `/copy` последнего ответа; пробелы на границах мягкого переноса сохраняются при копировании.
 - **Панели управления**: `/model`, `/thinking`, `/sessions`, `/tree`, `/mcp`, `/skills`, `/agents` (Agent Hub), `/settings`, `/theme`, `/logs`, `/prompts`.
 - **Agent Hub**: живой ростер субагентов, preview, просмотр транскрипта, steer и kill.
@@ -89,7 +89,7 @@ Usage: shigma [options]   (alias: shigma-code)
 
 ## Слэш-команды и панели
 
-Встроенные команды: `/model` (`/models`, `/switch`), `/thinking` (`/effort`), `/plan`, `/vibe`, `/precise`, `/loop`, `/fresh`, `/goal`, `/guided-goal`, `/btw`, `/sessions` (`/resume`), `/tree`, `/mcp`, `/skills`, `/agents` (`/subagents`), `/settings`, `/theme`, `/prompts` (`/rewind`), `/name`, `/new`, `/fork`, `/compact`, `/handoff`, `/export`, `/clear`, `/copy`, `/find`, `/logs`, `/help`, `/quit` (`/exit`).
+Встроенные команды: `/model` (`/models`, `/switch`), `/thinking` (`/effort`), `/plan`, `/vibe`, `/precise`, `/loop`, `/fresh`, `/goal`, `/guided-goal`, `/btw`, `/sessions` (`/resume`), `/tree`, `/mcp`, `/skills`, `/agents` (`/subagents`), `/settings`, `/theme`, `/title`, `/prompts` (`/rewind`), `/name`, `/new`, `/fork`, `/compact`, `/handoff`, `/export`, `/clear`, `/copy`, `/find`, `/logs`, `/help`, `/quit` (`/exit`).
 
 Динамический каталог `omp` (`available_commands_update`) добавляет команды скиллов и MCP-промптов. Команды, которых нет в локальном обработчике `shigma-code`, отправляются в `omp` как prompt, если они присутствуют в его каталоге.
 
@@ -98,7 +98,8 @@ Usage: shigma [options]   (alias: shigma-code)
 - **`/mcp`** — просмотр и переключение серверов из `mcp.json`, перезапуск RPC-воркера.
 - **`/skills`** — `search`, `install`, `installed`, `update`, `uninstall`, `learned`, `forget` через `omp skill`.
 - **`/models`** — выбор модели и уровня reasoning; добавление (`a`) пользовательских моделей в `models.yml` (provider, id, endpoint, key/env, context window, reasoning).
-- **`/settings`** — тема, скорость анимаций, auto-compaction/retry, `keepMenusOpen`, сворачивание длинных ходов, клавиша отмены генерации (`Shift+Esc` по умолчанию) и другие локальные настройки.
+- **`/settings`** — тема, скорость анимаций, пресет и скорость заголовка терминала, auto-compaction/retry, `keepMenusOpen`, сворачивание длинных ходов, клавиша отмены генерации (`Shift+Esc` по умолчанию) и другие локальные настройки.
+- **`/title`** — пресет заголовка терминала и скорость: `/title <1-6|id> [speed]`; без аргументов показывает текущий пресет.
 - **`/prompts`** — список пользовательских промптов; `Enter` — переход, `R` — откат через `navigate_tree` с возвратом текста в инпут.
 - **`/goal`** — цель сессии через RPC `goal`: `/goal <objective>`, `/goal set <objective>`, `/goal show`, `/goal pause`, `/goal resume`, `/goal drop`. Без аргумента открывает меню активной/приостановленной цели или запрашивает objective. В инфобаре показывается `Goal` с расходом токенов.
 - **`/guided-goal`** — интервью в чате перед созданием цели: агент задаёт вопросы по 5 полям (бинарные критерии успеха, метод проверки, лимит попыток, границы scope, условия остановки/эскалации), затем сам вызывает скрытый tool `goal` с `op: "create"`. Аргумент — черновая цель.
