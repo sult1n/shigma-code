@@ -198,3 +198,123 @@ test("assistant: narrow footer keeps tok/s and context without clipping", () => 
 		assert.ok(displayWidth(line.text) <= width, `footer line is clipped (${displayWidth(line.text)} > ${width}):\n${line.text}`);
 	}
 });
+
+test("transcript: между user/thinking/tool/assistant ровно один spacer (collapsed и expanded)", () => {
+	const blocks: Block[] = [
+		{ kind: "user", id: "u1", text: "question" },
+		{ kind: "thinking", id: "th", text: "reasoning", startedAt: 0, endedAt: 1000, expanded: false },
+		{
+			kind: "tool",
+			id: "t1",
+			name: "read",
+			args: { path: "/a" },
+			status: "ok",
+			output: "line",
+			expanded: false,
+		},
+		{
+			kind: "assistant",
+			id: "a1",
+			text: "Держи:\n\n> Лучший код\n\nА если серьёзно: текст",
+			startedAt: 0,
+		},
+	];
+
+	const assertGaps = (lines: readonly ViewLine[]) => {
+		assertNoDoubleSpacers(lines);
+		const content = lines
+			.map((line, index) => ({ line, index }))
+			.filter((entry) => entry.line.kind !== "spacer");
+		for (let index = 1; index < content.length; index += 1) {
+			const previous = content[index - 1]!;
+			const current = content[index]!;
+			if (!previous.line.blockId || !current.line.blockId || previous.line.blockId === current.line.blockId) continue;
+			assert.equal(
+				current.index - previous.index - 1,
+				1,
+				`one blank between ${previous.line.blockId} and ${current.line.blockId}:\n${lines.map((line) => line.text).join("\n")}`,
+			);
+		}
+	};
+
+	const collapsed = buildTranscriptLines(state(blocks), colors, 80);
+	assertGaps(collapsed);
+	const body = collapsed.filter((line) => line.kind === "thinking" && line.text.includes("Thinking"));
+	assert.equal(body.length, 1);
+	const answer = collapsed.find((line) => line.text === "● Держи:");
+	assert.ok(answer, collapsed.map((line) => line.text).join("\n"));
+	assert.equal(answer!.gutter, 2);
+	const quote = collapsed.find((line) => line.text === "  > Лучший код");
+	assert.ok(quote, collapsed.map((line) => line.text).join("\n"));
+	const paragraph = collapsed.find((line) => line.text === "  А если серьёзно: текст");
+	assert.equal(paragraph?.gutter, 2);
+
+	const expanded = buildTranscriptLines(
+		state(blocks.map((block) => (block.kind === "thinking" ? { ...block, expanded: true } : block))),
+		colors,
+		80,
+	);
+	assertGaps(expanded);
+	const reasoning = expanded.find((line) => line.text === "  │ reasoning");
+	assert.ok(reasoning, expanded.map((line) => line.text).join("\n"));
+	assert.equal(reasoning!.gutter, 4);
+});
+
+test("notice info отделяется от соседних блоков одним spacer", () => {
+	const lines = buildTranscriptLines(
+		state([
+			assistant("a1", "first"),
+			{ kind: "notice", id: "n1", level: "info", text: "note" },
+			assistant("a2", "second"),
+		]),
+		colors,
+		80,
+	);
+	const notice = lines.findIndex((line) => line.kind === "notice");
+	assert.ok(notice > 0, lines.map((line) => line.text).join("\n"));
+	assert.equal(lines[notice - 1]?.kind, "spacer");
+	assert.equal(lines[notice + 1]?.kind, "spacer");
+	assertNoDoubleSpacers(lines);
+});
+
+test("activity и error notice: маркер только на первой строке, перенос с отступом 2", () => {
+	const activity = buildTranscriptLines(
+		state([
+			{
+				kind: "activity",
+				id: "activity-jobs",
+				label: "Background bash",
+				detail: "(very long command with many arguments that must wrap across lines)",
+				tone: "running",
+			},
+		]),
+		colors,
+		48,
+	).filter((line) => line.kind === "activity");
+	assert.ok(activity.length > 1, activity.map((line) => line.text).join("\n"));
+	assert.ok(activity[0]?.text.startsWith("● "), activity[0]?.text);
+	for (const line of activity.slice(1)) {
+		assert.ok(line.text.startsWith("  "), line.text);
+		assert.ok(!line.text.startsWith("●"), line.text);
+		assert.equal(line.gutter, 2);
+	}
+
+	const errors = buildTranscriptLines(
+		state([
+			{
+				kind: "notice",
+				id: "n1",
+				level: "error",
+				text: "Error: something very long that should wrap around the narrow transcript width nicely",
+			},
+		]),
+		colors,
+		48,
+	).filter((line) => line.kind === "notice");
+	assert.ok(errors.length > 1, errors.map((line) => line.text).join("\n"));
+	assert.ok(errors[0]?.text.startsWith("● "), errors[0]?.text);
+	for (const line of errors.slice(1)) {
+		assert.ok(line.text.startsWith("  "), line.text);
+		assert.ok(!line.text.startsWith("●"), line.text);
+	}
+});

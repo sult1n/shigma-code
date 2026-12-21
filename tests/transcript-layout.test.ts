@@ -165,3 +165,61 @@ test("ask cancel by Esc still produces exactly one Asked row", { timeout: 90_000
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("Thinking → assistant: ровно один отступ до/после Ctrl+T", { timeout: 60_000 }, async () => {
+	const app = startPty({
+		cols: 100,
+		rows: 34,
+		cwd: CWD,
+		delayScale: 0.1,
+		extraEnv: { SHIGMA_MOCK_THINKING_REPLY: "1" },
+	});
+	const blank = (line: string | undefined) => (line ?? "").replace(/[▀▄█]/g, "").trim() === "";
+	const rows = (screen: readonly string[]) => {
+		const prompt = Math.max(0, screen.findIndex((line) => line.includes("> скажи прикольно")));
+		const header = screen.findIndex((line, index) => index > prompt && line.includes("Thinking ·"));
+		const answer = screen.findIndex((line) => line.includes("● Держи"));
+		const quote = screen.findIndex((line) => line.includes("> Лучший код"));
+		const paragraph = screen.findIndex((line) => line.includes("А если серьёзно"));
+		const footer = screen.findIndex(
+			(line, index) => index > (paragraph >= 0 ? paragraph : prompt) && line.includes("└ shigma code"),
+		);
+		return { header, answer, quote, paragraph, footer };
+	};
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("скажи прикольно");
+		await app.key("enter");
+		await app.waitForText("А если серьёзно", 10_000);
+		await app.waitForText("context", 5_000);
+		await app.key("end");
+		await sleep(120);
+
+		let screen = await app.lines();
+		let spot = rows(screen);
+		assert.ok(spot.header >= 0 && spot.answer > spot.header, screen.join("\n"));
+		assert.equal(spot.answer, spot.header + 2, `collapsed Thinking → answer needs one blank:\n${screen.join("\n")}`);
+		assert.ok(blank(screen[spot.header + 1]), `Thinking → answer needs a blank row:\n${screen.join("\n")}`);
+		assert.equal(spot.quote, spot.answer + 2, `answer → blockquote needs one blank:\n${screen.join("\n")}`);
+		assert.equal(spot.paragraph, spot.footer - 1, `footer adjoins the answer:\n${screen.join("\n")}`);
+		assert.ok(blank(screen[spot.paragraph - 1]), `blockquote → paragraph needs one blank:\n${screen.join("\n")}`);
+
+		await app.key("ctrl+t");
+		await sleep(250);
+		screen = await app.lines();
+		spot = rows(screen);
+		const body = screen.findIndex((line) => line.includes("│") && line.includes("short joke"));
+		assert.ok(body > spot.header, `expanded Thinking body is missing:\n${screen.join("\n")}`);
+		assert.equal(spot.answer, body + 2, `expanded Thinking → answer needs one blank:\n${screen.join("\n")}`);
+		assert.ok(blank(screen[body + 1]), `expanded Thinking → answer needs a blank row:\n${screen.join("\n")}`);
+
+		await app.key("ctrl+t");
+		await sleep(250);
+		screen = await app.lines();
+		spot = rows(screen);
+		assert.ok(!screen.some((line) => line.includes("short joke")), `Thinking collapsed again:\n${screen.join("\n")}`);
+		assert.equal(spot.answer, spot.header + 2, `collapsed Thinking → answer keeps one blank:\n${screen.join("\n")}`);
+	} finally {
+		await app.close();
+	}
+});

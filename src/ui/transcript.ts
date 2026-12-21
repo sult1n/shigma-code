@@ -358,11 +358,14 @@ function addWrapped(
 		continuationIndent?: number;
 		/** Постоянный префикс (например, `  │ `) на каждой строке. */
 		prefix?: readonly LinePart[];
+		/** Префикс строк-продолжений; по умолчанию совпадает с `prefix`. */
+		continuationPrefix?: readonly LinePart[];
 	},
 ): void {
 	const text = parts.map((part) => part.text).join("");
 	const prefixText = options.prefix?.map((part) => part.text).join("") ?? "";
-	const prefixWidth = prefixText.length;
+	const continuationPrefixText = options.continuationPrefix?.map((part) => part.text).join("") ?? prefixText;
+	const prefixWidth = Math.max(prefixText.length, continuationPrefixText.length);
 	// Сначала переносим по словам (пунктуация остаётся приклеенной к слову),
 	// затем рисуем сегменты как есть: OpenTUI не должен переносить их повторно.
 	const segments = wrapWordSegments(text, Math.max(1, options.width - prefixWidth));
@@ -371,10 +374,13 @@ function addWrapped(
 		const segmentParts = clipParts(parts, segment.start, segment.end);
 		const separator = isContinuation && index > 0 ? text.slice(segments[index - 1]!.end, segment.start) : "";
 		if (options.prefix) {
+			const linePrefix =
+				isContinuation && options.continuationPrefix ? options.continuationPrefix : options.prefix;
+			const linePrefixText = linePrefix.map((part) => part.text).join("");
 			target.push({
-				parts: [...options.prefix, ...segmentParts],
-				text: `${prefixText}${segment.text}`,
-				gutter: prefixWidth,
+				parts: [...linePrefix, ...segmentParts],
+				text: `${linePrefixText}${segment.text}`,
+				gutter: linePrefixText.length,
 				selectable: options.selectable ?? true,
 				softWrap: isContinuation,
 				...(separator ? { softWrapSeparator: separator } : {}),
@@ -885,8 +891,6 @@ export type TranscriptFlags = {
 	hasTodoTool?: boolean;
 	/** Есть живой activity-блок Task — сырой `task`-тул не рисуем. */
 	hasTaskActivity?: boolean;
-	/** Предыдущий блок — ответ с футером (`app` строит блоки по одному). */
-	afterAssistantFooter?: boolean;
 	/** Инкрементальный Markdown-рендер активного assistant-блока. */
 	renderMarkdown?: (block: AssistantBlock, text: string, colors: ThemeColors) => LinePart[][];
 	/** Текущий кадр звёздочки активного Thinking. */
@@ -975,7 +979,7 @@ export function buildTranscriptLines(
 			case "user": {
 				// Футер хода уже визуально отделяет следующий user-turn:
 				// не добавляем вторую пустую строку перед серой плашкой.
-				if (!previousHadFooter && !flags.afterAssistantFooter) pushSpacer(lines);
+				if (!previousHadFooter) pushSpacer(lines);
 				const bodyWidth = Math.max(1, textWidth - 4);
 				const highlighted = flags.highlightUserId === block.id;
 				const lineBg = highlighted ? mixHex(colors.userBg, colors.accent, 0.18) : colors.userBg;
@@ -1161,17 +1165,19 @@ export function buildTranscriptLines(
 					blockId: block.id,
 					kind: "activity",
 					prefix: [{ text: "● ", fg: dot }],
+					continuationPrefix: [{ text: "  ", fg: dot }],
 				});
 				break;
 			}
 			case "notice": {
+				pushSpacer(lines);
 				if (block.level === "error") {
-					pushSpacer(lines);
 					addWrapped(lines, textParts(block.text, colors.warn), {
 						width: textWidth,
 						blockId: block.id,
 						kind: "notice",
 						prefix: [{ text: "● ", fg: colors.warn }],
+						continuationPrefix: [{ text: "  ", fg: colors.warn }],
 					});
 					break;
 				}

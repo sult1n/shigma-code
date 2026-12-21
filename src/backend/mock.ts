@@ -762,6 +762,65 @@ function tokenSyncScript(): Step[] {
 	return steps;
 }
 
+/** Короткий ответ: Thinking → assistant с blockquote (проверка отступов). */
+function thinkingReplyScript(): Step[] {
+	const raw = Number(process.env.SHIGMA_MOCK_DELAY_SCALE ?? 1);
+	const scale = Number.isFinite(raw) && raw >= 0 ? raw : 1;
+	const at = (ms: number) => Math.round(ms * scale);
+	const base = Date.now();
+	return [
+		{
+			delay: 0,
+			event: {
+				type: "state_update",
+				state: {
+					model: "deepseek/deepseek-v4.1-flash-1017-free",
+					thinkingLevel: "high",
+					contextUsed: 1200,
+					contextWindow: 128_000,
+					mcpServers: 0,
+				},
+			},
+		},
+		{ delay: at(20), event: { type: "thinking_start", id: "reply-th", at: base } },
+		{
+			delay: at(30),
+			event: {
+				type: "thinking_delta",
+				id: "reply-th",
+				at: base,
+				delta: "The user wants a short joke. Reply with two quote lines and a punchline.",
+			},
+		},
+		{ delay: at(120), event: { type: "thinking_end", id: "reply-th", at: base + 100 } },
+		{ delay: at(150), event: { type: "assistant_start", id: "reply-a", at: base + 140 } },
+		{
+			delay: at(180),
+			event: {
+				type: "assistant_text",
+				id: "reply-a",
+				delta: "Держи:\n\n> Лучший код — тот, который ты не написал.\n> Второй по силе — тот, который написал другой человек, и ты его понял.\n\nА если серьёзно: это просто шутка.",
+			},
+		},
+		{ delay: at(240), event: { type: "assistant_end", id: "reply-a", at: base + 230 } },
+		{
+			delay: at(260),
+			event: {
+				type: "turn_metrics",
+				assistantId: "reply-a",
+				agent: "shigma code",
+				mode: "build",
+				model: "deepseek/deepseek-v4.1-flash-1017-free",
+				durationMs: 5000,
+				streamMs: 1000,
+				outputTokens: 80,
+				contextUsed: 1200,
+				contextLimit: 128_000,
+			},
+		},
+	];
+}
+
 function script(): Step[] {
 	const longThinking = process.env.SHIGMA_MOCK_LONG_THINKING === "1" ? LONG_THINKING_TEXT : undefined;
 	let t = 0;
@@ -969,21 +1028,23 @@ export class MockBackend implements Backend {
 				? retryFailureScript()
 				: process.env.SHIGMA_MOCK_STEPS === "1" && text.trim()
 					? stepsScript()
-					: process.env.SHIGMA_MOCK_LONG_TURN === "1" && text.trim()
-						? longTurnScript()
-					: process.env.SHIGMA_MOCK_STALL === "1" && text.trim()
-						? stallScript()
-						: process.env.SHIGMA_MOCK_TOKEN_SYNC === "1" && text.trim()
-							? tokenSyncScript()
-						: process.env.SHIGMA_MOCK_STALL_TOOL === "1" && text.trim()
-							? stallToolScript()
-							: process.env.SHIGMA_MOCK_STALL_WAIT === "1" && text.trim()
-								? stallWaitScript()
-					: process.env.SHIGMA_MOCK_TODO_TASK === "1"
-						? todoTaskScript()
-						: process.env.SHIGMA_MOCK_ACTIVITY === "1" && text.trim()
-							? activityScript()
-							: script();
+					: process.env.SHIGMA_MOCK_THINKING_REPLY === "1" && text.trim()
+						? thinkingReplyScript()
+						: process.env.SHIGMA_MOCK_LONG_TURN === "1" && text.trim()
+							? longTurnScript()
+							: process.env.SHIGMA_MOCK_STALL === "1" && text.trim()
+								? stallScript()
+								: process.env.SHIGMA_MOCK_TOKEN_SYNC === "1" && text.trim()
+									? tokenSyncScript()
+									: process.env.SHIGMA_MOCK_STALL_TOOL === "1" && text.trim()
+										? stallToolScript()
+										: process.env.SHIGMA_MOCK_STALL_WAIT === "1" && text.trim()
+											? stallWaitScript()
+											: process.env.SHIGMA_MOCK_TODO_TASK === "1"
+												? todoTaskScript()
+												: process.env.SHIGMA_MOCK_ACTIVITY === "1" && text.trim()
+													? activityScript()
+													: script();
 		if (text.trim() && steps[0]) {
 			steps[0] = { delay: 0, event: { type: "user_message", id: `u${++this.turnCounter}`, text: text.trim() } };
 			// Startup-демо (`sendPrompt("")`) не считается активным ходом:

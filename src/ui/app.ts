@@ -1210,7 +1210,12 @@ export class App {
 		// диапазон блоков, а не всю ленту после него.
 		let full = false;
 		let grew = false;
-		if (firstChanged === 0 || state.blocks.length < previous.blocks.length) {
+		// Появление/исчезновение todo- и task-дублей меняет видимость
+		// activity/tool-блоков по всей ленте: пересобираем её целиком.
+		const duplicatesChanged =
+			this.hasTodoToolIn(previous.blocks) !== this.hasTodoToolIn(state.blocks) ||
+			this.hasTaskActivityIn(previous.blocks) !== this.hasTaskActivityIn(state.blocks);
+		if (firstChanged === 0 || state.blocks.length < previous.blocks.length || duplicatesChanged) {
 			this.renderTranscript(anchor);
 			full = true;
 		} else if (firstChanged === previous.blocks.length && state.blocks.length > previous.blocks.length) {
@@ -2434,18 +2439,22 @@ export class App {
 	}
 
 	/** Строки одного блока: кэш по blockId, без пересборки остальной ленты. */
+	private hasTodoToolIn(blocks: readonly Block[]): boolean {
+		return blocks.some(
+			(entry) => entry.kind === "tool" && ["todo", "todo_write", "todowrite"].includes(entry.name.toLowerCase()),
+		);
+	}
+
+	private hasTaskActivityIn(blocks: readonly Block[]): boolean {
+		return blocks.some((entry) => entry.kind === "activity" && entry.id === "activity-agents");
+	}
+
 	private computeBlockLines(block: Block): ViewLine[] {
 		// Блоки строятся по одному, поэтому флаги «в ленте есть todo/task»
 		// считаем по полному state, а не по переданному массиву из одного блока.
-		const hasTodoTool = this.stateValue.blocks.some(
-			(entry) => entry.kind === "tool" && ["todo", "todo_write", "todowrite"].includes(entry.name.toLowerCase()),
-		);
-		const hasTaskActivity = this.stateValue.blocks.some(
-			(entry) => entry.kind === "activity" && entry.id === "activity-agents",
-		);
+		const hasTodoTool = this.hasTodoToolIn(this.stateValue.blocks);
+		const hasTaskActivity = this.hasTaskActivityIn(this.stateValue.blocks);
 		const index = this.stateValue.blocks.findIndex((entry) => entry.id === block.id);
-		const previous = index > 0 ? this.stateValue.blocks[index - 1] : undefined;
-		const afterAssistantFooter = previous?.kind === "assistant" && previous.metrics !== undefined;
 		const colors = this.themeValue.colors;
 		const lines = buildTranscriptLines(
 			{ ...this.stateValue, blocks: [block] },
@@ -2455,7 +2464,6 @@ export class App {
 			{
 				hasTodoTool,
 				hasTaskActivity,
-				afterAssistantFooter,
 				thinkingStar: thinkingStarForTick(this.animationTick, true),
 				toolPulseColor: toolPulseColor(colors, this.animationTick),
 				toolFlashIds: this.toolFlashIds,
@@ -2471,24 +2479,29 @@ export class App {
 				},
 			},
 		);
-		// Блоки рисуются отдельными нодами: ведущий spacer каждой ноды
-		// складывался с хвостовым spacer предыдущей в две пустые строки.
-		if (lines[0]?.kind === "spacer") lines.shift();
-		// Хвостовой spacer не нужен, если после блока нет видимого контента:
-		// пустые metrics/скрытые activity-дубли не должны оставлять разрыв.
-		const hasVisibleAfter = this.stateValue.blocks
-			.slice(index + 1)
-			.some((entry) => this.blockHasVisibleLines(entry, hasTodoTool));
-		if (!hasVisibleAfter && lines[lines.length - 1]?.kind === "spacer") lines.pop();
+		// Межблочный отступ принадлежит следующему блоку (его ведущий
+		// spacer), а не предыдущему: иначе перестройка одного блока делала
+		// соседние отступы устаревшими (например, пустой assistant между
+		// Thinking и текстом, пока не придёт первый дельта-чанк).
+		// Срезаем только хвостовые spacer'ы одиночной сборки.
+		while (lines.length > 0 && lines[lines.length - 1]?.kind === "spacer") lines.pop();
+		if (lines.length === 0 || lines.every((line) => line.kind === "spacer")) return [];
+		const hasVisibleBefore = this.stateValue.blocks
+			.slice(0, Math.max(0, index))
+			.some((entry) => this.blockHasVisibleLines(entry, hasTodoTool, hasTaskActivity));
+		if (!hasVisibleBefore && lines[0]?.kind === "spacer") lines.shift();
 		return lines;
 	}
 
 	/** Даст ли блок хотя бы одну видимую строку в транскрипте. */
-	private blockHasVisibleLines(block: Block, hasTodoTool: boolean): boolean {
+	private blockHasVisibleLines(block: Block, hasTodoTool: boolean, hasTaskActivity: boolean): boolean {
 		if (block.kind === "metrics") return false;
 		if (block.kind === "activity") {
 			if (block.id === "activity-todos" && hasTodoTool) return false;
 			return true;
+		}
+		if (block.kind === "tool" && hasTaskActivity && ["task", "task_write", "subagent"].includes(block.name.toLowerCase())) {
+			return false;
 		}
 		if (block.kind === "assistant") return block.text.trim().length > 0 || block.metrics !== undefined;
 		return true;
@@ -2811,17 +2824,8 @@ export class App {
 		const added: Array<{ block: Block; lines: ViewLine[] }> = [];
 		let addedLines = 0;
 		let addedHeight = 0;
-		// Бывший последний блок получает обратно хвостовой spacer: до этого
-		// он был последним и его отступ перед композером был убран.
-		if (from > 0) {
-			const previousBlock = this.stateValue.blocks[from - 1];
-			const previousRender = this.blockRenders[from - 1];
-			if (previousBlock && previousRender) {
-				const deltas = this.updateBlockIncremental(from - 1, previousBlock);
-				addedLines += deltas.lineDelta;
-				addedHeight += deltas.heightDelta;
-			}
-		}
+		// Межблочные spacer'ы живут в начале следующего блока, поэтому
+		// прошлый хвост не нужно обновлять при дописывании.
 		for (let index = from; index < this.stateValue.blocks.length; index += 1) {
 			const block = this.stateValue.blocks[index]!;
 			const lines = this.computeBlockLines(block);
