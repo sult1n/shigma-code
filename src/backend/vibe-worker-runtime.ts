@@ -121,6 +121,7 @@ export type ActiveTurn = {
 	error?: string;
 	settled: boolean;
 	promptSent: boolean;
+	activity: boolean;
 	waiters: Set<() => void>;
 };
 
@@ -457,6 +458,7 @@ export class VibeWorkerRuntime {
 			draft: "",
 			settled: false,
 			promptSent: false,
+			activity: false,
 			waiters: new Set(),
 		};
 		worker.currentTurn = turn;
@@ -513,8 +515,15 @@ export class VibeWorkerRuntime {
 			case "response":
 				this.handleResponse(worker, frame);
 				return;
+			case "agent_start":
+			case "turn_start": {
+				const turn = worker.currentTurn;
+				if (turn && !turn.settled) turn.activity = true;
+				return;
+			}
 			case "message_start": {
 				const message = frame.message;
+				if (worker.currentTurn && !worker.currentTurn.settled) worker.currentTurn.activity = true;
 				if (isAssistantMessage(message) && worker.currentTurn && !worker.currentTurn.settled) {
 					worker.currentTurn.draft = "";
 				}
@@ -528,6 +537,7 @@ export class VibeWorkerRuntime {
 				const delta = typeof record.delta === "string" ? record.delta : "";
 				const turn = worker.currentTurn;
 				if (!delta || !turn || turn.settled) return;
+				turn.activity = true;
 				turn.draft += delta;
 				worker.lastOutput = turn.draft || turn.output;
 				worker.updatedAt = this.now();
@@ -535,9 +545,10 @@ export class VibeWorkerRuntime {
 			}
 			case "message_end": {
 				const message = frame.message;
-				if (!isAssistantMessage(message)) return;
 				const turn = worker.currentTurn;
 				if (!turn || turn.settled) return;
+				turn.activity = true;
+				if (!isAssistantMessage(message)) return;
 				const text = extractMessageText(message);
 				if (text) this.recordAssistantText(worker, turn, text);
 				const errorText = messageErrorText(message);
@@ -550,7 +561,9 @@ export class VibeWorkerRuntime {
 			case "turn_end": {
 				const message = frame.message;
 				const turn = worker.currentTurn;
-				if (!turn || turn.settled || worker.killing) return;
+				if (!turn || turn.settled) return;
+				turn.activity = true;
+				if (worker.killing) return;
 				const errorText = messageErrorText(message);
 				if (errorText) {
 					turn.error = errorText;
@@ -561,6 +574,7 @@ export class VibeWorkerRuntime {
 			case "agent_end": {
 				const turn = worker.currentTurn;
 				if (!turn || turn.settled) return;
+				turn.activity = true;
 				const messages = Array.isArray(frame.messages) ? frame.messages : [];
 				const last = [...messages].reverse().find((message) => isAssistantMessage(message));
 				if (last && !worker.killing) {
@@ -580,8 +594,10 @@ export class VibeWorkerRuntime {
 				return;
 			}
 			case "session_settled": {
+				// session_settled has no prompt id: ignore late frames from the previous
+				// turn so they cannot complete a freshly started turn with empty output.
 				const turn = worker.currentTurn;
-				if (turn && !turn.settled) this.completeTurn(worker, turn);
+				if (turn && !turn.settled && turn.activity) this.completeTurn(worker, turn);
 				return;
 			}
 			case "auto_retry_start": {
@@ -635,6 +651,7 @@ export class VibeWorkerRuntime {
 		if (!turn || turn.settled) return;
 		const id = typeof frame.id === "string" ? frame.id : undefined;
 		if (id && id !== turn.promptId) return;
+		turn.activity = true;
 		const errorText = promptResultError(frame);
 		if (errorText) {
 			turn.error = turn.error ?? errorText;

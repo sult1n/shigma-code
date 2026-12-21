@@ -204,6 +204,42 @@ test("vibe runtime: spawn negotiates, runs consecutive turns in one process, ste
 	await runtime.stopAll();
 });
 
+test("vibe runtime: late session_settled from previous turn does not complete the next turn", async () => {
+	const { runtime, children } = makeHarness();
+	runtime.spawn({ instruction: "first brief", name: "alpha" });
+	const child = children[0];
+	child.sendFrame({ type: "ready" });
+	const prompt1 = child.frames().find((frame) => frame.type === "prompt");
+	assert.equal(typeof prompt1?.id, "string");
+
+	child.sendFrame(assistantFrame("first answer"));
+	child.sendFrame({ type: "agent_end", messages: [{ role: "assistant", content: [{ type: "text", text: "first answer" }] }], isTerminal: true });
+	const first = await runtime.wait({ timeoutSeconds: 1 });
+	assert.equal(first.workers[0].lastOutput, "first answer");
+
+	// Next turn is sent while prompt_result/session_settled of turn 1 are still in flight.
+	const second = runtime.send("vibe-1", "second brief");
+	assert.equal(second.action, "prompted");
+	const prompts = child.frames().filter((frame) => frame.type === "prompt");
+	assert.equal(prompts.length, 2);
+	child.sendFrame({ type: "prompt_result", id: prompt1?.id, agentInvoked: true, status: "completed", sessionSettled: true });
+	child.sendFrame({ type: "session_settled" });
+
+	const stillRunning = await runtime.wait({ timeoutSeconds: 0 });
+	assert.equal(stillRunning.timedOut, true);
+	assert.equal(stillRunning.workers[0].currentRunningTurn, "turn-2");
+	assert.equal(stillRunning.workers[0].status, "running");
+
+	child.sendFrame(assistantFrame("second answer"));
+	child.sendFrame({ type: "agent_end", messages: [], isTerminal: true });
+	child.sendFrame({ type: "prompt_result", id: prompts[1].id, agentInvoked: true, status: "completed" });
+	const secondWait = await runtime.wait({ timeoutSeconds: 1 });
+	assert.equal(secondWait.timedOut, false);
+	assert.equal(secondWait.workers[0].lastOutput, "second answer");
+	assert.equal(secondWait.workers[0].turns, 2);
+	await runtime.stopAll();
+});
+
 test("vibe runtime: wait timeout, error frames, process exit and kill remove active worker", async () => {
 	const { runtime, children } = makeHarness();
 	runtime.spawn({ instruction: "work", flavor: "good" });
