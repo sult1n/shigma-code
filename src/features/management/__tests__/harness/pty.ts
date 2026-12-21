@@ -48,10 +48,10 @@ export function startPty(options: {
 	command?: string;
 }): PtySession {
 	const command = options.command ?? "node";
-	const appLine = `stty rows ${options.rows} cols ${options.cols} 2>/dev/null; ${command} --experimental-ffi --experimental-strip-types ${options.args.join(" ")}`;
+	const appLine = `stty rows ${options.rows} cols ${options.cols} 2>/dev/null; ${command} --disable-warning=ExperimentalWarning --experimental-ffi --experimental-strip-types ${options.args.join(" ")}`;
 	const child: ChildProcess = spawn("script", ["-qf", "/dev/null", "-c", appLine], {
 		cwd: options.cwd,
-		env: { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" },
+		env: { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor", SHIGMA_NO_SPLASH: "1" },
 		stdio: ["pipe", "pipe", "pipe"],
 	});
 	let out = "";

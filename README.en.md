@@ -10,7 +10,8 @@ It is not an `omp` fork: it is a standalone TypeScript/OpenTUI application that 
 - **Transcript**: markdown, expandable `Thinking` blocks, one-line tool cards, colored diffs, collapsible long-turn step groups, per-response footer with model, duration, `tok/s`, and context usage.
 - **Composer**: send, follow-up and steer while streaming, queued message editing/removal/promotion, multiline input, prompt history, `!cmd` / `!!cmd` direct shell.
 - **Autocomplete**: `/` for built-in and dynamic `omp` commands (skills, MCP prompts), `@` for fuzzy file search honoring `.gitignore`.
-- **Navigation**: mouse wheel and `PageUp`/`PageDown` scrolling, autoscroll pause, `Ctrl+F` transcript search, prompt jumps, `Esc+Esc` → `/prompts`.
+- **Navigation**: mouse wheel and `PageUp`/`PageDown` scrolling (half-page; `Shift` — full page), autoscroll pause, `Ctrl+F` transcript search, prompt jumps, `Esc+Esc` → `/prompts`.
+- **Startup**: a short launch animation with a starfield and gradient logo; any key skips it, `SHIGMA_NO_SPLASH=1` disables it.
 - **Selection and copy**: mouse drag selection, `Ctrl+C` copy to the host clipboard via OSC 52, `/copy` for the last answer; spaces at soft-wrap boundaries are preserved when copying.
 - **Management panels**: `/model`, `/thinking`, `/sessions`, `/tree`, `/mcp`, `/skills`, `/agents` (Agent Hub), `/settings`, `/theme`, `/logs`, `/prompts`.
 - **Agent Hub**: live subagent roster, preview, transcript viewer, steering, and kill.

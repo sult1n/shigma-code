@@ -57,7 +57,7 @@ export function startPty(options: {
 }): PtySession {
 	const command = options.command ?? "node";
 	const configRoot = mkdtempSync(join(tmpdir(), "shigma-legacy-pty-"));
-	const appLine = `stty rows ${options.rows} cols ${options.cols} 2>/dev/null; ${command} --experimental-ffi --experimental-strip-types ${options.args.join(" ")}`;
+	const appLine = `stty rows ${options.rows} cols ${options.cols} 2>/dev/null; ${command} --disable-warning=ExperimentalWarning --experimental-ffi --experimental-strip-types ${options.args.join(" ")}`;
 	const child: ChildProcess = spawn("script", ["-qf", "/dev/null", "-c", appLine], {
 		cwd: options.cwd,
 		env: {
@@ -66,6 +66,7 @@ export function startPty(options: {
 			COLORTERM: "truecolor",
 			XDG_CONFIG_HOME: configRoot,
 			XDG_STATE_HOME: join(configRoot, "state"),
+			SHIGMA_NO_SPLASH: "1",
 			...options.env,
 		},
 		stdio: ["pipe", "pipe", "pipe"],

@@ -105,6 +105,7 @@ import {
 	restartOnSameSession,
 } from "./features/resilience/index.ts";
 import { cleanupTerminal, configureTerminalCleanup } from "./terminal/cleanup.ts";
+import { shouldShowSplash, showStartupSplash } from "./ui/splash.ts";
 import type { BackendEvent, UiState } from "./state/types.ts";
 
 const VERSION = "19.5.0";
@@ -381,6 +382,9 @@ async function main(): Promise<void> {
 			stack: error instanceof Error ? error.stack : undefined,
 		});
 	});
+	if (shouldShowSplash(process.env)) {
+		await showStartupSplash(renderer, theme, VERSION);
+	}
 
 	const themeColorsProxy = () => theme.colors;
 	const app = new App(

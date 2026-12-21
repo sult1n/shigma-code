@@ -209,7 +209,7 @@ export function startPty(options: BootOptions): PtySession {
 	const configRoot = mkdtempSync(join(tmpdir(), "shigma-e2e-"));
 	const mockFlag = options.mock === false ? "" : "--mock ";
 	const extraArgs = options.args?.length ? ` ${options.args.join(" ")}` : "";
-	const appLine = `stty rows ${rows} cols ${cols} 2>/dev/null; node --experimental-ffi --experimental-strip-types src/main.ts ${mockFlag}--cwd ${options.cwd}${extraArgs}`;
+	const appLine = `stty rows ${rows} cols ${cols} 2>/dev/null; node --disable-warning=ExperimentalWarning --experimental-ffi --experimental-strip-types src/main.ts ${mockFlag}--cwd ${options.cwd}${extraArgs}`;
 	const child: ChildProcess = spawn("script", ["-qf", "/dev/null", "-c", appLine], {
 		cwd: options.cwd,
 		// Своя process group: close() убивает и `script`, и дочерний node,
@@ -225,6 +225,7 @@ export function startPty(options: BootOptions): PtySession {
 			XDG_CONFIG_HOME: configRoot,
 			XDG_STATE_HOME: join(configRoot, "state"),
 			SHIGMA_MOCK_DELAY_SCALE: String(options.delayScale ?? 0.1),
+			SHIGMA_NO_SPLASH: "1",
 			...options.extraEnv,
 		},
 		stdio: ["pipe", "pipe", "pipe"],
