@@ -11,7 +11,8 @@ It is not an `omp` fork: it is a standalone TypeScript/OpenTUI application that 
 - **Composer**: send, follow-up and steer while streaming, queued message editing/removal/promotion, multiline input, prompt history, `!cmd` / `!!cmd` direct shell.
 - **Autocomplete**: `/` for built-in and dynamic `omp` commands (skills, MCP prompts), `@` for fuzzy file search honoring `.gitignore`.
 - **Navigation**: mouse wheel and `PageUp`/`PageDown` scrolling (half-page; `Shift` — full page), autoscroll pause, `Ctrl+F` transcript search, prompt jumps, `Esc+Esc` → `/prompts`.
-- **Startup**: a short launch animation with a starfield and gradient logo; any key skips it, `SHIGMA_NO_SPLASH=1` disables it.
+- **Startup**: a gradient intro animation of the mascot and `shigma code` right in the app header, like omp's welcome intro; `SHIGMA_NO_SPLASH=1` disables it.
+- **Terminal title**: `shigma > <session>` when idle, `shigma ⠙ <session>` with an animated spinner while working, `shigma ! <session>` on disconnect; the shell title is restored on exit; `SHIGMA_NO_TITLE=1` disables it.
 - **Selection and copy**: mouse drag selection, `Ctrl+C` copy to the host clipboard via OSC 52, `/copy` for the last answer; spaces at soft-wrap boundaries are preserved when copying.
 - **Management panels**: `/model`, `/thinking`, `/sessions`, `/tree`, `/mcp`, `/skills`, `/agents` (Agent Hub), `/settings`, `/theme`, `/logs`, `/prompts`.
 - **Agent Hub**: live subagent roster, preview, transcript viewer, steering, and kill.

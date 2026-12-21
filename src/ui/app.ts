@@ -48,6 +48,7 @@ import {
 import { withArgumentSuffix } from "./input-keymap.ts";
 import { isSheetHosted, setSheetHost } from "../features/management/ui/sheet.ts";
 import { pageScrollStep } from "../format/keyboard.ts";
+import { gradientColor, INTRO_DURATION_MS, introFrame, shouldShowIntro, themeGradientStops } from "./intro.ts";
 
 export type AppHandlers = {
 	onSubmit(text: string, behavior?: "followUp" | "steer"): void;
@@ -257,6 +258,10 @@ export class App {
 	/** Реальная высота content без topSpacer для короткой истории. */
 	private shortBaseHeight = 0;
 	private headerNode?: BoxRenderable;
+	private headerMascotNodes: TextRenderable[] = [];
+	private headerTitleNode?: TextRenderable;
+	private introStart = 0;
+	private introTimer?: ReturnType<typeof setTimeout>;
 	private selectedBg: string;
 	private selectedFg: string;
 	private dragging = false;
@@ -520,7 +525,9 @@ export class App {
 		this.renderQueue();
 		this.syncComposerHeight();
 		this.renderComposerRule();
+		this.introStart = shouldShowIntro(process.env) ? Date.now() : 0;
 		this.renderTranscript();
+		if (this.introStart) this.scheduleHeaderIntro();
 		// Анимационный цикл стартует только при активной работе (генерация,
 		// Thinking, pending-тулз, субагент или inspector) и полностью
 		// останавливается в простое; базовый тик зависит от animationSpeed.
@@ -1605,6 +1612,9 @@ export class App {
 
 	destroy(): void {
 		this.renderer.off("resize", this.onResize);
+		this.introStart = 0;
+		clearTimeout(this.introTimer);
+		this.introTimer = undefined;
 		this.clearTransientAnimations(false);
 		clearTimeout(this.inspectorTimer);
 		clearTimeout(this.noticeTimer);
@@ -2926,6 +2936,75 @@ export class App {
 		this.renderer.requestRender?.();
 	}
 
+	private scheduleHeaderIntro(): void {
+		if (!this.introStart || this.introTimer) return;
+		const tick = (): void => {
+			this.introTimer = undefined;
+			if (!this.introStart) return;
+			this.paintHeaderIntro();
+			if (Date.now() - this.introStart >= INTRO_DURATION_MS) {
+				this.introStart = 0;
+				this.paintHeaderIntro();
+				return;
+			}
+			this.introTimer = setTimeout(tick, 40);
+			this.introTimer.unref?.();
+		};
+		this.introTimer = setTimeout(tick, 40);
+		this.introTimer.unref?.();
+	}
+
+	private paintHeaderIntro(): void {
+		const t = this.themeValue.colors;
+		if (this.headerMascotNodes.length === 0 || !this.headerTitleNode) return;
+		if (!this.introStart) {
+			for (let row = 0; row < MASCOT.length; row += 1) {
+				this.headerMascotNodes[row]!.content = styled([{ text: MASCOT[row] ?? "", fg: t.accent }]);
+			}
+			this.headerTitleNode.content = styled([
+				{ text: "shigma code", fg: t.accent, bold: true },
+				{ text: ` v${this.info.version}`, fg: t.dim },
+			]);
+			this.renderer.requestRender?.();
+			return;
+		}
+		const frame = introFrame(Date.now() - this.introStart);
+		const stops = themeGradientStops(this.themeValue);
+		const maxWidth = Math.max(...MASCOT.map((line) => [...line].length), 1);
+		const rowCount = Math.max(1, MASCOT.length);
+		for (let row = 0; row < MASCOT.length; row += 1) {
+			const chars = [...(MASCOT[row] ?? "")];
+			const parts: LinePart[] = chars.map((char, column) => {
+				if (char === " ") return { text: char, fg: t.bg };
+				const base = (column / Math.max(1, maxWidth - 1) + row / Math.max(1, rowCount - 1)) / 2;
+				const phase = (base + frame.phase) % 1;
+				const shine =
+					Math.min(1, Math.max(0, 1 - Math.abs(phase - frame.shinePos) / 0.2)) * frame.shineStrength;
+				return {
+					text: char,
+					fg: gradientColor(base, stops, shine),
+					bold: shine > 0.25,
+				};
+			});
+			this.headerMascotNodes[row]!.content = styled(parts);
+		}
+		const title = "shigma code";
+		const titleParts: LinePart[] = [...title].map((char, column) => {
+			const base = column / Math.max(1, title.length - 1);
+			const phase = (base + frame.phase) % 1;
+			const shine =
+				Math.min(1, Math.max(0, 1 - Math.abs(phase - frame.shinePos) / 0.22)) * frame.shineStrength;
+			return {
+				text: char,
+				fg: gradientColor(base, stops, shine),
+				bold: true,
+			};
+		});
+		titleParts.push({ text: ` v${this.info.version}`, fg: t.dim });
+		this.headerTitleNode.content = styled(titleParts);
+		this.renderer.requestRender?.();
+	}
+
 	private renderHeader(): BoxRenderable {
 		const t = this.themeValue.colors;
 		const session = this.stateValue.session;
@@ -2939,18 +3018,24 @@ export class App {
 		box.selectable = false;
 		const mascot = new BoxRenderable(this.renderer, { flexDirection: "column", backgroundColor: t.bg });
 		mascot.selectable = false;
-		for (const line of MASCOT) mascot.add(new TextRenderable(this.renderer, { content: line, fg: t.accent, selectable: false }));
+		const mascotNodes: TextRenderable[] = [];
+		for (const line of MASCOT) {
+			const node = new TextRenderable(this.renderer, { content: line, fg: t.accent, selectable: false });
+			mascotNodes.push(node);
+			mascot.add(node);
+		}
+		this.headerMascotNodes = mascotNodes;
 		const meta = new BoxRenderable(this.renderer, { flexDirection: "column", backgroundColor: t.bg });
 		meta.selectable = false;
-		meta.add(
-			new TextRenderable(this.renderer, {
-				content: styled([
-					{ text: "shigma code", fg: t.accent, bold: true },
-					{ text: ` v${this.info.version}`, fg: t.dim },
-				]),
-				selectable: false,
-			}),
-		);
+		const titleNode = new TextRenderable(this.renderer, {
+			content: styled([
+				{ text: "shigma code", fg: t.accent, bold: true },
+				{ text: ` v${this.info.version}`, fg: t.dim },
+			]),
+			selectable: false,
+		});
+		this.headerTitleNode = titleNode;
+		meta.add(titleNode);
 		const modelLine = session.model
 			? `${session.model}${session.thinkingLevel ? ` · ${session.thinkingLevel}` : ""}`
 			: "no model selected";
@@ -2958,6 +3043,7 @@ export class App {
 		meta.add(new TextRenderable(this.renderer, { content: session.cwd ?? this.info.cwd, fg: t.dim, selectable: false }));
 		box.add(mascot);
 		box.add(meta);
+		this.paintHeaderIntro();
 		return box;
 	}
 

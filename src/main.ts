@@ -86,7 +86,7 @@ import { BELL } from "./format/osc52.ts";
 import { isRealBackgroundJob } from "./format/dock.ts";
 import type { GenerationRetry, GenerationStatus } from "./ui/generation-status.ts";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_THEME, loadThemes, type Theme } from "./themes/index.ts";
 import {
@@ -105,7 +105,7 @@ import {
 	restartOnSameSession,
 } from "./features/resilience/index.ts";
 import { cleanupTerminal, configureTerminalCleanup } from "./terminal/cleanup.ts";
-import { shouldShowSplash, showStartupSplash } from "./ui/splash.ts";
+import { createTerminalTitle, type TerminalTitleController } from "./terminal/title.ts";
 import type { BackendEvent, UiState } from "./state/types.ts";
 
 const VERSION = "19.5.0";
@@ -232,6 +232,7 @@ async function main(): Promise<void> {
 	let transportRef: TransportProxy | undefined;
 	let watchdogRef: RpcWatchdog | undefined;
 	let ringLogRef: RingLog | undefined;
+	let terminalTitleRef: TerminalTitleController | undefined;
 	let crashSnapshot: () => Record<string, unknown> = () => ({});
 
 	logger.log("start", "shigma-code starting", {
@@ -252,6 +253,11 @@ async function main(): Promise<void> {
 		stop: () => {
 			for (const timer of cleanupTimers) clearInterval(timer);
 			cleanupTimers.clear();
+			try {
+				terminalTitleRef?.dispose();
+			} catch {
+				// заголовок уже сброшен
+			}
 			try {
 				watchdogRef?.dispose();
 			} catch {
@@ -338,6 +344,16 @@ async function main(): Promise<void> {
 	transportRef = transportProxy;
 
 	let state: UiState = { ...initialState(), collapseLongTurns: configStore.config.collapseLongTurns };
+	terminalTitleRef = createTerminalTitle({ env: process.env });
+	const updateTerminalTitle = (): void => {
+		const title = terminalTitleRef;
+		if (!title) return;
+		const label = state.session.sessionName?.trim() || basename(state.session.cwd ?? backendCwd);
+		title.setLabel(label);
+		const disconnected = watchdogRef?.stateValue.status === "disconnected";
+		const busy = isBusy() || state.session.isCompacting === true;
+		title.setState(disconnected ? "attention" : busy ? "working" : "idle");
+	};
 	// Реальная git-ветка рабочей директории: если не репозиторий — сегмента не будет.
 	let branch = readGitBranch(backendCwd);
 	let planMode = configStore.config.permissionMode === "plan mode";
@@ -382,10 +398,6 @@ async function main(): Promise<void> {
 			stack: error instanceof Error ? error.stack : undefined,
 		});
 	});
-	if (shouldShowSplash(process.env)) {
-		await showStartupSplash(renderer, theme, VERSION);
-	}
-
 	const themeColorsProxy = () => theme.colors;
 	const app = new App(
 		renderer,
@@ -844,6 +856,11 @@ async function main(): Promise<void> {
 	function isBusy(): boolean {
 		return generationActive || streaming || shellRunning || compacting || forwardingCommand || loop.compacting;
 	}
+
+	updateTerminalTitle();
+	const titleTimer = setInterval(updateTerminalTitle, 200);
+	titleTimer.unref?.();
+	cleanupTimers.add(titleTimer);
 
 	/** Чистый LLM-стрим: без выполняющихся тулзов/wait/task и без auto-retry. */
 	function isPureLlmStream(): boolean {
