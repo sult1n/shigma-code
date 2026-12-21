@@ -11,7 +11,8 @@ import type {
 } from "../types.ts";
 import type { RpcActions } from "../services/rpc-actions.ts";
 import { ModalPicker, type PickerActivation, type PreviewData } from "./modal-picker.ts";
-import { truncate, type Part } from "./styled.ts";
+import type { Part } from "./styled.ts";
+import { wrapLabeledText } from "./text-wrap.ts";
 
 export type AgentHubActions = Pick<
 	RpcActions,
@@ -47,39 +48,17 @@ function textOf(content: unknown): string {
 	return parts.join("\n").trim();
 }
 
-function shortJson(value: unknown, limit = 120): string {
+function shortJson(value: unknown): string {
 	if (value === undefined) return "";
 	try {
-		const text = typeof value === "string" ? value : JSON.stringify(value);
-		return truncate(text ?? "", limit);
+		return typeof value === "string" ? value : JSON.stringify(value) ?? "";
 	} catch {
 		return "";
 	}
 }
 
-function wrapPlain(text: string, width: number): string[] {
-	const limit = Math.max(8, width);
-	const out: string[] = [];
-	for (const logical of text.split(/\r?\n/)) {
-		if (logical.length <= limit) {
-			out.push(logical);
-			continue;
-		}
-		let rest = logical;
-		while (rest.length > limit) {
-			let cut = rest.lastIndexOf(" ", limit);
-			if (cut <= 0) cut = limit;
-			out.push(rest.slice(0, cut));
-			rest = rest.slice(cut).replace(/^ /, "");
-		}
-		out.push(rest);
-	}
-	return out.length > 0 ? out : [""];
-}
-
 function pushPrefixed(out: string[], prefix: string, text: string, width: number): void {
-	const lines = wrapPlain(text, Math.max(8, width - prefix.length));
-	lines.forEach((line, index) => out.push(`${index === 0 ? prefix : " ".repeat(prefix.length)}${line}`));
+	out.push(...wrapLabeledText(prefix, text, Math.max(8, width), prefix.length));
 }
 
 /** Превратить `messages` субагента в текстовые строки для просмотра. */
@@ -156,7 +135,7 @@ function agentAction(snapshot: RpcSubagentSnapshot): string | undefined {
 	const progress = snapshot.progress;
 	const tool = progress?.currentTool;
 	if (tool) {
-		const args = shortJson(progress.currentToolArgs, 80);
+		const args = shortJson(progress.currentToolArgs);
 		return args ? `${tool} ${args}` : tool;
 	}
 	return progress?.lastIntent ?? progress?.stage ?? snapshot.task ?? snapshot.description;
@@ -194,7 +173,7 @@ function previewAgent(snapshot: RpcSubagentSnapshot | undefined): PreviewData | 
 function toItem(snapshot: RpcSubagentSnapshot): PickerItem {
 	const status = statusMeta(snapshot);
 	const action = agentAction(snapshot);
-	const description = [snapshot.agent ?? snapshot.agentSource, status.label, action ? truncate(action.replace(/\s+/g, " "), 56) : undefined]
+	const description = [snapshot.agent ?? snapshot.agentSource, status.label, action ? action.replace(/\s+/g, " ") : undefined]
 		.filter(Boolean)
 		.join(" · ");
 	return {

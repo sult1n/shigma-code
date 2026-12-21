@@ -14,7 +14,8 @@ import type {
 	ThemeTokens,
 } from "../types.ts";
 import { ModalFrame, type RowView } from "./frame.ts";
-import { padEnd, styled } from "./styled.ts";
+import { padEnd, styled, type Part } from "./styled.ts";
+import { wrapLabeledText, wrapParts, wrapText } from "./text-wrap.ts";
 import { pasteText } from "../../../format/paste.ts";
 import { shortcutKeyName } from "../../../format/keyboard.ts";
 import { LineInput } from "../../../format/line-input.ts";
@@ -535,8 +536,14 @@ export class AskSheet extends ModalFrame {
 			return;
 		}
 		if (!question) {
-			const rows: RowView[] = [{ parts: [{ text: "No questions in this ask request.", fg: this.theme.muted }] }];
-			if (this.parseError) rows.push({ parts: [{ text: this.parseError, fg: this.theme.warn }] });
+			const rows: RowView[] = wrapText("No questions in this ask request.", width).map((line) => ({
+				parts: [{ text: line, fg: this.theme.muted }],
+			}));
+			if (this.parseError) {
+				for (const line of wrapText(this.parseError, width)) {
+					rows.push({ parts: [{ text: line, fg: this.theme.warn }] });
+				}
+			}
 			this.setRows(rows);
 			this.setFooter("Esc cancel");
 			return;
@@ -545,17 +552,20 @@ export class AskSheet extends ModalFrame {
 		this.cursor = Math.min(this.cursor, Math.max(0, total - 1));
 		const desired = this.desiredHeight(question);
 		this.setBodyHeight(desired);
-		const visible = Math.max(1, desired - 2);
+		const questionRows = this.questionRows(question, width);
+		const counts = this.optionLineCounts(question, width);
+		const bottomHeight = this.descriptionHeight(question, width);
+		const visible = Math.max(1, desired - questionRows.length - bottomHeight);
 		if (this.cursor < this.scroll) this.scroll = this.cursor;
-		if (this.cursor >= this.scroll + visible) this.scroll = this.cursor - visible + 1;
-		this.scroll = Math.max(0, Math.min(this.scroll, Math.max(0, total - visible)));
+		let usedLines = 0;
+		for (let index = this.scroll; index <= this.cursor; index += 1) usedLines += counts[index] ?? 0;
+		while (this.scroll < this.cursor && usedLines > visible) {
+			usedLines -= counts[this.scroll] ?? 0;
+			this.scroll += 1;
+		}
+		this.scroll = Math.max(0, Math.min(this.scroll, Math.max(0, total - 1)));
 
-		const rows: RowView[] = [];
-		rows.push({
-			parts: [{ text: question.question, fg: this.theme.fg, bold: true }],
-			flat: true,
-			background: this.theme.bg,
-		});
+		const rows: RowView[] = [...questionRows];
 
 		if (isFreeText(question)) {
 			const draft = this.draft(question);
@@ -579,25 +589,35 @@ export class AskSheet extends ModalFrame {
 			return;
 		}
 
-		const listRows: RowView[] = [];
-		for (let optionIndex = 0; optionIndex < total; optionIndex += 1) {
+		let listLines = 0;
+		for (let optionIndex = this.scroll; optionIndex < total && listLines < visible; optionIndex += 1) {
 			const selected = optionIndex === this.cursor;
-			if (optionIndex < question.options.length) {
-				const option = question.options[optionIndex]!;
-				listRows.push(this.optionRow(question, option, optionIndex, selected, width));
-			} else {
-				listRows.push(this.otherRow(question, selected, width));
+			const baseParts =
+				optionIndex < question.options.length
+					? this.optionParts(question, question.options[optionIndex]!, optionIndex, selected, width)
+					: this.otherParts(question, selected, width);
+			for (const parts of wrapParts(baseParts, width)) {
+				if (listLines >= visible) break;
+				rows.push({
+					parts,
+					selected,
+					onPress: () => {
+						this.cursor = optionIndex;
+						if (optionIndex < question.options.length) this.activateCursor(question, false);
+						else this.openCustom(question);
+					},
+				});
+				listLines += 1;
 			}
 		}
-		rows.push(...listRows.slice(this.scroll, this.scroll + visible));
+		const current = this.cursor < question.options.length ? question.options[this.cursor] : undefined;
 		if (this.mode === "custom" || this.mode === "note") {
 			rows.push(this.inputRow());
 		} else {
-			rows.push(this.descriptionRow(question, width));
+			const descriptionRows = this.descriptionRows(question, current, width);
+			rows.push(...descriptionRows.slice(0, this.descriptionHeight(question, width)));
 		}
 		this.setRows(rows);
-
-		const current = this.cursor < question.options.length ? question.options[this.cursor] : undefined;
 		this.setPreviewRows(this.previewRows(question, current));
 		this.setFooter(this.askFooterText(question));
 		this.setFooterRight(this.footerRight());
@@ -649,32 +669,37 @@ export class AskSheet extends ModalFrame {
 	}
 
 	private renderReview(): void {
-		const desired = Math.min(this.questions.length + 2, Math.max(4, Math.floor(this.renderer.height * 0.48) - 4));
-		this.setBodyHeight(desired);
+		const width = Math.max(1, this.innerWidth);
+		const max = Math.max(4, Math.floor(this.renderer.height * 0.48) - 4);
 		const rows: RowView[] = [
 			{ parts: [{ text: "Review answers & submit", fg: this.theme.fg, bold: true }], flat: true, background: this.theme.bg },
 		];
 		this.questions.forEach((question, index) => {
 			const labels = answerLabels(this.draft(question), question);
 			const selected = index === this.cursor;
-			rows.push({
-				parts: [
-					{ text: selected ? "▸ " : "  ", fg: this.theme.accent },
-					{ text: `${question.header || `Q${index + 1}`}: `, fg: this.theme.muted },
-					{ text: labels.join(", ") || "(none selected)", fg: this.theme.fg },
-					...(this.draft(question).note.value
-						? [{ text: `  · note: ${this.draft(question).note.value}`, fg: this.theme.muted }]
-						: []),
-				],
-				selected,
-				onPress: () => {
-					this.index = index;
-					this.mode = "list";
-					this.render();
-				},
-			});
+			const parts: Part[] = [
+				{ text: selected ? "▸ " : "  ", fg: this.theme.accent },
+				{ text: `${question.header || `Q${index + 1}`}: `, fg: this.theme.muted },
+				{ text: labels.join(", ") || "(none selected)", fg: this.theme.fg },
+				...(this.draft(question).note.value
+					? [{ text: `  · note: ${this.draft(question).note.value}`, fg: this.theme.muted }]
+					: []),
+			];
+			for (const lineParts of wrapParts(parts, width, { continuationIndent: 2 })) {
+				rows.push({
+					parts: lineParts,
+					selected,
+					onPress: () => {
+						this.index = index;
+						this.mode = "list";
+						this.render();
+					},
+				});
+			}
 		});
-		this.setRows(rows);
+		const desired = Math.min(max, Math.max(rows.length, this.questions.length + 2));
+		this.setBodyHeight(desired);
+		this.setRows(rows.slice(0, desired));
 		this.setPreviewRows([
 			{ parts: [{ text: "Ready to send", fg: this.theme.accent, bold: true }] },
 			{ parts: [{ text: `Press Enter to send all ${this.questions.length} answers back to the model.`, fg: this.theme.fg }] },
@@ -684,35 +709,37 @@ export class AskSheet extends ModalFrame {
 		this.setFooterRight(`${this.questions.length}/${this.questions.length}`);
 	}
 
-	private optionRow(question: SheetQuestion, option: SheetOption, index: number, selected: boolean, width: number): RowView {
+	private questionRows(question: SheetQuestion, width: number): RowView[] {
+		const parts: Part[] = [{ text: question.question, fg: this.theme.fg, bold: true }];
+		return wrapParts(parts, width).map((lineParts) => ({
+			parts: lineParts,
+			flat: true,
+			background: this.theme.bg,
+		}));
+	}
+
+	private optionParts(question: SheetQuestion, option: SheetOption, index: number, selected: boolean, width: number): Part[] {
 		const draft = this.draft(question);
 		const checked = draft.selected.has(option.value);
 		const marker = question.multi ? `[${checked ? "✓" : " "}]` : `${index + 1}.`;
-		const parts = [
+		const parts: Part[] = [
 			{ text: selected ? "▸ " : "  ", fg: this.theme.accent },
 			{ text: marker, fg: checked ? this.theme.success : this.theme.dim },
 			{ text: ` ${option.displayLabel ?? option.label}`, fg: this.theme.fg },
 		];
 		if (option.recommended) {
 			const used = parts.reduce((sum, part) => sum + part.text.length, 0);
-			parts.push({ text: padEnd("", Math.max(1, width - used - 11)) , fg: this.theme.bg });
+			parts.push({ text: padEnd("", Math.max(1, width - used - 11)), fg: this.theme.bg });
 			parts.push({ text: "recommended", fg: this.theme.success });
 		}
-		return {
-			parts,
-			selected,
-			onPress: () => {
-				this.cursor = index;
-				this.activateCursor(question, false);
-			},
-		};
+		return parts;
 	}
 
-	private otherRow(question: SheetQuestion, selected: boolean, width: number): RowView {
+	private otherParts(question: SheetQuestion, selected: boolean, width: number): Part[] {
 		const draft = this.draft(question);
 		const custom = draft.customText.value;
 		const marker = question.multi ? `[${custom ? "✓" : " "}]` : `${question.options.length + 1}.`;
-		const parts = [
+		const parts: Part[] = [
 			{ text: selected ? "▸ " : "  ", fg: this.theme.accent },
 			{ text: marker, fg: this.theme.dim },
 			{ text: ` ${OTHER}`, fg: this.theme.fg },
@@ -722,15 +749,15 @@ export class AskSheet extends ModalFrame {
 			parts.push({ text: padEnd("", Math.max(1, width - used - Math.min(24, custom.length + 2))), fg: this.theme.bg });
 			parts.push({ text: `"${custom}"`, fg: this.theme.inlineCode });
 		}
-		return {
-			parts,
-			selected,
-			onPress: () => {
-				if (!question.other) return;
-				this.cursor = question.options.length;
-				this.openCustom(question);
-			},
-		};
+		return parts;
+	}
+
+	private optionLineCounts(question: SheetQuestion, width: number): number[] {
+		const counts = question.options.map(
+			(option, index) => wrapParts(this.optionParts(question, option, index, false, width), width).length,
+		);
+		if (question.other) counts.push(wrapParts(this.otherParts(question, false, width), width).length);
+		return counts;
 	}
 
 	private inputRow(): RowView {
@@ -761,19 +788,25 @@ export class AskSheet extends ModalFrame {
 		};
 	}
 
-	private descriptionRow(question: SheetQuestion, width: number): RowView {
-		if (this.split) return { parts: [], flat: true, background: this.theme.bg };
-		const option = this.cursor < question.options.length ? question.options[this.cursor] : undefined;
+	private descriptionRows(_question: SheetQuestion, option: SheetOption | undefined, width: number): RowView[] {
+		if (this.split) return [{ parts: [], flat: true, background: this.theme.bg }];
 		const description = option?.description;
-		if (!description) return { parts: [], flat: true, background: this.theme.bg };
-		return {
-			parts: [
-				{ text: "  ", fg: this.theme.bg },
-				{ text: padEnd(description, Math.max(1, width - 2)), fg: this.theme.muted },
-			],
+		if (!description) return [{ parts: [], flat: true, background: this.theme.bg }];
+		return wrapLabeledText("  ", description, width, 2).map((line) => ({
+			parts: [{ text: line, fg: this.theme.muted }],
 			flat: true,
 			background: this.theme.bg,
-		};
+		}));
+	}
+
+	private descriptionHeight(_question: SheetQuestion, width: number): number {
+		if (this.split) return 1;
+		let height = 1;
+		for (const option of _question.options) {
+			if (!option.description) continue;
+			height = Math.max(height, wrapLabeledText("  ", option.description, width, 2).length);
+		}
+		return height;
 	}
 
 	private previewRows(question: SheetQuestion, option: SheetOption | undefined): RowView[] {
@@ -783,23 +816,28 @@ export class AskSheet extends ModalFrame {
 			this.pushWrapped(rows, "Enter your own answer directly instead of picking a preset option.", this.theme.fg);
 			return rows;
 		}
-		const rows: RowView[] = [
-			{ parts: [{ text: option.displayLabel ?? option.label, fg: this.theme.accent, bold: true }], flat: true },
-		];
+		const previewWidth = this.previewWidth();
+		const rows: RowView[] = [];
+		const titleParts: Part[] = [{ text: option.displayLabel ?? option.label, fg: this.theme.accent, bold: true }];
+		for (const lineParts of wrapParts(titleParts, previewWidth)) {
+			rows.push({ parts: lineParts, flat: true });
+		}
 		const reason = option.reason;
 		if (option.recommended) {
 			this.pushWrapped(rows, reason ? `★ Recommended: ${reason}` : "★ Recommended", this.theme.success);
 		}
 		if (option.description) this.pushWrapped(rows, option.description, this.theme.fg);
 		if (option.preview) {
-			for (const line of option.preview.split("\n")) {
-				rows.push({
-					parts: [
-						{ text: "│ ", fg: this.theme.rule },
-						{ text: line, fg: this.theme.codeBlock },
-					],
-					flat: true,
-				});
+			for (const raw of option.preview.split(/\r?\n/)) {
+				for (const line of wrapText(raw, Math.max(1, previewWidth - 2))) {
+					rows.push({
+						parts: [
+							{ text: "│ ", fg: this.theme.rule },
+							{ text: line, fg: this.theme.codeBlock },
+						],
+						flat: true,
+					});
+				}
 			}
 		}
 		const note = this.draft(question).note.value;
@@ -807,20 +845,15 @@ export class AskSheet extends ModalFrame {
 		return rows;
 	}
 
+	private previewWidth(): number {
+		const total = typeof this.root.width === "number" ? this.root.width : this.renderer.width;
+		return Math.max(12, Math.floor(total * 0.44) - 5);
+	}
+
 	private pushWrapped(rows: RowView[], text: string, fg: string): void {
-		const width = Math.max(12, Math.floor((this.renderer.width - 2) * 0.44) - 3);
-		let line = "";
-		for (const word of text.split(/\s+/).filter(Boolean)) {
-			if (!line) {
-				line = word;
-			} else if (line.length + 1 + word.length <= width) {
-				line += ` ${word}`;
-			} else {
-				rows.push({ parts: [{ text: line, fg }], flat: true });
-				line = word;
-			}
+		for (const line of wrapText(text, this.previewWidth())) {
+			rows.push({ parts: [{ text: line, fg }], flat: true });
 		}
-		if (line) rows.push({ parts: [{ text: line, fg }], flat: true });
 	}
 
 	private askFooterText(question: SheetQuestion): string {
@@ -837,9 +870,11 @@ export class AskSheet extends ModalFrame {
 
 	private desiredHeight(question: SheetQuestion): number {
 		const max = Math.max(4, Math.floor(this.renderer.height * 0.48) - 4);
-		if (isFreeText(question)) return Math.min(3, max);
-		// question + options (and Other when allowed) + динамическая строка (description/input)
-		const listHeight = 1 + listTotal(question) + 1;
+		const width = Math.max(1, this.innerWidth);
+		const questionHeight = wrapParts([{ text: question.question, fg: this.theme.fg, bold: true }], width).length;
+		if (isFreeText(question)) return Math.min(questionHeight + 2, max);
+		const optionHeight = this.optionLineCounts(question, width).reduce((sum, count) => sum + count, 0);
+		const listHeight = questionHeight + optionHeight + this.descriptionHeight(question, width);
 		if (!this.split) return Math.min(listHeight, max);
 		let previewMax = question.other || isFreeText(question) ? this.previewRows(question, undefined).length : 0;
 		for (const option of question.options) {

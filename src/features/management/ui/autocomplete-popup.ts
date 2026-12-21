@@ -8,7 +8,8 @@
 import { BoxRenderable, TextRenderable, type CliRenderer, type MouseEvent } from "@opentui/core";
 import type { PickerItem, ThemeTokens } from "../types.ts";
 import { autocompleteWindow, type AutocompleteState } from "../services/autocomplete.ts";
-import { opaqueParts, padEnd, rule, styled, truncate, type Part } from "./styled.ts";
+import { opaqueParts, padEnd, rule, styled, type Part } from "./styled.ts";
+import { wrapParts } from "./text-wrap.ts";
 
 export const AUTOCOMPLETE_DEFAULT_WIDTH = 72;
 export const AUTOCOMPLETE_TITLE_WIDTH = 15;
@@ -45,17 +46,16 @@ export function autocompleteTitleWidth(kind: "slash" | "mention", titles: readon
 export function autocompleteRowParts(
 	item: PickerItem,
 	selected: boolean,
-	innerWidth: number,
+	_innerWidth: number,
 	theme: ThemeTokens,
 	titleWidth = AUTOCOMPLETE_TITLE_WIDTH,
 ): Part[] {
 	const title = padEnd(item.title, titleWidth);
-	const room = Math.max(0, innerWidth - 2 - 2 - titleWidth - 2);
 	const parts: Part[] = [
 		{ text: selected ? "▸ " : "  ", fg: theme.accent, bold: selected },
 		{ text: title, fg: theme.fg, bold: selected },
 	];
-	if (item.description) parts.push({ text: `  ${truncate(item.description, room)}`, fg: theme.muted });
+	if (item.description) parts.push({ text: `  ${item.description}`, fg: theme.muted });
 	return parts;
 }
 
@@ -151,12 +151,24 @@ export class AutocompletePopup {
 		const maxVisible = Math.max(3, this.options.maxVisible ?? 8);
 		const visible = autocompleteWindow(this.state.items.length, this.state.selectedIndex, maxVisible);
 		const items = this.state.items.slice(visible.start, visible.end);
-		// Сначала геометрия (ширина/высота), иначе innerWidth == 1 и описания обрежутся.
-		// separator + rows + footer; у коробки нет верхней/нижней рамки.
-		this.root.height = items.length + 2;
-		this.layout(items.length + 2);
 		const background = this.theme.bg;
 		const titleWidth = autocompleteTitleWidth(this.state.trigger.kind, items.map((item) => item.title));
+		const wrappedItems = items.map((item, index) => {
+			const absoluteIndex = visible.start + index;
+			const isSelected = absoluteIndex === visible.selected;
+			const parts = autocompleteRowParts(item, isSelected, this.innerWidth, this.theme, titleWidth);
+			return {
+				item,
+				absoluteIndex,
+				isSelected,
+				lines: wrapParts(parts, this.innerWidth, { continuationIndent: 2 }),
+			};
+		});
+		const rowCount = wrappedItems.reduce((sum, entry) => sum + entry.lines.length, 0);
+		// Сначала геометрия (ширина/высота), иначе innerWidth == 1 и описания обрежутся.
+		// separator + rows + footer; у коробки нет верхней/нижней рамки.
+		this.root.height = rowCount + 2;
+		this.layout(rowCount + 2);
 
 		const separator = new TextRenderable(this.renderer, {
 			content: rule(this.popupWidth),
@@ -181,32 +193,32 @@ export class AutocompletePopup {
 		});
 		this.root.add(body);
 
-		items.forEach((item, index) => {
-			const absoluteIndex = visible.start + index;
-			const isSelected = absoluteIndex === visible.selected;
-			const row = new BoxRenderable(this.renderer, {
-				width: "100%",
-				height: 1,
-				flexDirection: "row",
-				paddingX: 1,
-				backgroundColor: isSelected ? this.theme.userBg : background,
-			});
-			const parts = autocompleteRowParts(item, isSelected, this.innerWidth, this.theme, titleWidth);
-			row.add(
-				new TextRenderable(this.renderer, {
-					content: styled(opaqueParts(parts, isSelected ? this.theme.userBg : background)),
-					bg: isSelected ? this.theme.userBg : background,
-					wrapMode: "none",
-					truncate: true,
-				}),
-			);
-			row.onMouseDown = () => this.options.onPick?.(item, absoluteIndex);
-			row.onMouseScroll = (event: MouseEvent) => {
-				const direction = event.scroll?.direction === "up" ? -1 : event.scroll?.direction === "down" ? 1 : 0;
-				if (direction !== 0) this.options.onWheel?.(direction * 3);
-			};
-			body.add(row);
-		});
+		for (const entry of wrappedItems) {
+			const rowBg = entry.isSelected ? this.theme.userBg : background;
+			for (const parts of entry.lines) {
+				const row = new BoxRenderable(this.renderer, {
+					width: "100%",
+					height: 1,
+					flexDirection: "row",
+					paddingX: 1,
+					backgroundColor: rowBg,
+				});
+				row.add(
+					new TextRenderable(this.renderer, {
+						content: styled(opaqueParts(parts, rowBg)),
+						bg: rowBg,
+						wrapMode: "none",
+						truncate: true,
+					}),
+				);
+				row.onMouseDown = () => this.options.onPick?.(entry.item, entry.absoluteIndex);
+				row.onMouseScroll = (event: MouseEvent) => {
+					const direction = event.scroll?.direction === "up" ? -1 : event.scroll?.direction === "down" ? 1 : 0;
+					if (direction !== 0) this.options.onWheel?.(direction * 3);
+				};
+				body.add(row);
+			}
+		}
 
 		const footer = new BoxRenderable(this.renderer, {
 			width: "100%",
@@ -233,7 +245,7 @@ export class AutocompletePopup {
 		body.add(footer);
 
 		this.root.visible = true;
-		this.layout(items.length + 2);
+		this.layout(rowCount + 2);
 	}
 
 	private get popupWidth(): number {

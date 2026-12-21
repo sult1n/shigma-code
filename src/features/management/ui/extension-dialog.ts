@@ -78,8 +78,9 @@ export class ExtensionDialogModal {
 				{ id: "no", title: "No", description: "cancel" },
 			];
 			this.picker = new ModalPicker(renderer, theme, {
-				title: request.message || request.title,
+				title: request.title || "Confirm",
 				subtitle: "extension · confirm",
+				banner: request.message || request.title,
 				items,
 				height: 10,
 				initialIndex: 1,

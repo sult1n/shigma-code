@@ -9,6 +9,7 @@ import { ModalFrame, type ModalFrameOptions, type RowView } from "./frame.ts";
 import { fuzzyRank } from "../services/fuzzy.ts";
 import { pasteText } from "../../../format/paste.ts";
 import { mixHex, padEnd, truncate, type Part } from "./styled.ts";
+import { wrapLabeledText, wrapParts, wrapText } from "./text-wrap.ts";
 
 export type PickerActivation = "keyboard" | "mouse";
 
@@ -27,6 +28,8 @@ export type PreviewData = {
 export type ModalPickerOptions = {
 	title: string;
 	subtitle?: string;
+	/** Полный текст диалога (например, confirm message), переносится по ширине. */
+	banner?: string;
 	footer?: string;
 	footerRight?: string;
 	status?: string;
@@ -99,6 +102,8 @@ export class ModalPicker extends ModalFrame {
 	private closed = false;
 	private readonly previewHeightCache = new Map<string, number>();
 	private previewCacheWidth = 0;
+	private readonly rowHeightCache = new Map<string, number>();
+	private rowCacheWidth = 0;
 	private layoutReady = false;
 
 	constructor(renderer: ConstructorParameters<typeof ModalFrame>[0], theme: ThemeTokens, options: ModalPickerOptions) {
@@ -152,6 +157,8 @@ export class ModalPicker extends ModalFrame {
 		this.itemsValue = [...items];
 		this.dirty = true;
 		this.previewHeightCache.clear();
+		this.rowHeightCache.clear();
+		this.rowCacheWidth = 0;
 		this.ensureFiltered();
 		if (previousId) {
 			const index = this.filteredValue.findIndex((item) => item.id === previousId);
@@ -303,11 +310,41 @@ export class ModalPicker extends ModalFrame {
 		this.dirty = false;
 	}
 
+	private rowLineCount(item: PickerItem, width: number): number {
+		if (this.rowCacheWidth !== width) {
+			this.rowHeightCache.clear();
+			this.rowCacheWidth = width;
+		}
+		let count = this.rowHeightCache.get(item.id);
+		if (count === undefined) {
+			count = wrapParts(this.rowParts(item, false), width, { continuationIndent: 2 }).length;
+			this.rowHeightCache.set(item.id, count);
+		}
+		return count;
+	}
+
 	protected clampScroll(): void {
-		const max = Math.max(0, this.filteredValue.length - this.pageSize);
+		this.ensureFiltered();
+		const count = this.filteredValue.length;
+		if (count === 0) {
+			this.selectedValue = 0;
+			this.scrollValue = 0;
+			return;
+		}
+		this.selectedValue = Math.max(0, Math.min(this.selectedValue, count - 1));
 		if (this.selectedValue < this.scrollValue) this.scrollValue = this.selectedValue;
-		if (this.selectedValue >= this.scrollValue + this.pageSize) this.scrollValue = this.selectedValue - this.pageSize + 1;
-		this.scrollValue = Math.max(0, Math.min(this.scrollValue, max));
+		this.scrollValue = Math.max(0, Math.min(this.scrollValue, this.selectedValue));
+		const filterRows = this.pickerOptions.showFilter === false ? 0 : 1;
+		const capacity = Math.max(1, this.maxBodyHeight - filterRows);
+		const width = Math.max(1, this.innerWidth);
+		let used = 0;
+		for (let index = this.scrollValue; index <= this.selectedValue; index += 1) {
+			used += this.rowLineCount(this.filteredValue[index]!, width);
+		}
+		while (this.scrollValue < this.selectedValue && used > capacity) {
+			used -= this.rowLineCount(this.filteredValue[this.scrollValue]!, width);
+			this.scrollValue += 1;
+		}
 	}
 
 	protected rowParts(item: PickerItem, selected: boolean): Part[] {
@@ -352,9 +389,21 @@ export class ModalPicker extends ModalFrame {
 		this.setSplit(wantSplit);
 		// На узком экране правой панели нет — не резервируем её высоту.
 		const previewMax = this.split ? this.maxPreviewLines() : 0;
-		const contentRows = Math.max(this.filteredValue.length + filterRows, previewMax);
+		const width = Math.max(1, this.innerWidth);
+		const bannerLines = this.pickerOptions.banner ? wrapText(this.pickerOptions.banner, width) : [];
+		let totalListLines = 0;
+		let lastSection: string | undefined;
+		for (const item of this.filteredValue) {
+			if (item.section && item.section !== lastSection) {
+				totalListLines += 1;
+				lastSection = item.section;
+			}
+			totalListLines += this.rowLineCount(item, width);
+		}
+		const bannerHeight = bannerLines.length > 0 ? bannerLines.length + 1 : 0;
+		const contentRows = Math.max(bannerHeight + totalListLines + filterRows, previewMax);
 		const bodyHeight = Math.max(1, Math.min(this.maxBodyHeight, contentRows));
-		// Заполняем всю фактическую высоту body, без дыры под 12-й строкой.
+		// Заполняем всю фактическую высоту body, без дыры под последней строкой.
 		this.pageSize = Math.max(1, Math.min(this.pickerOptions.maxVisible ?? Number.MAX_SAFE_INTEGER, bodyHeight - filterRows));
 		this.clampScroll();
 		if (this.selectedValue >= this.filteredValue.length && this.filteredValue.length > 0) {
@@ -386,6 +435,13 @@ export class ModalPicker extends ModalFrame {
 			});
 		}
 
+		if (bannerLines.length > 0) {
+			for (const line of bannerLines) {
+				rows.push({ parts: [{ text: line, fg: this.theme.fg }], flat: true });
+			}
+			rows.push({ parts: [{ text: "", fg: this.theme.dim }], flat: true });
+		}
+
 		if (shown === 0) {
 			rows.push({ parts: [{ text: this.pickerOptions.emptyText ?? "Nothing found", fg: this.theme.muted }], flat: true });
 			this.setRows(rows);
@@ -394,29 +450,37 @@ export class ModalPicker extends ModalFrame {
 			return;
 		}
 
-		const end = Math.min(this.filteredValue.length, this.scrollValue + this.pageSize);
+		const capacity = Math.max(1, bodyHeight - filterRows - bannerHeight);
+		let linesUsed = 0;
 		let previousSection: string | undefined;
-		for (let index = this.scrollValue; index < end; index += 1) {
+		for (let index = this.scrollValue; index < this.filteredValue.length; index += 1) {
 			const item = this.filteredValue[index]!;
 			if (item.section && item.section !== previousSection) {
+				if (linesUsed >= capacity) break;
 				rows.push({ parts: [{ text: item.section.toUpperCase(), fg: this.theme.dim, bold: true }], flat: true });
 				previousSection = item.section;
+				linesUsed += 1;
 			}
 			const selected = index === this.selectedValue;
-			const parts = fitParts(this.rowParts(item, selected), this.innerWidth);
-			rows.push({
-				parts,
-				selected,
-				onPress: () => {
-					this.selectedValue = index;
-					this.clampScroll();
-					this.render();
-					this.activate("mouse");
-				},
-				onWheel: (direction) => {
-					if (direction !== 0) this.move(direction * 3);
-				},
-			});
+			const wrapped = wrapParts(this.rowParts(item, selected), width, { continuationIndent: 2 });
+			for (const parts of wrapped) {
+				if (linesUsed >= capacity) break;
+				rows.push({
+					parts,
+					selected,
+					onPress: () => {
+						this.selectedValue = index;
+						this.clampScroll();
+						this.render();
+						this.activate("mouse");
+					},
+					onWheel: (direction) => {
+						if (direction !== 0) this.move(direction * 3);
+					},
+				});
+				linesUsed += 1;
+			}
+			if (linesUsed >= capacity) break;
 		}
 		this.setRows(rows);
 		this.setPreviewRows(this.previewRows(this.selectedItem));
@@ -429,19 +493,25 @@ export class ModalPicker extends ModalFrame {
 		const data = item ? this.pickerOptions.preview?.(item) : undefined;
 		if (!data) return [];
 		const rows: RowView[] = [];
+		const width = this.previewWidth();
 		if (data.title) rows.push({ parts: [{ text: data.title, fg: this.theme.accent, bold: true }], flat: true });
 		for (const line of data.lines) {
+			const color = previewColor(this.theme, line.color);
 			if (line.key) {
-				rows.push({
-					parts: [
-						{ text: padEnd(line.key, 10), fg: this.theme.muted },
-						{ text: line.value, fg: previewColor(this.theme, line.color), bold: line.bold },
-					],
-					flat: true,
-				});
+				const keyWidth = Math.min(10, Math.max(1, width));
+				const label = padEnd(line.key, keyWidth);
+				for (const text of wrapLabeledText(label, line.value, width, keyWidth)) {
+					rows.push({
+						parts: [
+							{ text: text.slice(0, keyWidth), fg: this.theme.muted },
+							{ text: text.slice(keyWidth), fg: color, bold: line.bold },
+						],
+						flat: true,
+					});
+				}
 			} else {
-				for (const part of this.wrapPreview(line.value, this.previewWidth())) {
-					rows.push({ parts: [{ text: part, fg: previewColor(this.theme, line.color), bold: line.bold }], flat: true });
+				for (const text of wrapText(line.value, width)) {
+					rows.push({ parts: [{ text, fg: color, bold: line.bold }], flat: true });
 				}
 			}
 		}
@@ -474,26 +544,8 @@ export class ModalPicker extends ModalFrame {
 	}
 
 	private previewWidth(): number {
-		return Math.max(12, Math.floor((this.root.width - 2) * 0.44) - 3);
-	}
-
-	private wrapPreview(text: string, width: number): string[] {
-		const out: string[] = [];
-		for (const logical of text.split("\n")) {
-			if (logical.length <= width) {
-				out.push(logical);
-				continue;
-			}
-			let rest = logical;
-			while (rest.length > width) {
-				let cut = rest.lastIndexOf(" ", width);
-				if (cut <= 0) cut = width;
-				out.push(rest.slice(0, cut));
-				rest = rest.slice(cut).replace(/^ /, "");
-			}
-			out.push(rest);
-		}
-		return out.length > 0 ? out : [""];
+		const total = typeof this.root.width === "number" ? this.root.width : this.renderer.width;
+		return Math.max(12, Math.floor(total * 0.44) - 5);
 	}
 
 	destroy(): void {

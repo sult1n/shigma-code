@@ -16,6 +16,7 @@ import { ModelConfigStore } from "../services/model-config.ts";
 import { ModalPicker, type PreviewData } from "./modal-picker.ts";
 import type { RowView } from "./frame.ts";
 import type { Part } from "./styled.ts";
+import { wrapText } from "./text-wrap.ts";
 import { formatTokens } from "../../../state/metrics.ts";
 import { pasteText } from "../../../format/paste.ts";
 
@@ -249,10 +250,14 @@ export class ModelPickerModal extends ModalPicker {
 		this.setFooterRight(this.addPath());
 		this.setRows(rows);
 		this.setSplit(true);
-		const preview = [
-			{ parts: [{ text: "models.yml", fg: this.theme.accent, bold: true }], flat: true } as RowView,
-			...this.yamlPreview().split("\n").map<RowView>((line) => ({ parts: [{ text: line, fg: this.theme.muted }], flat: true })),
-		];
+		const totalWidth = typeof this.root.width === "number" ? this.root.width : this.renderer.width;
+		const previewWidth = Math.max(12, Math.floor(totalWidth * 0.44) - 5);
+		const preview: RowView[] = [{ parts: [{ text: "models.yml", fg: this.theme.accent, bold: true }], flat: true }];
+		for (const raw of this.yamlPreview().split("\n")) {
+			for (const line of wrapText(raw, previewWidth)) {
+				preview.push({ parts: [{ text: line, fg: this.theme.muted }], flat: true });
+			}
+		}
 		this.setPreviewRows(preview);
 		this.setBodyHeight(Math.max(1, Math.min(this.maxBodyHeight, Math.max(rows.length, preview.length))));
 	}

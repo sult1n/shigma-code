@@ -9,6 +9,7 @@ import type { Part } from "./styled.ts";
 import { pasteText } from "../../../format/paste.ts";
 import { shortcutKeyName } from "../../../format/keyboard.ts";
 import { LineInput } from "../../../format/line-input.ts";
+import { wrapLabeledText } from "./text-wrap.ts";
 import {
 	applyBtwDelta,
 	btwStatusLabel,
@@ -25,39 +26,19 @@ export type BtwModalOptions = {
 	onRestart?: () => void;
 };
 
-function wrapPlain(text: string, width: number): string[] {
-	const limit = Math.max(1, width);
-	const out: string[] = [];
-	for (const logical of text.replace(/\t/g, "  ").split(/\r?\n/)) {
-		if (logical.length <= limit) {
-			out.push(logical);
-			continue;
-		}
-		let rest = logical;
-		while (rest.length > limit) {
-			let cut = rest.lastIndexOf(" ", limit);
-			if (cut <= 0) cut = limit;
-			out.push(rest.slice(0, cut));
-			rest = rest.slice(cut).replace(/^ /, "");
-		}
-		out.push(rest);
-	}
-	return out.length > 0 ? out : [""];
-}
-
 function pushPrefixed(rows: RowView[], prefix: string, text: string, fg: string, prefixFg: string, width: number): void {
+	const lines = wrapLabeledText(prefix, text, Math.max(1, width), prefix.length);
 	const pad = " ".repeat(prefix.length);
-	const lines = wrapPlain(text, Math.max(1, width - prefix.length));
 	lines.forEach((line, index) => {
 		const parts: Part[] =
 			index === 0
 				? [
 						{ text: prefix, fg: prefixFg, bold: true },
-						{ text: line, fg },
+						{ text: line.slice(prefix.length), fg },
 					]
 				: [
 						{ text: pad, fg: prefixFg },
-						{ text: line, fg },
+						{ text: line.slice(pad.length), fg },
 					];
 		rows.push({ parts, flat: true });
 	});

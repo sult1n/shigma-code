@@ -667,7 +667,7 @@ export class ManagementController {
 						return {
 							id: record.id,
 							title: record.question || record.id,
-							description: `${turn.status} · ${preview.length > 80 ? `${preview.slice(0, 79)}…` : preview}`,
+							description: `${turn.status} · ${preview}`,
 						};
 					}),
 					onActivate: (item) => {
@@ -757,7 +757,8 @@ export class ManagementController {
 				};
 				const modal = new ModalPicker(this.options.renderer, this.themeValue, {
 					title,
-					subtitle: message,
+					subtitle: "goal",
+					banner: message,
 					footerRight: "/goal",
 					items: [
 						{ id: "cancel", title: "Cancel", description: "Keep the current goal" },

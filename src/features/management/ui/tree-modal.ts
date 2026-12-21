@@ -5,7 +5,7 @@
 import type { CliRenderer, KeyEvent } from "@opentui/core";
 import type { PickerItem, SessionEntry, ThemeTokens } from "../types.ts";
 import type { RpcActions } from "../services/rpc-actions.ts";
-import { TreeController, formatTreeRow, treePrefix, type EntryKind, type TreeRow } from "../services/tree.ts";
+import { TreeController, entryPreview, formatTreeRow, treePrefix, type EntryKind, type TreeRow } from "../services/tree.ts";
 import { InputModal } from "./input-modal.ts";
 import { ModalPicker } from "./modal-picker.ts";
 import type { Part } from "./styled.ts";
@@ -81,10 +81,14 @@ export class TreeModal extends ModalPicker {
 		}
 	}
 
+	private rowPreview(row: TreeRow): string {
+		return entryPreview(row.entry, Number.POSITIVE_INFINITY);
+	}
+
 	private toItems(): PickerItem[] {
 		return this.rows.map((row) => ({
 			id: row.entry.id,
-			title: row.preview,
+			title: this.rowPreview(row),
 			description: row.kind === "entry" ? row.entry.type : row.kind,
 			badge: row.label,
 			current: row.entry.id === this.leafId,
@@ -101,7 +105,7 @@ export class TreeModal extends ModalPicker {
 		];
 		if (row.label) parts.push({ text: `[${row.label}] `, fg: t.accent, bold: true });
 		parts.push({ text: `${row.kind}: `, fg: t[KIND_COLOR[row.kind]] });
-		parts.push({ text: row.preview || "(empty)", fg: row.active ? t.fg : t.muted });
+		parts.push({ text: this.rowPreview(row) || "(empty)", fg: row.active ? t.fg : t.muted });
 		return parts;
 	}
 

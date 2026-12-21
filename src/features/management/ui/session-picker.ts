@@ -140,7 +140,7 @@ export class SessionPickerModal extends ModalPicker {
 			const { title, description } = formatSessionRow(session);
 			return {
 				id: session.id,
-				title,
+				title: session.title || session.prompt || session.preview || title,
 				description,
 				current: Boolean(this.currentFile && session.path === this.currentFile),
 				payload: session,

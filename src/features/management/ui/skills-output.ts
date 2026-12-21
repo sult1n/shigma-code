@@ -3,6 +3,7 @@ import type { CliRenderer, KeyEvent } from "@opentui/core";
 import type { ThemeTokens } from "../types.ts";
 import { ModalFrame, type RowView } from "./frame.ts";
 import type { Part } from "./styled.ts";
+import { wrapLines } from "./text-wrap.ts";
 
 export type SkillsOutputOptions = {
 	title: string;
@@ -51,12 +52,22 @@ export class SkillsOutputModal extends ModalFrame {
 		this.render();
 	}
 
+	private wrapped(): string[] {
+		return wrapLines(this.linesValue, Math.max(1, this.innerWidth), { hangingLabels: true });
+	}
+
+	private maxScroll(lines: readonly string[]): number {
+		return Math.max(0, lines.length - Math.max(1, this.innerHeight));
+	}
+
 	handleKey(key: KeyEvent): boolean {
 		if (this.closed) return false;
 		if (key.name === "escape") {
 			this.requestClose();
 			return true;
 		}
+		const lines = this.wrapped();
+		const maxScroll = this.maxScroll(lines);
 		const page = Math.max(1, this.innerHeight - 1);
 		if (key.name === "up") {
 			this.scrollValue = Math.max(0, this.scrollValue - 1);
@@ -64,7 +75,7 @@ export class SkillsOutputModal extends ModalFrame {
 			return true;
 		}
 		if (key.name === "down") {
-			this.scrollValue = Math.min(Math.max(0, this.linesValue.length - this.innerHeight), this.scrollValue + 1);
+			this.scrollValue = Math.min(maxScroll, this.scrollValue + 1);
 			this.render();
 			return true;
 		}
@@ -74,7 +85,7 @@ export class SkillsOutputModal extends ModalFrame {
 			return true;
 		}
 		if (key.name === "pagedown") {
-			this.scrollValue = Math.min(Math.max(0, this.linesValue.length - this.innerHeight), this.scrollValue + page);
+			this.scrollValue = Math.min(maxScroll, this.scrollValue + page);
 			this.render();
 			return true;
 		}
@@ -84,7 +95,7 @@ export class SkillsOutputModal extends ModalFrame {
 			return true;
 		}
 		if (key.name === "end") {
-			this.scrollValue = Math.max(0, this.linesValue.length - this.innerHeight);
+			this.scrollValue = maxScroll;
 			this.render();
 			return true;
 		}
@@ -110,11 +121,14 @@ export class SkillsOutputModal extends ModalFrame {
 
 	protected render(): void {
 		if (this.closed) return;
+		const lines = this.wrapped();
 		const height = Math.max(1, this.innerHeight);
-		const start = Math.min(this.scrollValue, Math.max(0, this.linesValue.length - height));
+		const maxScroll = Math.max(0, lines.length - height);
+		this.scrollValue = Math.max(0, Math.min(this.scrollValue, maxScroll));
+		const start = this.scrollValue;
 		const rows: RowView[] = [];
-		for (let index = start; index < Math.min(this.linesValue.length, start + height); index += 1) {
-			const line = this.linesValue[index]!;
+		for (let index = start; index < Math.min(lines.length, start + height); index += 1) {
+			const line = lines[index]!;
 			const parts: Part[] = [{ text: line, fg: this.theme.fg }];
 			rows.push({ parts });
 		}
