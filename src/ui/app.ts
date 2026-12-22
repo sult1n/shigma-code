@@ -69,6 +69,8 @@ export type AppHandlers = {
 	onPromoteQueued?(text: string): void;
 	/** Выделение мышью завершено (для copyOnSelect). */
 	onSelectionFinished?(text: string): void;
+	/** Убрать прикреплённую картинку по индексу (клик по × в строке вложения). */
+	onRemoveImage?(index: number): void;
 	/** R в /prompts: откат к промпту (navigate_tree). */
 	onRewind?(blockId: string): void;
 	onJump?(blockId: string): void;
@@ -381,6 +383,7 @@ export class App {
 				{ name: "return", shift: true, action: "newline" },
 				{ name: "enter", shift: true, action: "newline" },
 				{ name: "j", ctrl: true, action: "newline" },
+				{ name: "a", ctrl: true, shift: true, action: "select-all" },
 				{ name: "home", action: "line-home" },
 				{ name: "end", action: "line-end" },
 			],
@@ -514,6 +517,7 @@ export class App {
 		this.root.add(this.composer);
 		this.root.add(status);
 		renderer.root.add(this.root);
+		this.root.onMouseDown = (event: MouseEvent) => this.onRootMouseDown(event);
 		renderer.on("resize", this.onResize);
 
 		this.textarea.focusable = true;
@@ -612,6 +616,41 @@ export class App {
 	/** Текст текущего выделения. */
 	selectedText(): string {
 		return this.selection.extract(this.lineViews).text;
+	}
+
+	/** Текст выделения внутри prompt-инпута. */
+	hasPromptSelection(): boolean {
+		try {
+			return this.textarea.hasSelection() && this.textarea.getSelectedText().length > 0;
+		} catch {
+			return false;
+		}
+	}
+
+	selectedPromptText(): string {
+		try {
+			return this.textarea.hasSelection() ? this.textarea.getSelectedText() : "";
+		} catch {
+			return "";
+		}
+	}
+
+	clearPromptSelection(): void {
+		try {
+			if (!this.textarea.hasSelection()) return;
+			this.textarea.clearSelection();
+			this.renderer.requestRender?.();
+		} catch {
+			// textarea недоступна
+		}
+	}
+
+	private onRootMouseDown(event: MouseEvent): void {
+		if (event.button !== 0) return;
+		if (this.selection.active) this.clearSelection();
+		// Клик по самому textarea начинает/переносит курсор и новое выделение;
+		// не сбрасываем его здесь, чтобы не сломать drag-select внутри prompt.
+		if (event.target !== this.textarea) this.clearPromptSelection();
 	}
 
 	/** Закрыть верхний оверлей (Esc): сейчас это /prompts. */
@@ -1532,6 +1571,14 @@ export class App {
 		return this.textarea.plainText ?? "";
 	}
 
+	getCursorOffset(): number {
+		try {
+			return this.textarea.cursorOffset ?? this.getInput().length;
+		} catch {
+			return this.getInput().length;
+		}
+	}
+
 	getAttachments(): readonly PromptImage[] {
 		return this.attachments;
 	}
@@ -2144,8 +2191,15 @@ export class App {
 				wrapMode: "none",
 				selectable: false,
 			});
+			const remove = new TextRenderable(this.renderer, {
+				content: styled([{ text: "  ×", fg: t.dim }]),
+				flexShrink: 0,
+				selectable: false,
+			});
+			remove.onMouseDown = () => this.handlers.onRemoveImage?.(index);
 			row.add(tag);
 			row.add(meta);
+			row.add(remove);
 			this.attachmentBox.add(row);
 		});
 		const extra = this.attachments.length - visible.length;

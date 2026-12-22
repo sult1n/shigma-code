@@ -38,6 +38,16 @@ function takeByWidth(text: string, width: number): [head: string, rest: string] 
 	return [head, text.slice(index)];
 }
 
+/** Truncate `text` to display width, appending an ellipsis when cut. */
+export function truncateText(text: string, width: number): string {
+	const limit = Math.max(0, Math.floor(width));
+	if (limit <= 0) return "";
+	if (displayWidth(text) <= limit) return text;
+	if (limit === 1) return "…";
+	const [head] = takeByWidth(text, limit - 1);
+	return `${head}…`;
+}
+
 function normalizeText(text: string): string {
 	return text.replace(/\r\n?/g, "\n").replace(/\t/g, "  ");
 }

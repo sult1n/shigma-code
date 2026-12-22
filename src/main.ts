@@ -560,6 +560,9 @@ async function main(): Promise<void> {
 				app.clearSelection();
 				app.setNotice(result.status);
 			},
+			onRemoveImage: (index) => {
+				removePendingImage(index);
+			},
 		},
 	);
 	appRef = app;
@@ -653,14 +656,14 @@ async function main(): Promise<void> {
 		app.setAttachments([]);
 		if (notice) app.setNotice("Images cleared");
 	}
-	function removeLastPendingImage(): boolean {
-		const removed = pendingImages.pop();
-		if (!removed) return false;
+	function removePendingImage(index: number): boolean {
+		if (index < 0 || index >= pendingImages.length) return false;
+		const removed = pendingImages[index]!;
+		pendingImages = pendingImages.filter((_, current) => current !== index);
 		app.setAttachments(pendingImages);
 		app.setNotice(`Removed ${removed.name ?? "image"}`);
 		return true;
 	}
-
 	let catalog = builtinCatalog();
 	app.initAutocomplete(catalog, backendCwd);
 	const actions = new RpcActions(transportProxy as never, {
@@ -1286,15 +1289,20 @@ async function main(): Promise<void> {
 
 	/** Ctrl+C по матрице resilience: copy → abort → clear input → exit. */
 	function handleCtrlC(): void {
+		const transcriptSelection = app.hasSelection() ? app.selectedText() : "";
+		const promptSelection = transcriptSelection ? "" : app.selectedPromptText();
 		performCtrlC(
 			{
-				selectionText: app.hasSelection() ? app.selectedText() : "",
+				selectionText: transcriptSelection || promptSelection,
 				isStreaming: streaming || shellRunning || compacting,
 				inputText: app.getInput(),
 			},
 			{
 				copy: (text) => copyText(text, { env: process.env }),
-				clearSelection: () => app.clearSelection(),
+				clearSelection: () => {
+					if (transcriptSelection) app.clearSelection();
+					if (promptSelection) app.clearPromptSelection();
+				},
 				abort: () => cancelWork(),
 				clearInput: () => app.setInput(""),
 				exit: () => quitApp(),
@@ -2013,7 +2021,7 @@ async function main(): Promise<void> {
 					return;
 				}
 				if (verb === "remove" || verb === "rm" || verb === "undo") {
-					if (!removeLastPendingImage()) app.setNotice("No images attached");
+					if (!removePendingImage(pendingImages.length - 1)) app.setNotice("No images attached");
 					return;
 				}
 				const paths = splitPathArgs(raw);
@@ -2437,7 +2445,8 @@ async function main(): Promise<void> {
 			void pasteClipboard();
 			return;
 		}
-		// Backspace на пустом вводе убирает последнюю прикреплённую картинку.
+		// Backspace в начале ввода (включая пустой prompt) убирает последнюю
+		// прикреплённую картинку, не трогая уже набранный текст.
 		if (
 			app.isComposerFocused() &&
 			!key.ctrl &&
@@ -2445,12 +2454,13 @@ async function main(): Promise<void> {
 			!key.meta &&
 			!key.option &&
 			name === "backspace" &&
-			app.getInput().length === 0 &&
+			app.getCursorOffset() === 0 &&
+			!app.hasPromptSelection() &&
 			pendingImages.length > 0
 		) {
 			key.preventDefault();
 			key.stopPropagation();
-			removeLastPendingImage();
+			removePendingImage(pendingImages.length - 1);
 			return;
 		}
 		// Shift+Enter / Ctrl+J — перевод строки. Перехватываем до textarea:

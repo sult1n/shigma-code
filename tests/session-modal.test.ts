@@ -88,7 +88,9 @@ test("/sessions collapses long prompts and Tab expands/collapses the selected ro
 		await app.type("/sessions");
 		await app.key("enter");
 		let screen = await app.waitForText("all projects · 1", 20_000);
-		assert.ok(screen.some((line) => line.includes("Start ")), screen.join("\n"));
+		const row = screen.find((line) => line.includes("Start "));
+		assert.ok(row, screen.join("\n"));
+		assert.ok(row!.includes("msgs") && row!.includes("…"), `collapsed session row must stay on one line:\n${screen.join("\n")}`);
 		assert.ok(!screen.some((line) => line.includes("TAIL-MARKER")), `long prompt must be collapsed:\n${screen.join("\n")}`);
 		await app.key("tab");
 		screen = await app.waitForText("TAIL-MARKER", 10_000);

@@ -15,6 +15,8 @@ import {
 	type SessionSummary,
 } from "../services/session-store.ts";
 import { ModalPicker, type PreviewData } from "./modal-picker.ts";
+import type { Part } from "./styled.ts";
+import { displayWidth, truncateText } from "./text-wrap.ts";
 import { shortcutKeyName } from "../../../format/keyboard.ts";
 
 export type SessionPickerActions = Pick<
@@ -51,7 +53,6 @@ function previewSession(item: PickerItem): PreviewData | undefined {
 			: new Date(session.modified).toISOString();
 	const prompt = session.prompt ?? session.preview;
 	const lines: PreviewData["lines"] = [
-		{ key: "Model", value: session.model ?? "—" },
 		{ key: "Directory", value: session.cwd },
 		{ key: "Messages", value: String(session.messageCount) },
 	];
@@ -83,6 +84,7 @@ export class SessionPickerModal extends ModalPicker {
 			emptyText: "No sessions found",
 			split: true,
 			preview: previewSession,
+			rowRenderer: (item, selected, picker) => this.sessionRowParts(item, selected, picker.innerWidth),
 			onActivate: (item) => void this.activateItem(item),
 			onCancel: () => options.onClose?.(),
 			onKey: (key, picker) => this.customKey(key, picker),
@@ -136,6 +138,40 @@ export class SessionPickerModal extends ModalPicker {
 		const scope = this.allProjects ? "all projects" : "current project";
 		this.setTitle("Sessions", `${scope} · ${this.sessions.length}`);
 		this.setFooter(this.defaultFooter());
+	}
+
+	/** Одна строка на сессию в свёрнутом списке; Tab-раскрытие сохраняет полный prompt. */
+	private sessionRowParts(item: PickerItem, selected: boolean, width: number): Part[] {
+		const t = this.theme;
+		const session = item.payload as SessionSummary | undefined;
+		const expanded = Boolean(session && this.expandedId === session.id);
+		if (expanded) {
+			const parts: Part[] = [
+				{ text: selected ? "▸ " : "  ", fg: t.accent, bold: selected },
+				{ text: item.title, fg: item.disabled ? t.dim : t.fg, bold: selected || item.current },
+			];
+			if (item.description) parts.push({ text: `  ${item.description}`, fg: t.muted });
+			return parts;
+		}
+		const total = Math.max(1, Math.floor(width));
+		const contentWidth = Math.max(1, total - 2);
+		const title = (item.title || "(empty session)").replace(/\s+/g, " ").trim() || "(empty session)";
+		const description = item.description ? `  ${item.description}` : "";
+		const titleWidth = displayWidth(title);
+		const descriptionWidth = displayWidth(description);
+		const minTitleWidth = Math.min(titleWidth, Math.max(8, Math.floor(contentWidth * 0.45)));
+		const descriptionBudget = description ? Math.min(descriptionWidth, Math.max(0, contentWidth - minTitleWidth)) : 0;
+		const titleText = truncateText(title, Math.max(1, contentWidth - descriptionBudget));
+		const descriptionText =
+			descriptionBudget > 0
+				? truncateText(description, Math.max(0, contentWidth - displayWidth(titleText)))
+				: "";
+		const parts: Part[] = [
+			{ text: selected ? "▸ " : "  ", fg: t.accent, bold: selected },
+			{ text: titleText, fg: item.disabled ? t.dim : t.fg, bold: selected || item.current },
+		];
+		if (descriptionText) parts.push({ text: descriptionText, fg: t.muted });
+		return parts;
 	}
 
 	private toItems(): PickerItem[] {

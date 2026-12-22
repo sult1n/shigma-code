@@ -692,7 +692,7 @@ export function formatSessionRow(summary: SessionSummary): { title: string; desc
 	})();
 	const project = summary.cwd.split(/[\\/]+/).filter(Boolean).pop() ?? summary.cwd;
 	const title = summary.title || summary.preview || "(empty session)";
-	const description = [stamp, project, summary.model ?? "model ?", `${summary.messageCount} msgs`].join(" · ");
+	const description = [stamp, project, `${summary.messageCount} msgs`].join(" · ");
 	return { title, description };
 }
 

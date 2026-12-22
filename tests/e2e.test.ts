@@ -258,6 +258,16 @@ test("selection: drag по прокрученной кириллице, highligh
 		let afterCopy = 0;
 		for (let row = 0; row < app.rows; row += 1) afterCopy += await app.bgCount(row, accent);
 		assert.equal(afterCopy, 0, "выделение сброшено после копирования");
+
+		await app.drag(tool!.col + 2, tool!.row, body!.col + 20, body!.row);
+		let selectedAgain = 0;
+		for (let row = 0; row < app.rows; row += 1) selectedAgain += await app.bgCount(row, accent);
+		assert.ok(selectedAgain > 0, "повторное выделение мышью работает");
+		await app.click(2, app.rows - 1);
+		await sleep(150);
+		let afterClick = 0;
+		for (let row = 0; row < app.rows; row += 1) afterClick += await app.bgCount(row, accent);
+		assert.equal(afterClick, 0, "одиночный левый клик сбрасывает выделение");
 	} finally {
 		await app.close();
 	}

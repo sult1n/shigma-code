@@ -46,6 +46,11 @@ test("sessions: sort by last user prompt, not file mtime or last opened", () => 
 		);
 		assert.equal(sorted[0]!.lastUserPromptAt, Date.parse("2026-12-02T12:00:00.000Z"));
 		assert.equal(sorted[2]!.lastUserPromptAt, undefined);
+		sorted[0]!.model = "deepseek/deepseek-v4.1-flash-1214-free";
+		const row = formatSessionRow(sorted[0]!);
+		assert.doesNotMatch(row.description, /deepseek/, "model is intentionally omitted from session rows");
+		assert.match(row.description, /2026-12-02/);
+		assert.match(row.description, /msgs/);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

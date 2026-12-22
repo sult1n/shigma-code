@@ -165,3 +165,50 @@ esac
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("PTY: картинку можно убрать из prompt без стирания набранного текста", { timeout: 60_000 }, async () => {
+	const dir = mkdtempSync(join(tmpdir(), "shigma-image-remove-"));
+	const pngPath = join(dir, "remove.png");
+	writeFileSync(pngPath, PNG);
+	const app = await boot();
+	try {
+		await app.type(`/image ${pngPath}`);
+		await app.key("enter");
+		await app.waitForText("[image 1]", 10_000);
+		await app.type("keep this prompt text");
+		await app.waitForText("> keep this prompt text", 10_000);
+
+		// Курсор в начало prompt: Backspace убирает вложение, текст остаётся.
+		await app.key("ctrl+a");
+		await app.key("backspace");
+		let screen = await app.waitFor(
+			(lines) =>
+				!lines.some((line) => line.includes("[image 1]")) &&
+				lines.some((line) => line.includes("> keep this prompt text")),
+			10_000,
+		);
+		assert.ok(screen.some((line) => line.includes("Removed remove.png")), screen.join("\n"));
+
+		// Клик по × в строке вложения тоже убирает картинку, сохраняя prompt.
+		await app.key("ctrl+c");
+		await app.waitFor((lines) => !lines.some((line) => line.includes("> keep this prompt text")), 5_000);
+		await app.type(`/image ${pngPath}`);
+		await app.key("enter");
+		screen = await app.waitForText("[image 1]", 10_000);
+		await app.type("click keeps this prompt");
+		await app.waitForText("> click keeps this prompt", 10_000);
+		const remove = await app.find("×");
+		assert.ok(remove, screen.join("\n"));
+		await app.click(remove!.col + 1, remove!.row + 1);
+		screen = await app.waitFor(
+			(lines) =>
+				!lines.some((line) => line.includes("[image 1]")) &&
+				lines.some((line) => line.includes("> click keeps this prompt")),
+			10_000,
+		);
+		assert.ok(screen.some((line) => line.includes("Removed remove.png")), screen.join("\n"));
+	} finally {
+		await app.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
