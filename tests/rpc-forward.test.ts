@@ -50,6 +50,58 @@ test("queuePrompt: follow_up-кадр без ожидания", () => {
 	assert.equal(frame.message, "next task");
 });
 
+test("sendPrompt/queuePrompt/steerPrompt: images уходят в RPC без клиентских метаданных", () => {
+	const { backend, sent } = fakeBackend();
+	const image = {
+		type: "image" as const,
+		data: "AAAA",
+		mimeType: "image/png",
+		detail: "high" as const,
+		name: "shot.png",
+		width: 640,
+		height: 480,
+		size: 3,
+	};
+	backend.sendPrompt("look", [image]);
+	backend.queuePrompt("later", [image]);
+	backend.steerPrompt("now", [image]);
+	for (const type of ["prompt", "follow_up", "steer"]) {
+		const frame = sent.find((entry) => entry.type === type);
+		assert.ok(frame, type);
+		assert.deepEqual(frame.images, [{ type: "image", data: "AAAA", mimeType: "image/png", detail: "high" }]);
+		const sentImage = (frame.images as Array<Record<string, unknown>>)[0]!;
+		assert.equal(Object.hasOwn(sentImage, "name"), false);
+	}
+});
+
+test("message_end с картинкой: user_message получает mime и не теряет image-only prompt", () => {
+	const { events, dispatch } = fakeBackend();
+	dispatch({
+		type: "message_end",
+		messageId: "msg-img-1",
+		message: {
+			role: "user",
+			content: [
+				{ type: "text", text: "что на скрине?" },
+				{ type: "image", data: "AAAA", mimeType: "image/webp" },
+			],
+		},
+	});
+	let user = events.find((event) => event.type === "user_message") as Extract<BackendEvent, { type: "user_message" }>;
+	assert.ok(user);
+	assert.equal(user.text, "что на скрине?");
+	assert.deepEqual(user.images, ["image/webp"]);
+
+	dispatch({
+		type: "message_end",
+		messageId: "msg-img-2",
+		message: { role: "user", content: [{ type: "text", text: "" }, { type: "image", data: "AAAA", mimeType: "image/png" }] },
+	});
+	user = events.filter((event) => event.type === "user_message").at(-1) as Extract<BackendEvent, { type: "user_message" }>;
+	assert.equal(user.text, "");
+	assert.deepEqual(user.images, ["image/png"]);
+});
+
 test("queue_update: liveSteered-записи не показываются", () => {
 	const { events, dispatch } = fakeBackend();
 	dispatch({ type: "queue_update", steering: ["a", "b"], followUp: ["c"], liveSteered: 1 });

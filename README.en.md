@@ -8,7 +8,7 @@ It is not an `omp` fork: it is a standalone TypeScript/OpenTUI application that 
 ## Features
 
 - **Transcript**: markdown, expandable `Thinking` blocks, one-line tool cards, colored diffs, collapsible long-turn step groups, per-response footer with model, duration, `tok/s`, and context usage.
-- **Composer**: send, follow-up and steer while streaming, queued message editing/removal/promotion, multiline input, prompt history, `!cmd` / `!!cmd` direct shell.
+- **Composer**: send, follow-up and steer while streaming, queued message editing/removal/promotion, multiline input, prompt history, `!cmd` / `!!cmd` direct shell, image attachments (`Ctrl+V` from the clipboard, paste an image path, or `/image <path>`; `Backspace` on empty input removes the last).
 - **Autocomplete**: `/` for built-in and dynamic `omp` commands (skills, MCP prompts), `@` for fuzzy file search honoring `.gitignore`.
 - **Navigation**: mouse wheel and `PageUp`/`PageDown` scrolling (half-page; `Shift` — full page), autoscroll pause, `Ctrl+F` transcript search, prompt jumps, `Esc+Esc` → `/prompts`.
 - **Startup**: a gradient intro animation of the mascot and `shigma code` right in the app header, like omp's welcome intro; `SHIGMA_NO_SPLASH=1` disables it.
@@ -70,6 +70,7 @@ Usage: shigma [options]   (alias: shigma-code)
 | `Esc` | Close overlay / clear selection; `Esc+Esc` on empty input opens `/prompts` |
 | `Shift+Esc` | Abort the active turn/generation (default; `cancelWithEsc: true` restores plain `Esc`) |
 | `Ctrl+C` | Copy selection → abort turn → clear input → exit (priority order) |
+| `Ctrl+V` | Attach an image from the system clipboard (native OpenTUI clipboard, fallback `wl-paste`/`xclip`/`pngpaste`); `Backspace` on empty input removes the last |
 | `↑` / `↓` | Prompt history (preserving the current draft) |
 | `Ctrl+↑` / `Ctrl+↓` | Jump to previous/next prompt |
 | `PageUp` / `PageDown` / `End` | Scroll transcript by half a page / return to bottom; `Shift+PageUp`/`Shift+PageDown` — full page |
@@ -89,11 +90,12 @@ In modal input windows (`InputModal`: `/goal`, `/tree` rename, extension input/e
 
 ## Slash commands and panels
 
-Built-in commands: `/model` (`/models`, `/switch`), `/thinking` (`/effort`), `/plan`, `/vibe`, `/precise`, `/loop`, `/fresh`, `/goal`, `/guided-goal`, `/btw`, `/sessions` (`/resume`), `/tree`, `/mcp`, `/skills`, `/agents` (`/subagents`), `/settings`, `/theme`, `/title`, `/prompts` (`/rewind`), `/name`, `/new`, `/fork`, `/compact`, `/handoff`, `/export`, `/clear`, `/copy`, `/find`, `/logs`, `/help`, `/quit` (`/exit`).
+Built-in commands: `/model` (`/models`, `/switch`), `/image` (`/attach`), `/thinking` (`/effort`), `/plan`, `/vibe`, `/precise`, `/loop`, `/fresh`, `/goal`, `/guided-goal`, `/btw`, `/sessions` (`/resume`), `/tree`, `/mcp`, `/skills`, `/agents` (`/subagents`), `/settings`, `/theme`, `/title`, `/prompts` (`/rewind`), `/name`, `/new`, `/fork`, `/compact`, `/handoff`, `/export`, `/clear`, `/copy`, `/find`, `/logs`, `/help`, `/quit` (`/exit`).
 
 The dynamic `omp` catalog (`available_commands_update`) adds skill and MCP-prompt commands. Commands not handled locally are forwarded to `omp` as prompts when present in that catalog.
 
 - **`/sessions`** — select/switch sessions, fork, create a new session, delete (`d` + `y`), filter. Shows sessions from all projects by default; `a` switches to the current project, `r` refreshes. `task` subagent sessions are hidden; persistent vibe worker sessions are stored in a separate `vibe-sessions` directory and are not listed.
+- **`/image`** (`/attach`) — attach images to the next prompt: `/image <path...>` (quote paths with spaces), `/image` lists attachments, `/image rm` removes the last, `/image clear` clears all. Images are also attached when an image file path is pasted into the composer or via `Ctrl+V` from the system clipboard; attachments are sent to omp in the RPC `images` field and shown as `[image N]` above the composer and `[image] mime` in the transcript.
 - **`/tree`** — session tree navigation, summary, labels, search.
 - **`/mcp`** — inspect and toggle servers from `mcp.json`, restart the RPC worker.
 - **`/skills`** — `search`, `install`, `installed`, `update`, `uninstall`, `learned`, `forget` via `omp skill`.

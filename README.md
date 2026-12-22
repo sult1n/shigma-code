@@ -8,7 +8,7 @@
 ## Возможности
 
 - **Транскрипт**: markdown, блоки `Thinking` с раскрытием, однострочные карточки инструментов, раскрашенные diff'ы, сворачиваемые серии шагов длинного хода, футер с моделью, временем хода, `tok/s` и контекстом.
-- **Композер**: отправка, follow-up и steer во время стрима, очередь сообщений с edit/remove/promote, многострочный ввод, история промптов, `!cmd` / `!!cmd` для прямого shell.
+- **Композер**: отправка, follow-up и steer во время стрима, очередь сообщений с edit/remove/promote, многострочный ввод, история промптов, `!cmd` / `!!cmd` для прямого shell, вложения-картинки (`Ctrl+V` из буфера, вставка пути к файлу или `/image <path>`; `Backspace` на пустом вводе убирает последнюю).
 - **Автодополнение**: `/` — встроенные и динамические команды `omp` (скиллы, MCP-промпты), `@` — fuzzy-поиск файлов с учётом `.gitignore`.
 - **Навигация**: прокрутка колесом и `PageUp`/`PageDown` (полстраницы; `Shift` — полная страница), пауза автопрокрутки, поиск `Ctrl+F`, переходы между промптами, `Esc+Esc` → `/prompts`.
 - **Запуск**: стартовая градиентная анимация маскота и `shigma code` прямо в заголовке приложения, как welcome-intro в omp; отключается `SHIGMA_NO_SPLASH=1`.
@@ -70,6 +70,7 @@ Usage: shigma [options]   (alias: shigma-code)
 | `Esc` | Закрыть оверлей / снять выделение; `Esc+Esc` на пустом инпуте — `/prompts` |
 | `Shift+Esc` | Отменить активный ход/генерацию (по умолчанию; `cancelWithEsc: true` возвращает отмену по `Esc`) |
 | `Ctrl+C` | Копировать выделение → отменить ход → очистить ввод → выйти (по приоритету) |
+| `Ctrl+V` | Прикрепить картинку из системного буфера (нативный clipboard OpenTUI, fallback `wl-paste`/`xclip`/`pngpaste`); на пустом вводе `Backspace` убирает последнюю |
 | `↑` / `↓` | История промптов (с сохранением черновика) |
 | `Ctrl+↑` / `Ctrl+↓` | Переход к предыдущему/следующему промпту |
 | `PageUp` / `PageDown` / `End` | Прокрутка ленты на полстраницы / возврат к низу; `Shift+PageUp`/`Shift+PageDown` — полная страница |
@@ -89,11 +90,12 @@ Usage: shigma [options]   (alias: shigma-code)
 
 ## Слэш-команды и панели
 
-Встроенные команды: `/model` (`/models`, `/switch`), `/thinking` (`/effort`), `/plan`, `/vibe`, `/precise`, `/loop`, `/fresh`, `/goal`, `/guided-goal`, `/btw`, `/sessions` (`/resume`), `/tree`, `/mcp`, `/skills`, `/agents` (`/subagents`), `/settings`, `/theme`, `/title`, `/prompts` (`/rewind`), `/name`, `/new`, `/fork`, `/compact`, `/handoff`, `/export`, `/clear`, `/copy`, `/find`, `/logs`, `/help`, `/quit` (`/exit`).
+Встроенные команды: `/model` (`/models`, `/switch`), `/image` (`/attach`), `/thinking` (`/effort`), `/plan`, `/vibe`, `/precise`, `/loop`, `/fresh`, `/goal`, `/guided-goal`, `/btw`, `/sessions` (`/resume`), `/tree`, `/mcp`, `/skills`, `/agents` (`/subagents`), `/settings`, `/theme`, `/title`, `/prompts` (`/rewind`), `/name`, `/new`, `/fork`, `/compact`, `/handoff`, `/export`, `/clear`, `/copy`, `/find`, `/logs`, `/help`, `/quit` (`/exit`).
 
 Динамический каталог `omp` (`available_commands_update`) добавляет команды скиллов и MCP-промптов. Команды, которых нет в локальном обработчике `shigma-code`, отправляются в `omp` как prompt, если они присутствуют в его каталоге.
 
 - **`/sessions`** — выбор сессии, переключение, fork, новая сессия, удаление (`d` + `y`), фильтр. По умолчанию показывает сессии всех проектов; `a` переключает на текущий проект, `r` — refresh. Сессии субагентов `task` скрываются; сессии persistent vibe-воркеров хранятся в отдельном `vibe-sessions` и в список не попадают.
+- **`/image`** (`/attach`) — прикрепить картинки к следующему prompt: `/image <path...>` (пути с пробелами в кавычках), `/image` — список, `/image rm` — убрать последнюю, `/image clear` — очистить. Картинка также прикрепляется при вставке пути к файлу в композер и по `Ctrl+V` из системного буфера обмена; вложения уходят в omp в RPC-поле `images` и отображаются строкой `[image N]` над вводом и `[image] mime` в транскрипте.
 - **`/tree`** — дерево сессии: переход, summary, метки, поиск.
 - **`/mcp`** — просмотр и переключение серверов из `mcp.json`, перезапуск RPC-воркера.
 - **`/skills`** — `search`, `install`, `installed`, `update`, `uninstall`, `learned`, `forget` через `omp skill`.

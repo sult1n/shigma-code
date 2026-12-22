@@ -3,7 +3,7 @@
  * Никакой сети и модели — только события в том же формате, что даёт RPC.
  */
 import { appendFileSync } from "node:fs";
-import type { BackendEvent } from "../state/types.ts";
+import type { BackendEvent, PromptImage } from "../state/types.ts";
 import type { Backend } from "./types.ts";
 
 type Step = { delay: number; event: BackendEvent };
@@ -1001,9 +1001,9 @@ export class MockBackend implements Backend {
 	private aborted = false;
 	private compactingId?: string;
 	/** Промпты, ожидающие конца текущего хода (omp `follow_up`). */
-	private queued: string[] = [];
+	private queued: Array<{ text: string; images: PromptImage[] }> = [];
 	/** Сообщения, вклиниваемые в текущий ход (omp `steer`). */
-	private steering: string[] = [];
+	private steering: Array<{ text: string; images: PromptImage[] }> = [];
 	private streaming = false;
 	private turnCounter = 0;
 	private lastPrompt = "";
@@ -1023,9 +1023,10 @@ export class MockBackend implements Backend {
 		for (const listener of this.listeners) listener(event);
 	}
 
-	sendPrompt(text: string): void {
+	sendPrompt(text: string, images: readonly PromptImage[] = []): void {
 		if (!this.started) this.start();
 		if (text.trim()) this.lastPrompt = text.trim();
+		const promptImages = [...images];
 		this.aborted = false;
 		this.stallResumeCount = 0;
 		this.streaming = true;
@@ -1052,8 +1053,16 @@ export class MockBackend implements Backend {
 												: process.env.SHIGMA_MOCK_ACTIVITY === "1" && text.trim()
 													? activityScript()
 													: script();
-		if (text.trim() && steps[0]) {
-			steps[0] = { delay: 0, event: { type: "user_message", id: `u${++this.turnCounter}`, text: text.trim() } };
+		if ((text.trim() || promptImages.length > 0) && steps[0]) {
+			steps[0] = {
+				delay: 0,
+				event: {
+					type: "user_message",
+					id: `u${++this.turnCounter}`,
+					text: text.trim(),
+					...(promptImages.length > 0 ? { images: promptImages.map((image) => image.mimeType) } : {}),
+				},
+			};
 			// Startup-демо (`sendPrompt("")`) не считается активным ходом:
 			// первый пользовательский промпт должен заменять его, а не вставать в очередь.
 			if (text.trim() !== "retry-fail") {
@@ -1081,50 +1090,50 @@ export class MockBackend implements Backend {
 	}
 
 	/** `follow_up`: копим до конца текущего хода, затем стартуем следующий. */
-	queuePrompt(text: string): void {
-		if (!text.trim()) return;
+	queuePrompt(text: string, images: readonly PromptImage[] = []): void {
+		if (!text.trim() && images.length === 0) return;
 		if (!this.started) this.start();
-		this.queued.push(text.trim());
+		this.queued.push({ text: text.trim(), images: [...images] });
 		this.emitQueue();
 		if (!this.streaming) this.deliverQueued();
 	}
 
 	/** `steer`: mock доставляет в начале следующего шага текущего хода. */
-	steerPrompt(text: string): void {
-		if (!text.trim()) return;
+	steerPrompt(text: string, images: readonly PromptImage[] = []): void {
+		if (!text.trim() && images.length === 0) return;
 		if (!this.started) this.start();
-		this.steering.push(text.trim());
+		this.steering.push({ text: text.trim(), images: [...images] });
 		this.emitQueue();
 	}
 
 	removeQueued(text: string, queue: "steering" | "followUp"): void {
 		if (queue === "steering") {
-			const index = this.steering.indexOf(text);
+			const index = this.steering.findIndex((item) => item.text === text);
 			if (index >= 0) this.steering.splice(index, 1);
 		} else {
-			const index = this.queued.indexOf(text);
+			const index = this.queued.findIndex((item) => item.text === text);
 			if (index >= 0) this.queued.splice(index, 1);
 		}
 		this.emitQueue();
 	}
 
 	promoteQueued(text: string): void {
-		const index = this.queued.indexOf(text);
+		const index = this.queued.findIndex((item) => item.text === text);
 		if (index < 0) return;
-		this.queued.splice(index, 1);
-		this.steering.push(text);
+		const [item] = this.queued.splice(index, 1);
+		if (item) this.steering.push(item);
 		this.emitQueue();
 	}
 
 	private emitQueue(): void {
-		this.emit({ type: "queue", steering: [...this.steering], followUp: [...this.queued] });
+		this.emit({ type: "queue", steering: this.steering.map((item) => item.text), followUp: this.queued.map((item) => item.text) });
 	}
 
 	private deliverQueued(): void {
 		const next = this.steering.shift() ?? this.queued.shift();
 		if (next === undefined) return;
 		this.emitQueue();
-		this.sendPrompt(next);
+		this.sendPrompt(next.text, next.images);
 	}
 
 	abort(): void {
@@ -1852,8 +1861,8 @@ export class MockBackend implements Backend {
 	}
 
 	async restoreQueue(): Promise<{ steering: string[]; followUp: string[] } | undefined> {
-		const steering = [...this.steering];
-		const followUp = [...this.queued];
+		const steering = this.steering.map((item) => item.text);
+		const followUp = this.queued.map((item) => item.text);
 		this.steering = [];
 		this.queued = [];
 		this.emitQueue();

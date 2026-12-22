@@ -83,10 +83,14 @@ import {
 	validateThinkingLevel,
 } from "./features/management/ui/thinking-picker.ts";
 import { BELL } from "./format/osc52.ts";
+import { pasteText } from "./format/paste.ts";
 import { isRealBackgroundJob } from "./format/dock.ts";
+import { loadImageFile, resolvePastedImagePaths, splitPathArgs } from "./features/images/image-input.ts";
+import { readClipboardImageAsync } from "./features/images/clipboard-image.ts";
 import type { GenerationRetry, GenerationStatus } from "./ui/generation-status.ts";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { basename, dirname, join } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_THEME, loadThemes, type Theme } from "./themes/index.ts";
 import {
@@ -114,7 +118,7 @@ import {
 	terminalTitlePresetLabel,
 	type TerminalTitleController,
 } from "./terminal/title.ts";
-import type { BackendEvent, UiState } from "./state/types.ts";
+import type { BackendEvent, PromptImage, UiState } from "./state/types.ts";
 
 const VERSION = "19.5.0";
 const PLAN_MODE_EXTENSION = fileURLToPath(new URL("./backend/plan-mode-extension.ts", import.meta.url));
@@ -352,6 +356,8 @@ async function main(): Promise<void> {
 	transportRef = transportProxy;
 
 	let state: UiState = { ...initialState(), collapseLongTurns: configStore.config.collapseLongTurns };
+	/** Картинки, прикреплённые к следующему prompt (Ctrl+V / /image). */
+	let pendingImages: PromptImage[] = [];
 	terminalTitleRef = createTerminalTitle({
 		env: process.env,
 		preset: configStore.config.terminalTitlePreset,
@@ -483,7 +489,7 @@ async function main(): Promise<void> {
 		theme,
 		{ version: VERSION, cwd: backendCwd },
 		{
-			onSubmit: (text, behavior) => void submit(text, behavior),
+			onSubmit: (text, behavior, images) => void submit(text, behavior, images),
 			onAbort: () => cancelWork(),
 			onQuit: () => shutdown(0),
 			onToggleThinking: (id) => {
@@ -563,6 +569,87 @@ async function main(): Promise<void> {
 	app.setLoopState(loopIndicator(loop));
 	app.setAnimationSpeed(configStore.config.animationSpeed);
 	app.setCancelKeyHint(cancelKeyLabel().toLowerCase());
+
+	const MAX_PENDING_IMAGES = 8;
+	function addPendingImages(loaded: readonly PromptImage[], errors: readonly string[] = []): void {
+		const added: PromptImage[] = [];
+		for (const image of loaded) {
+			if (pendingImages.length + added.length >= MAX_PENDING_IMAGES) {
+				errors = [...errors, `Max ${MAX_PENDING_IMAGES} images per prompt`];
+				break;
+			}
+			added.push(image);
+		}
+		if (added.length > 0) {
+			pendingImages = [...pendingImages, ...added];
+			app.setAttachments(pendingImages);
+		}
+		if (errors.length > 0 && added.length === 0) {
+			app.setNotice(errors[0]!, "error");
+			return;
+		}
+		if (errors.length > 0) {
+			app.setNotice(`Attached ${added.length} image${added.length === 1 ? "" : "s"}; ${errors[0]}`, "error");
+			return;
+		}
+		if (added.length === 1) {
+			const image = added[0]!;
+			const dims = image.width && image.height ? ` (${image.width}x${image.height})` : "";
+			app.setNotice(`Attached ${image.name ?? "image"}${dims}`);
+			return;
+		}
+		app.setNotice(`Attached ${added.length} images`);
+	}
+	function attachImageFiles(paths: readonly string[]): void {
+		const loaded: PromptImage[] = [];
+		const errors: string[] = [];
+		for (const raw of paths) {
+			let target = raw;
+			if (raw.startsWith("file://")) {
+				try {
+					target = fileURLToPath(raw);
+				} catch {
+					errors.push(`Invalid path: ${raw}`);
+					continue;
+				}
+			} else if (raw === "~" || raw.startsWith("~/")) {
+				target = resolve(homedir(), raw.slice(2));
+			} else {
+				target = resolve(backendCwd, raw);
+			}
+			const result = loadImageFile(target);
+			if (result.ok) loaded.push(result.image);
+			else errors.push(`${raw}: ${result.error}`);
+		}
+		addPendingImages(loaded, errors);
+	}
+	let clipboardReadInFlight = false;
+	async function attachClipboardImage(): Promise<void> {
+		if (clipboardReadInFlight) return;
+		clipboardReadInFlight = true;
+		try {
+			const result = await readClipboardImageAsync({ env: process.env });
+			if (!result.ok) {
+				app.setNotice(result.error, "error");
+				return;
+			}
+			addPendingImages([result.image]);
+		} finally {
+			clipboardReadInFlight = false;
+		}
+	}
+	function clearPendingImages(notice = true): void {
+		pendingImages = [];
+		app.setAttachments([]);
+		if (notice) app.setNotice("Images cleared");
+	}
+	function removeLastPendingImage(): boolean {
+		const removed = pendingImages.pop();
+		if (!removed) return false;
+		app.setAttachments(pendingImages);
+		app.setNotice(`Removed ${removed.name ?? "image"}`);
+		return true;
+	}
 
 	let catalog = builtinCatalog();
 	app.initAutocomplete(catalog, backendCwd);
@@ -1206,7 +1293,11 @@ async function main(): Promise<void> {
 		);
 	}
 
-	async function submit(raw: string, behavior: "followUp" | "steer" = "followUp"): Promise<void> {
+	async function submit(
+		raw: string,
+		behavior: "followUp" | "steer" = "followUp",
+		images: readonly PromptImage[] = [],
+	): Promise<void> {
 		const parsed = parseInput(raw);
 		if (parsed.kind === "command") {
 			await commandFrom(parsed.name, parsed.argument);
@@ -1222,30 +1313,38 @@ async function main(): Promise<void> {
 			history.add(raw);
 			return;
 		}
-		if (!parsed.text) return;
-		history.add(parsed.text);
-		sendUserText(parsed.text, behavior);
+		if (!parsed.text && images.length === 0) return;
+		history.add(parsed.text || `[${images.length} image${images.length === 1 ? "" : "s"}]`);
+		sendUserText(parsed.text, behavior, images);
+		if (pendingImages.length > 0) {
+			pendingImages = [];
+			app.setAttachments([]);
+		}
 	}
 
 	/** Начать новый ход с готовым prompt (обычным или loop-итерацией). */
-	function sendPromptNow(text: string): void {
+	function sendPromptNow(text: string, images: readonly PromptImage[] = []): void {
 		lastTurnStartedAt = Date.now();
 		streaming = true;
 		// Новый ход: старые running-агенты/джобы не должны висеть в инспекторе.
 		state = { ...state, subagents: [], jobs: [] };
-		logger.log("turn", "turn_start", { kind: "prompt", chars: text.length });
+		logger.log("turn", "turn_start", { kind: "prompt", chars: text.length, images: images.length });
 		beginGeneration("Thinking");
-		backend.sendPrompt(text);
+		backend.sendPrompt(text, images);
 	}
 
 	/** Отправить пользовательский текст (не slash-команду) с учётом очереди/steer. */
-	function sendUserText(text: string, behavior: "followUp" | "steer" = "followUp"): void {
+	function sendUserText(
+		text: string,
+		behavior: "followUp" | "steer" = "followUp",
+		images: readonly PromptImage[] = [],
+	): void {
 		const busy =
 			streaming || generationActive || state.followUp.length > 0 || state.steering.length > 0 || isBusy();
 		// Armed loop: следующий обычный пользовательский промпт становится loop prompt.
 		if (loop.status === "armed" && !busy) {
 			setLoop(withLoopPrompt(loop, text), { epoch: true });
-			startLoopIteration();
+			startLoopIteration(images);
 			return;
 		}
 		if (busy) {
@@ -1253,12 +1352,12 @@ async function main(): Promise<void> {
 			// а не в follow-up очередь и не новой loop-итерацией.
 			if (shouldSteerLoopMessage(loop)) behavior = "steer";
 			// Не начинаем новый ход: Enter — follow-up, Alt+Enter — steer.
-			logger.log("turn", behavior === "steer" ? "turn_steered" : "turn_queued", { chars: text.length });
-			if (behavior === "steer" && backend.steerPrompt) backend.steerPrompt(text);
-			else backend.queuePrompt(text);
+			logger.log("turn", behavior === "steer" ? "turn_steered" : "turn_queued", { chars: text.length, images: images.length });
+			if (behavior === "steer" && backend.steerPrompt) backend.steerPrompt(text, images);
+			else backend.queuePrompt(text, images);
 			return;
 		}
-		sendPromptNow(text);
+		sendPromptNow(text, images);
 	}
 
 	async function convertQueuedToSteer(text: string): Promise<void> {
@@ -1662,7 +1761,7 @@ async function main(): Promise<void> {
 		if (message) app.setNotice(message);
 	}
 
-	function startLoopIteration(): void {
+	function startLoopIteration(images: readonly PromptImage[] = []): void {
 		if (loop.status !== "running" || !loop.prompt) return;
 		if (isBusy()) {
 			setLoop({ ...loop, inFlight: true }, { epoch: false });
@@ -1670,7 +1769,7 @@ async function main(): Promise<void> {
 		}
 		const next = beginLoopIteration(loop, Date.now());
 		setLoop(next, { epoch: false });
-		sendPromptNow(next.prompt);
+		sendPromptNow(next.prompt, images);
 	}
 
 	/** `/compact` между итерациями: ждём compaction_end (включая skipped/no-op), но не зависаем. */
@@ -1886,6 +1985,33 @@ async function main(): Promise<void> {
 				} catch (error) {
 					app.setNotice(`Rename failed: ${error instanceof Error ? error.message : String(error)}`);
 				}
+				return;
+			}
+			case "image":
+			case "attach": {
+				const raw = argument.trim();
+				if (!raw) {
+					const list = pendingImages.length
+						? `Attached: ${pendingImages.map((image, index) => `${index + 1}. ${image.name ?? "image"}`).join(", ")}`
+						: "No images attached";
+					app.setNotice(`${list} · usage: /image <path...> | /image clear`);
+					return;
+				}
+				const verb = raw.toLowerCase();
+				if (verb === "clear" || verb === "none") {
+					clearPendingImages();
+					return;
+				}
+				if (verb === "remove" || verb === "rm" || verb === "undo") {
+					if (!removeLastPendingImage()) app.setNotice("No images attached");
+					return;
+				}
+				const paths = splitPathArgs(raw);
+				if (paths.length === 0) {
+					app.setNotice("Usage: /image <path...> | /image clear");
+					return;
+				}
+				attachImageFiles(paths);
 				return;
 			}
 			case "theme": {
@@ -2294,6 +2420,29 @@ async function main(): Promise<void> {
 			if (mapped !== key.name) key.name = mapped;
 		}
 		const name = shortcutKeyName(key.name);
+		// Ctrl+V (включая русскую раскладку): вставить картинку из системного буфера.
+		if (app.isComposerFocused() && key.ctrl && !key.shift && !key.meta && !key.option && name === "v") {
+			key.preventDefault();
+			key.stopPropagation();
+			void attachClipboardImage();
+			return;
+		}
+		// Backspace на пустом вводе убирает последнюю прикреплённую картинку.
+		if (
+			app.isComposerFocused() &&
+			!key.ctrl &&
+			!key.shift &&
+			!key.meta &&
+			!key.option &&
+			name === "backspace" &&
+			app.getInput().length === 0 &&
+			pendingImages.length > 0
+		) {
+			key.preventDefault();
+			key.stopPropagation();
+			removeLastPendingImage();
+			return;
+		}
 		// Shift+Enter / Ctrl+J — перевод строки. Перехватываем до textarea:
 		// так одинаково работают Kitty `\x1b[13;2u`, modifyOtherKeys
 		// `\x1b[27;2;13~` и обычный shift+return без submit.
@@ -2317,6 +2466,25 @@ async function main(): Promise<void> {
 		if (text) void convertQueuedToSteer(text);
 	});
 
+	renderer.keyInput.prependListener("paste", (event) => {
+		// Путь к картинке, вставленный из файлового менеджера или буфера: attach,
+		// а не текст в композере. Работает только без модалок.
+		if (
+			modelPicker ||
+			management.activeModal ||
+			management.activeExtension ||
+			!app.isComposerFocused()
+		) {
+			return;
+		}
+		const text = pasteText(event.bytes, { multiline: true });
+		if (!text.trim()) return;
+		const paths = resolvePastedImagePaths(text, backendCwd);
+		if (paths.length === 0) return;
+		event.preventDefault();
+		event.stopPropagation();
+		attachImageFiles(paths);
+	});
 	renderer.keyInput.on("paste", (event) => {
 		// Bracketed paste: модалки держат собственный ввод, поэтому textarea
 		// под ними не должна получать текст. Остальные случаи — штатный paste.

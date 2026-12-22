@@ -46,7 +46,13 @@ export function finishOpenBlocks(state: UiState, at: number = Date.now()): UiSta
 export function applyEvent(state: UiState, event: BackendEvent): UiState {
 	switch (event.type) {
 		case "user_message":
-			return { ...state, blocks: [...state.blocks, { kind: "user", id: event.id, text: event.text }] };
+			return {
+				...state,
+				blocks: [
+					...state.blocks,
+					{ kind: "user", id: event.id, text: event.text, ...(event.images?.length ? { images: event.images } : {}) },
+				],
+			};
 
 		case "thinking_start": {
 			const index = state.blocks.findLastIndex(

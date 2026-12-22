@@ -1,6 +1,20 @@
+/** Вложение-картинка, отправляемое модели вместе с prompt. */
+export type PromptImage = {
+	type: "image";
+	/** Base64-данные без data: префикса. */
+	data: string;
+	mimeType: string;
+	detail?: "auto" | "low" | "high" | "original";
+	/** Клиентские метаданные для UI; в RPC не отправляются. */
+	name?: string;
+	width?: number;
+	height?: number;
+	size?: number;
+};
+
 /** Внутренняя модель: события бэкенда и блоки транскрипта. */
 export type BackendEvent =
-	| { type: "user_message"; id: string; text: string }
+	| { type: "user_message"; id: string; text: string; images?: string[] }
 	| { type: "thinking_start"; id: string; at: number }
 	| { type: "thinking_delta"; id: string; delta: string; at: number }
 	| { type: "thinking_end"; id: string; at: number }
@@ -171,7 +185,7 @@ export type SessionState = {
 	tokensPerSecond?: number;
 };
 
-export type UserBlock = { kind: "user"; id: string; text: string };
+export type UserBlock = { kind: "user"; id: string; text: string; images?: string[] };
 
 export type ThinkingBlock = {
 	kind: "thinking";

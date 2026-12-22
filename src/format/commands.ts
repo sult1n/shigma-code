@@ -25,6 +25,7 @@ const BUILTINS: readonly Builtin[] = [
 	{ name: "skills", description: "skills: search, install, update, learned" },
 	{ name: "theme", description: "switch theme: /theme <name>" },
 	{ name: "title", description: "terminal title preset (1-6) and speed: /title <1-6|id> [speed]" },
+	{ name: "image", aliases: ["attach"], description: "attach image files to the next prompt: /image <path...>" },
 	{ name: "settings", description: "settings: theme, compaction, thinking" },
 	{ name: "compact", description: "compact context" },
 	{ name: "handoff", description: "hand off session to another agent" },

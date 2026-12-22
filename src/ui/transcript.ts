@@ -1010,6 +1010,24 @@ export function buildTranscriptLines(
 						});
 					}
 				});
+				for (const [index, mimeType] of (block.images ?? []).entries()) {
+					const firstLine = block.text.length === 0 && index === 0;
+					const prefix = firstLine ? "> " : "  ";
+					const label = `[image] ${mimeType}`;
+					lines.push({
+						parts: [
+							{ text: prefix, fg: firstLine ? colors.accent : colors.muted },
+							{ text: label, fg: colors.accent },
+						],
+						text: `${prefix}${label}`,
+						gutter: 2,
+						selectable: true,
+						softWrap: false,
+						blockId: block.id,
+						kind: "user",
+						bg: lineBg,
+					});
+				}
 				break;
 			}
 			case "thinking": {

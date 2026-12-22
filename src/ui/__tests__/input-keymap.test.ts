@@ -15,7 +15,7 @@ function bindingKey(binding: BindingLike): string {
 }
 
 test("withArgumentSuffix: команды с аргументом получают пробел", () => {
-	assert.deepEqual([...ARGUMENT_COMMANDS].sort(), ["btw", "compact", "find", "goal", "guided-goal", "theme", "thinking"]);
+	assert.deepEqual([...ARGUMENT_COMMANDS].sort(), ["attach", "btw", "compact", "find", "goal", "guided-goal", "image", "theme", "thinking"]);
 	for (const command of ARGUMENT_COMMANDS) {
 		assert.equal(withArgumentSuffix(`/${command}`), `/${command} `);
 	}

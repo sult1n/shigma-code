@@ -63,6 +63,7 @@ const KEY_SEQUENCES: Record<string, string> = {
 	tab: "\t",
 	"shift+tab": "\x1b[Z",
 	"ctrl+c": "\x03",
+	"ctrl+v": "\x16",
 	"ctrl+f": "\x06",
 	"ctrl+o": "\x0f",
 	"ctrl+t": "\x14",

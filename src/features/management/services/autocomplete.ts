@@ -34,6 +34,7 @@ export const BUILTIN_COMMANDS: readonly SlashCommandInfo[] = [
 	{ name: "name", source: "builtin", description: "rename session" },
 	{ name: "theme", source: "builtin", description: "switch theme" },
 	{ name: "title", source: "builtin", description: "terminal title preset and speed" },
+	{ name: "image", source: "builtin", aliases: ["attach"], description: "attach image files to the next prompt" },
 	{ name: "help", source: "builtin", description: "help" },
 	{ name: "quit", source: "builtin", aliases: ["q", "exit"], description: "quit" },
 ];
@@ -67,6 +68,7 @@ const DEAD_TUI_COMMANDS = new Set([
 /** Порядок встроенных команд shigma-code при пустом query. */
 const BUILTIN_ORDER = [
 	"model",
+	"image",
 	"sessions",
 	"goal",
 	"guided-goal",
@@ -92,6 +94,7 @@ const BUILTIN_ORDER = [
 
 /** Алиасы встроенных команд: держим рядом с каноническим именем. */
 const BUILTIN_ALIAS_TARGETS: Readonly<Record<string, string>> = {
+	attach: "image",
 	exit: "quit",
 	models: "model",
 	q: "quit",

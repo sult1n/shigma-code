@@ -6,7 +6,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { BackendEvent, JobInfo, SessionState, SubagentInfo } from "../state/types.ts";
+import type { BackendEvent, JobInfo, PromptImage, SessionState, SubagentInfo } from "../state/types.ts";
 import { normalizeGoalState } from "../state/goal.ts";
 import { ThinkTagParser, truncateToolOutput } from "../features/resilience/index.ts";
 import type { RpcWatchdog } from "../features/resilience/index.ts";
@@ -15,6 +15,17 @@ import { RpcChunkDecoder } from "./rpc-chunk.ts";
 import { summarizeTool } from "../format/tools.ts";
 
 type Frame = Record<string, unknown>;
+
+/** Вложения в формате RPC omp: только type/data/mimeType/detail. */
+function rpcImages(images: readonly PromptImage[] | undefined): Array<Record<string, unknown>> | undefined {
+	if (!images || images.length === 0) return undefined;
+	return images.map((image) => ({
+		type: "image",
+		data: image.data,
+		mimeType: image.mimeType,
+		...(image.detail ? { detail: image.detail } : {}),
+	}));
+}
 
 export type RpcOptions = {
 	cwd?: string;
@@ -332,7 +343,7 @@ export class OmpRpcBackend implements Backend {
 		return () => this.listeners.delete(listener);
 	}
 
-	sendPrompt(text: string): void {
+	sendPrompt(text: string, images?: readonly PromptImage[]): void {
 		this.turnStartedAt = Date.now();
 		this.resetRun();
 		this.beginRun(this.turnStartedAt);
@@ -341,20 +352,23 @@ export class OmpRpcBackend implements Backend {
 		this.abortRequested = false;
 		this.stallResume = false;
 		this.lastErrorKey = undefined;
-		this.send({ type: "prompt", message: text, id: this.nextId("prompt") });
+		const payload = rpcImages(images);
+		this.send({ type: "prompt", message: text, ...(payload ? { images: payload } : {}), id: this.nextId("prompt") });
 	}
 
 	/**
 	 * `follow_up`: omp копит промпт и отдаёт модели сразу после текущего хода.
 	 * Показывается чипом из `queue_update`, отправка — без ожидания ответа.
 	 */
-	queuePrompt(text: string): void {
-		this.send({ type: "follow_up", message: text, id: this.nextId("follow_up") });
+	queuePrompt(text: string, images?: readonly PromptImage[]): void {
+		const payload = rpcImages(images);
+		this.send({ type: "follow_up", message: text, ...(payload ? { images: payload } : {}), id: this.nextId("follow_up") });
 	}
 
 	/** `steer`: вклинить сообщение в текущий ход после ближайшего tool call. */
-	steerPrompt(text: string): void {
-		this.send({ type: "steer", message: text, id: this.nextId("steer") });
+	steerPrompt(text: string, images?: readonly PromptImage[]): void {
+		const payload = rpcImages(images);
+		this.send({ type: "steer", message: text, ...(payload ? { images: payload } : {}), id: this.nextId("steer") });
 	}
 
 	/** Slash-команда: omp сам решает, локальная она или запускает агента. */
@@ -1127,10 +1141,18 @@ export class OmpRpcBackend implements Backend {
 		this.seenUsers.add(id);
 		const content = Array.isArray(message.content) ? message.content : [];
 		const text = content
-			.map((part) => (part && typeof part === "object" ? String((part as Record<string, unknown>).text ?? "") : ""))
+			.map((part) => (part && typeof part === "object" && (part as Record<string, unknown>).type !== "image" ? String((part as Record<string, unknown>).text ?? "") : ""))
 			.join("")
 			.trim();
-		if (text) this.emit({ type: "user_message", id, text });
+		const images = content
+			.map((part) => {
+				if (!part || typeof part !== "object") return undefined;
+				const record = part as Record<string, unknown>;
+				if (record.type !== "image") return undefined;
+				return typeof record.mimeType === "string" ? record.mimeType : "image";
+			})
+			.filter((mime): mime is string => Boolean(mime));
+		if (text || images.length > 0) this.emit({ type: "user_message", id, text, ...(images.length > 0 ? { images } : {}) });
 	}
 
 	private handleMessageUpdate(frame: Frame): void {

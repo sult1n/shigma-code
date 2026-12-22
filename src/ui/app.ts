@@ -12,7 +12,7 @@ import {
 	type MouseEvent,
 	type Renderable,
 } from "@opentui/core";
-import type { Block, UiState } from "../state/types.ts";
+import type { Block, PromptImage, UiState } from "../state/types.ts";
 import { contextBar, contextBarTone, contextPercent, formatCwd, formatTokens } from "../state/metrics.ts";
 import { goalIndicator } from "../state/goal.ts";
 import { isRealBackgroundJob } from "../format/dock.ts";
@@ -49,9 +49,10 @@ import { withArgumentSuffix } from "./input-keymap.ts";
 import { isSheetHosted, setSheetHost } from "../features/management/ui/sheet.ts";
 import { pageScrollStep } from "../format/keyboard.ts";
 import { gradientColor, INTRO_DURATION_MS, introFrame, shouldShowIntro, themeGradientStops } from "./intro.ts";
+import { formatImageBytes } from "../features/images/image-input.ts";
 
 export type AppHandlers = {
-	onSubmit(text: string, behavior?: "followUp" | "steer"): void;
+	onSubmit(text: string, behavior?: "followUp" | "steer", images?: readonly PromptImage[]): void;
 	onAbort(): void;
 	onQuit(): void;
 	onToggleThinking(id: string): void;
@@ -172,6 +173,10 @@ export class App {
 	private readonly queueBox: BoxRenderable;
 	private queueAttached = false;
 	private queueRows = 0;
+	/** Вложения-картинки над композером. */
+	private readonly attachmentBox: BoxRenderable;
+	private attachmentRows = 0;
+	private attachments: PromptImage[] = [];
 	private readonly newOutputRow: BoxRenderable;
 	private readonly generationRow: BoxRenderable;
 	private readonly generationText: TextRenderable;
@@ -182,7 +187,7 @@ export class App {
 	/** true, пока в SheetDock есть открытая шторка. */
 	private sheetOpen = false;
 	private follow = true;
-	private lastSubmit?: { text: string; at: number };
+	private lastSubmit?: { text: string; images: number; at: number };
 	private rpcState?: { status: string; exitCode?: number; restarts?: number };
 	private autocomplete?: AutocompleteController;
 	private popup?: AutocompletePopup;
@@ -437,6 +442,13 @@ export class App {
 			flexShrink: 0,
 			backgroundColor: theme.colors.bg,
 		});
+		this.attachmentBox = new BoxRenderable(renderer, {
+			flexDirection: "column",
+			width: "100%",
+			height: 0,
+			flexShrink: 0,
+			backgroundColor: theme.colors.bg,
+		});
 		this.newOutputRow = new BoxRenderable(renderer, {
 			flexDirection: "row",
 			width: "100%",
@@ -483,6 +495,7 @@ export class App {
 		this.newOutputRow.id = "app.newOutputRow";
 		this.inspectorBox.id = "app.inspector";
 		this.queueBox.id = "app.queue";
+		this.attachmentBox.id = "app.attachments";
 		this.generationRow.id = "app.generationRow";
 		this.noticeRow.id = "app.noticeRow";
 		this.sheetDock.id = "app.sheetDock";
@@ -496,6 +509,7 @@ export class App {
 		this.root.add(this.queueBox);
 		this.root.add(this.sheetDock);
 		this.root.add(this.autocompleteDock);
+		this.root.add(this.attachmentBox);
 		this.root.add(this.composerTopRule);
 		this.root.add(this.composer);
 		this.root.add(status);
@@ -935,7 +949,7 @@ export class App {
 				if (!accepted) return;
 				this.setInput("");
 				this.dismissAutocomplete();
-				this.handlers.onSubmit(accepted.text.trim());
+				this.handlers.onSubmit(accepted.text.trim(), "followUp", [...this.attachments]);
 			},
 		});
 		this.updateAutocomplete();
@@ -964,6 +978,7 @@ export class App {
 		let rows = ruleRows + composerRows + 2;
 		if (this.inspectorAttached) rows += Math.max(1, this.inspectorRows);
 		if (this.queueAttached) rows += Math.max(1, this.queueRows);
+		if (this.attachmentRows > 0) rows += this.attachmentRows;
 		if (this.noticeText) rows += 1;
 		if (this.pendingOutput) rows += 1;
 		if (this.generation) rows += 1;
@@ -1050,6 +1065,7 @@ export class App {
 		this.newOutputRow.backgroundColor = t.bg;
 		this.inspectorBox.backgroundColor = t.bg;
 		this.queueBox.backgroundColor = t.bg;
+		this.attachmentBox.backgroundColor = t.bg;
 		this.generationRow.backgroundColor = t.bg;
 		this.noticeRow.backgroundColor = t.bg;
 		this.composer.backgroundColor = t.bg;
@@ -1071,6 +1087,7 @@ export class App {
 		this.renderStatus();
 		this.renderInspector();
 		this.renderQueue();
+		this.renderAttachments();
 		this.renderNewOutputRow();
 		if (this.generation) this.renderGeneration(Date.now(), false);
 		if (this.noticeText) this.renderNotice();
@@ -1515,6 +1532,16 @@ export class App {
 		return this.textarea.plainText ?? "";
 	}
 
+	getAttachments(): readonly PromptImage[] {
+		return this.attachments;
+	}
+
+	/** Показать прикреплённые к следующему prompt картинки над композером. */
+	setAttachments(images: readonly PromptImage[]): void {
+		this.attachments = [...images];
+		this.renderAttachments();
+	}
+
 	setInput(text: string, options: { cursor?: "start" | "end" | "keep" } = {}): void {
 		this.textarea.setText(text);
 		if (options.cursor === "end") this.moveCursorToEnd();
@@ -1583,14 +1610,15 @@ export class App {
 		const mode = behavior ?? (this.nextSubmitSteer ? "steer" : "followUp");
 		this.nextSubmitSteer = false;
 		const text = this.getInput().trim();
-		if (!text) return;
+		if (!text && this.attachments.length === 0) return;
 		const now = Date.now();
-		if (this.lastSubmit && this.lastSubmit.text === text && now - this.lastSubmit.at < 250) return;
-		this.lastSubmit = { text, at: now };
+		const signature = text || `[images:${this.attachments.length}]`;
+		if (this.lastSubmit && this.lastSubmit.text === signature && this.lastSubmit.images === this.attachments.length && now - this.lastSubmit.at < 250) return;
+		this.lastSubmit = { text: signature, images: this.attachments.length, at: now };
 		this.textarea.setText("");
 		this.syncComposerHeight();
 		this.dismissAutocomplete();
-		this.handlers.onSubmit(text, mode);
+		this.handlers.onSubmit(text, mode, [...this.attachments]);
 	}
 
 
@@ -1993,6 +2021,7 @@ export class App {
 			Math.max(1, Number(this.composer.height) || 2) +
 			2 +
 			Math.max(0, Number(this.queueBox.height) || 0) +
+			Math.max(0, Number(this.attachmentBox.height) || 0) +
 			(this.generationRow.height > 0 ? 1 : 0) +
 			(this.noticeRow.height > 0 ? 1 : 0) +
 			(this.newOutputRow.height > 0 ? 1 : 0);
@@ -2067,6 +2096,69 @@ export class App {
 		);
 		this.renderInspector();
 		return true;
+	}
+
+	/** Строка вложений `[image N] name · WxH · size` над линией композера. */
+	private renderAttachments(): void {
+		const t = this.themeValue.colors;
+		for (const child of this.attachmentBox.getChildren()) child.destroy();
+		if (this.attachments.length === 0) {
+			this.attachmentRows = 0;
+			this.attachmentBox.height = 0;
+			this.syncShortHistoryToViewport();
+			this.renderer.requestRender?.();
+			return;
+		}
+		const visible = this.attachments.slice(0, 4);
+		visible.forEach((image, index) => {
+			const row = new BoxRenderable(this.renderer, {
+				flexDirection: "row",
+				width: "100%",
+				height: 1,
+				paddingX: 1,
+				backgroundColor: t.bg,
+			});
+			const tag = new TextRenderable(this.renderer, {
+				content: styled([{ text: `[image ${index + 1}]`, fg: t.accent, bold: true }]),
+				flexShrink: 0,
+				selectable: false,
+			});
+			const dims = image.width && image.height ? ` · ${image.width}x${image.height}` : "";
+			const size = image.size ? ` · ${formatImageBytes(image.size)}` : "";
+			const details = ` ${image.name ?? "image"}${dims}${size}`;
+			const meta = new TextRenderable(this.renderer, {
+				content: styled([{ text: details, fg: t.muted }]),
+				flexGrow: 1,
+				flexShrink: 1,
+				minWidth: 0,
+				truncate: true,
+				wrapMode: "none",
+				selectable: false,
+			});
+			row.add(tag);
+			row.add(meta);
+			this.attachmentBox.add(row);
+		});
+		const extra = this.attachments.length - visible.length;
+		if (extra > 0) {
+			const row = new BoxRenderable(this.renderer, {
+				flexDirection: "row",
+				width: "100%",
+				height: 1,
+				paddingX: 1,
+				backgroundColor: t.bg,
+			});
+			const more = new TextRenderable(this.renderer, {
+				content: styled([{ text: `  +${extra} more image${extra === 1 ? "" : "s"}`, fg: t.muted }]),
+				selectable: false,
+			});
+			row.add(more);
+			this.attachmentBox.add(row);
+		}
+		this.attachmentRows = visible.length + (extra > 0 ? 1 : 0);
+		this.attachmentBox.height = this.attachmentRows;
+		this.syncShortHistoryToViewport();
+		this.renderer.requestRender?.();
 	}
 
 	/** Полосы `[steer]` / `[queue]` прямо над верхней линией композера. */

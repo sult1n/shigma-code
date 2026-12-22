@@ -1,16 +1,16 @@
 /** Контракт бэкенда: события внутрь UI, промпты и прерывания наружу. */
-import type { BackendEvent } from "../state/types.ts";
+import type { BackendEvent, PromptImage } from "../state/types.ts";
 
 export interface Backend {
 	readonly name: string;
 	start(): void;
 	onEvent(listener: (event: BackendEvent) => void): () => void;
 	/** Запрос пользователя. */
-	sendPrompt(text: string): void;
+	sendPrompt(text: string, images?: readonly PromptImage[]): void;
 	/** В очередь: omp доставит промпт модели сразу после текущего хода. */
-	queuePrompt(text: string): void;
+	queuePrompt(text: string, images?: readonly PromptImage[]): void;
 	/** Steer: вклинить сообщение в текущий ход (после ближайшего tool call). */
-	steerPrompt?(text: string): void;
+	steerPrompt?(text: string, images?: readonly PromptImage[]): void;
 	/** Отправить slash-команду как prompt и дождаться локального ответа omp. */
 	runPrompt?(text: string): Promise<Record<string, unknown>>;
 	/** Включить/выключить plan mode (реализация зависит от бэкенда). */
