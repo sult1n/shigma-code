@@ -65,6 +65,67 @@ test("PTY: картинку можно отправить без текста", 
 	}
 });
 
+test("PTY: пустой bracketed paste (Ctrl+V в WezTerm/Ghostty/Windows Terminal) прикрепляет картинку", { timeout: 60_000 }, async () => {
+	const dir = mkdtempSync(join(tmpdir(), "shigma-clip-empty-"));
+	const bin = join(dir, "bin");
+	const pngPath = join(dir, "screen.png");
+	writeFileSync(pngPath, PNG);
+	mkdirSync(bin);
+	const script = `#!/bin/sh
+case "$*" in
+  *--list-types*) printf 'text/plain\\nimage/png\\n' ;;
+  *image/png*) cat '${pngPath.replace(/'/g, `'\\''`)}' ;;
+  *) exit 1 ;;
+esac
+`;
+	writeFileSync(join(bin, "wl-paste"), script);
+	chmodSync(join(bin, "wl-paste"), 0o755);
+	const app = await boot({
+		PATH: `${bin}:${process.env.PATH ?? ""}`,
+		WAYLAND_DISPLAY: "wayland-0",
+		SHIGMA_NO_NATIVE_CLIPBOARD: "1",
+	});
+	try {
+		await app.writeRaw("\x1b[200~\x1b[201~");
+		const screen = await app.waitForText("[image 1]", 10_000);
+		assert.ok(screen.some((line) => line.includes("clipboard.png")), screen.join("\n"));
+	} finally {
+		await app.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("PTY: Ctrl+V без картинки вставляет текст и прикрепляет путь к картинке", { timeout: 60_000 }, async () => {
+	const dir = mkdtempSync(join(tmpdir(), "shigma-clip-text-"));
+	const bin = join(dir, "bin");
+	const pngPath = join(dir, "pasted.png");
+	writeFileSync(pngPath, PNG);
+	mkdirSync(bin);
+	const script = `#!/bin/sh
+case "$*" in
+  *--list-types*) printf 'text/plain\\nimage/png\\n' ;;
+  *--type\\ text*) printf '%s' '${pngPath.replace(/'/g, `'\\''`)}' ;;
+  *) exit 1 ;;
+esac
+`;
+	writeFileSync(join(bin, "wl-paste"), script);
+	chmodSync(join(bin, "wl-paste"), 0o755);
+	const app = await boot({
+		PATH: `${bin}:${process.env.PATH ?? ""}`,
+		WAYLAND_DISPLAY: "wayland-0",
+		SHIGMA_NO_NATIVE_CLIPBOARD: "1",
+	});
+	try {
+		await app.key("ctrl+v");
+		const screen = await app.waitForText("[image 1]", 10_000);
+		assert.ok(screen.some((line) => line.includes("pasted.png")), screen.join("\n"));
+		assert.ok(!screen.some((line) => line.includes(`> ${pngPath}`)), "путь не должен попасть в текст ввода");
+	} finally {
+		await app.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("PTY: Ctrl+V читает картинку из wl-paste, Backspace убирает, путь из paste прикрепляется", { timeout: 60_000 }, async () => {
 	const dir = mkdtempSync(join(tmpdir(), "shigma-clip-pty-"));
 	const bin = join(dir, "bin");

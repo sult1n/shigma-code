@@ -86,7 +86,7 @@ import { BELL } from "./format/osc52.ts";
 import { pasteText } from "./format/paste.ts";
 import { isRealBackgroundJob } from "./format/dock.ts";
 import { loadImageFile, resolvePastedImagePaths, splitPathArgs } from "./features/images/image-input.ts";
-import { readClipboardImageAsync } from "./features/images/clipboard-image.ts";
+import { readClipboardImageAsync, readClipboardText } from "./features/images/clipboard-image.ts";
 import type { GenerationRetry, GenerationStatus } from "./ui/generation-status.ts";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { homedir } from "node:os";
@@ -624,16 +624,26 @@ async function main(): Promise<void> {
 		addPendingImages(loaded, errors);
 	}
 	let clipboardReadInFlight = false;
-	async function attachClipboardImage(): Promise<void> {
+	async function pasteClipboard(): Promise<void> {
 		if (clipboardReadInFlight) return;
 		clipboardReadInFlight = true;
 		try {
-			const result = await readClipboardImageAsync({ env: process.env });
-			if (!result.ok) {
-				app.setNotice(result.error, "error");
+			const image = await readClipboardImageAsync({ env: process.env });
+			if (image.ok) {
+				addPendingImages([image.image]);
 				return;
 			}
-			addPendingImages([result.image]);
+			const text = await readClipboardText({ env: process.env });
+			if (text) {
+				const paths = resolvePastedImagePaths(text, backendCwd);
+				if (paths.length > 0) {
+					attachImageFiles(paths);
+					return;
+				}
+				app.insertText(text);
+				return;
+			}
+			app.setNotice(image.error === "Clipboard has no image" ? "Clipboard is empty" : image.error, "error");
 		} finally {
 			clipboardReadInFlight = false;
 		}
@@ -2420,11 +2430,11 @@ async function main(): Promise<void> {
 			if (mapped !== key.name) key.name = mapped;
 		}
 		const name = shortcutKeyName(key.name);
-		// Ctrl+V (включая русскую раскладку): вставить картинку из системного буфера.
+		// Ctrl+V (включая русскую раскладку): вставить картинку/текст из системного буфера.
 		if (app.isComposerFocused() && key.ctrl && !key.shift && !key.meta && !key.option && name === "v") {
 			key.preventDefault();
 			key.stopPropagation();
-			void attachClipboardImage();
+			void pasteClipboard();
 			return;
 		}
 		// Backspace на пустом вводе убирает последнюю прикреплённую картинку.
@@ -2478,6 +2488,14 @@ async function main(): Promise<void> {
 			return;
 		}
 		const text = pasteText(event.bytes, { multiline: true });
+		if (text.length === 0) {
+			// Терминалы вроде WezTerm/Ghostty/Windows Terminal перехватывают Ctrl+V
+			// и для картинки в буфере присылают пустой bracketed paste.
+			event.preventDefault();
+			event.stopPropagation();
+			void pasteClipboard();
+			return;
+		}
 		if (!text.trim()) return;
 		const paths = resolvePastedImagePaths(text, backendCwd);
 		if (paths.length === 0) return;

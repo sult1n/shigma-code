@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { readClipboardImage, readClipboardImageAsync, type ClipboardRunResult, type ClipboardRunner } from "../clipboard-image.ts";
+import { readClipboardImage, readClipboardImageAsync, readClipboardText, readClipboardTextSync, type ClipboardRunResult, type ClipboardRunner } from "../clipboard-image.ts";
 
 const PNG = Buffer.from(
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=",
@@ -38,7 +38,7 @@ test("clipboard-image: Wayland wl-paste берёт image/png из списка �
 	assert.equal(result.image.name, "clipboard.png");
 	assert.equal(result.image.width, 1);
 	assert.deepEqual(calls[0], ["wl-paste", "--list-types"]);
-	assert.ok(calls.some((call) => call[0] === "wl-paste" && call.includes("--no-newline") && call.includes("image/png")));
+	assert.ok(calls.some((call) => call[0] === "wl-paste" && call.includes("image/png") && !call.includes("--no-newline")));
 });
 
 test("clipboard-image: X11 fallback через xclip", () => {
@@ -101,6 +101,28 @@ test("clipboard-image: при пустом нативном буфере исп�
 	assert.ok(nativeCalled);
 	assert.ok(result.ok);
 	assert.equal(result.image.name, "clipboard.png");
+});
+
+test("clipboard-text: Wayland и X11 читают текст, нативный ридер имеет приоритет", async () => {
+	const wayland: ClipboardRunner = (command, args) => {
+		if (command === "wl-paste" && args.includes("text")) return ok("hello\r\nworld");
+		return enoent(command);
+	};
+	assert.equal(readClipboardTextSync({ platform: "linux", env: { WAYLAND_DISPLAY: "wayland-0" }, runner: wayland }), "hello\nworld");
+
+	const x11: ClipboardRunner = (command) => {
+		if (command === "xclip") return ok("from xclip");
+		return enoent(command);
+	};
+	assert.equal(readClipboardTextSync({ platform: "linux", env: { DISPLAY: ":0" }, runner: x11 }), "from xclip");
+
+	const text = await readClipboardText({
+		platform: "linux",
+		env: { WAYLAND_DISPLAY: "wayland-0" },
+		nativeTextReader: async () => "native text",
+		runner: () => enoent("wl-paste"),
+	});
+	assert.equal(text, "native text");
 });
 
 test("clipboard-image: SHIGMA_CLIPBOARD_IMAGE читает указанный файл", () => {

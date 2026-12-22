@@ -29,6 +29,8 @@ export type NativeClipboardImageResult =
 
 export type NativeClipboardReader = (timeoutMs: number) => Promise<NativeClipboardImageResult>;
 
+export type NativeClipboardTextReader = (timeoutMs: number) => Promise<string | undefined>;
+
 export type ClipboardOptions = {
 	env?: NodeJS.ProcessEnv;
 	platform?: NodeJS.Platform;
@@ -36,8 +38,33 @@ export type ClipboardOptions = {
 	nativeReader?: NativeClipboardReader | false;
 };
 
+export type ClipboardTextOptions = {
+	env?: NodeJS.ProcessEnv;
+	platform?: NodeJS.Platform;
+	runner?: ClipboardRunner;
+	nativeTextReader?: NativeClipboardTextReader | false;
+};
+
 const IMAGE_MIME_ORDER = ["image/png", "image/webp", "image/jpeg", "image/gif", "image/bmp"] as const;
 const NATIVE_IMAGE_PREFERENCE: readonly [string, ...string[]] = [...IMAGE_MIME_ORDER];
+
+async function defaultNativeTextReader(timeoutMs: number): Promise<string | undefined> {
+	let host: HostClipboardService | undefined;
+	try {
+		host = createHostClipboard({ timeoutMs });
+		const result = await host.read({ preferredTypes: ["text/plain"], selection: "clipboard" });
+		if (result.status !== "read") return undefined;
+		return Buffer.from(result.representation.bytes).toString("utf8").replace(/\r\n?/g, "\n");
+	} catch {
+		return undefined;
+	} finally {
+		try {
+			await host?.dispose();
+		} catch {
+			// сервис буфера уже мог завершиться
+		}
+	}
+}
 
 async function defaultNativeReader(timeoutMs: number): Promise<NativeClipboardImageResult> {
 	let host: HostClipboardService | undefined;
@@ -95,7 +122,7 @@ function tryWayland(run: ClipboardRunner): { result?: ImageLoadResult; sawTool: 
 	const preferred = pickImageMime(types);
 	const candidates = preferred ? [preferred, ...IMAGE_MIME_ORDER.filter((m) => m !== preferred)] : ["image/png"];
 	for (const mime of candidates) {
-		const got = run("wl-paste", ["--no-newline", "--type", mime]);
+		const got = run("wl-paste", ["--type", mime]);
 		if (got.error?.code === "ENOENT") return { sawTool: false };
 		if (got.status === 0 && got.stdout.length > 0) {
 			const loaded = imageFromBuffer(got.stdout, `clipboard.${mime.split("/")[1] ?? "img"}`, mime);
@@ -259,4 +286,50 @@ export async function readClipboardImageAsync(options: ClipboardOptions = {}): P
 
 export function clipboardImageName(image: PromptImage): string {
 	return image.name ?? `clipboard.${image.mimeType.split("/")[1] ?? "img"}`;
+}
+
+/**
+ * Текст из системного буфера: нужен как fallback для Ctrl+V (умная вставка),
+ * когда картинки в буфере нет, а терминал не прислал bracketed paste.
+ */
+export function readClipboardTextSync(options: ClipboardTextOptions = {}): string {
+	const env = options.env ?? process.env;
+	const platform = options.platform ?? process.platform;
+	const run = options.runner ?? defaultRunner;
+	const decode = (result: ClipboardRunResult): string | undefined =>
+		result.status === 0 ? result.stdout.toString("utf8").replace(/\r\n?/g, "\n") : undefined;
+
+	if (platform === "darwin" || env.OSTYPE?.toLowerCase().includes("darwin")) {
+		return decode(run("pbpaste", [])) ?? "";
+	}
+	if (env.WAYLAND_DISPLAY) {
+		const got = decode(run("wl-paste", ["--type", "text", "--no-newline"]));
+		if (got !== undefined) return got;
+	}
+	if (env.DISPLAY) {
+		const xclip = decode(run("xclip", ["-selection", "clipboard", "-o"]));
+		if (xclip !== undefined) return xclip;
+		const xsel = decode(run("xsel", ["--clipboard", "--output"]));
+		if (xsel !== undefined) return xsel;
+	}
+	return "";
+}
+
+export async function readClipboardText(options: ClipboardTextOptions = {}): Promise<string> {
+	const env = options.env ?? process.env;
+	const nativeTextReader =
+		options.nativeTextReader !== undefined
+			? options.nativeTextReader
+			: options.runner || env.SHIGMA_NO_NATIVE_CLIPBOARD
+				? false
+				: defaultNativeTextReader;
+	if (nativeTextReader) {
+		try {
+			const text = await nativeTextReader(1500);
+			if (text) return text;
+		} catch {
+			// нативный сервис недоступен — пробуем CLI-утилиты
+		}
+	}
+	return readClipboardTextSync(options);
 }

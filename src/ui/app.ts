@@ -1598,6 +1598,15 @@ export class App {
 		this.renderer.requestRender?.();
 	}
 
+	/** Вставка текста из системного буфера в позицию курсора. */
+	insertText(text: string): void {
+		if (!text) return;
+		this.textarea.insertText(text);
+		this.syncComposerHeight();
+		this.updateAutocomplete();
+		this.renderer.requestRender?.();
+	}
+
 	/** Последний submit, если он был только что: для Alt/Ctrl+Enter после textarea. */
 	takeRecentSubmit(withinMs = 600): string | undefined {
 		const last = this.lastSubmit;
