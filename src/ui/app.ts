@@ -2686,6 +2686,9 @@ export class App {
 		if (block.kind === "tool" && hasTaskActivity && ["task", "task_write", "subagent"].includes(block.name.toLowerCase())) {
 			return false;
 		}
+		if (block.kind === "tool" && block.streaming && this.stateValue.toolDisplayVariant === 4) {
+			return false;
+		}
 		if (block.kind === "assistant") return block.text.trim().length > 0 || block.metrics !== undefined;
 		return true;
 	}

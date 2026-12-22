@@ -1,3 +1,5 @@
+import type { ToolDisplayVariant } from "../format/tool-display.ts";
+
 /** Вложение-картинка, отправляемое модели вместе с prompt. */
 export type PromptImage = {
 	type: "image";
@@ -23,7 +25,17 @@ export type BackendEvent =
 	| { type: "assistant_end"; id: string; at: number }
 	| { type: "tool_call"; id: string; name: string; args: unknown }
 	| {
-			/** Валидная активность провайдера без отображаемого блока (стрим аргументов tool call). */
+			/** Снимок стримящихся аргументов tool call (до tool_execution_start). */
+			type: "tool_call_stream";
+			id: string;
+			/** Прежний provisional id, если на toolcall_end он уточнился. */
+			previousId?: string;
+			name: string;
+			rawArgs: string;
+			at: number;
+	  }
+	| {
+			/** Валидная активность провайдера без отображаемого блока. */
 			type: "stream_activity";
 			at: number;
 	  }
@@ -244,6 +256,8 @@ export type ToolBlock = {
 	details?: unknown;
 	durationMs?: number;
 	expanded: boolean;
+	/** Аргументы ещё стримятся: блок в состоянии composing. */
+	streaming?: { rawArgs: string };
 	/** Прямой шелл из `!` / `!!`: рисуется как `● ! cmd`. */
 	shell?: { excludeFromContext: boolean };
 };
@@ -323,6 +337,8 @@ export type UiState = {
 	defaultThinkingExpanded: boolean;
 	/** `/settings → Collapse long turns`; undefined = включено. */
 	collapseLongTurns?: boolean;
+	/** Вариант отображения стримящихся tool call: 1..4 (по умолчанию 2). */
+	toolDisplayVariant?: ToolDisplayVariant;
 	steering: string[];
 	followUp: string[];
 };

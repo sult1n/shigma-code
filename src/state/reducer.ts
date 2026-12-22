@@ -2,6 +2,7 @@
 import type { ActivityBlock, BackendEvent, Block, JobInfo, SubagentInfo, ToolBlock, UiState } from "./types.ts";
 import { collapseCompletedTurns, flattenTurnGroups } from "./turn-groups.ts";
 import { compactToolDetails } from "./details.ts";
+import { DEFAULT_TOOL_DISPLAY_VARIANT } from "../format/tool-display.ts";
 
 export const initialState = (): UiState => ({
 	blocks: [],
@@ -13,6 +14,7 @@ export const initialState = (): UiState => ({
 	defaultToolsExpanded: false,
 	defaultThinkingExpanded: false,
 	collapseLongTurns: true,
+	toolDisplayVariant: DEFAULT_TOOL_DISPLAY_VARIANT,
 	steering: [],
 	followUp: [],
 });
@@ -33,6 +35,15 @@ export function finishOpenBlocks(state: UiState, at: number = Date.now()): UiSta
 		if (block.kind === "turnGroup") {
 			const steps = block.steps.map(map);
 			return steps.every((step, index) => step === block.steps[index]) ? block : { ...block, steps };
+		}
+		if (block.kind === "tool" && block.streaming) {
+			changed = true;
+			return {
+				...block,
+				streaming: undefined,
+				status: block.status === "pending" ? "error" : block.status,
+				output: block.output || "Cancelled",
+			};
 		}
 		if (block.kind !== "thinking" || block.endedAt !== undefined) return block;
 		changed = true;
@@ -142,14 +153,72 @@ export function applyEvent(state: UiState, event: BackendEvent): UiState {
 				block.kind === "assistant" ? { ...block, endedAt: event.at } : block,
 			);
 
-		case "tool_call": {
-			// Повторный tool_call с тем же id обновляет args (компакция
-			// присылает before/after уже после старта), а не дублирует блок.
-			const index = state.blocks.findLastIndex((block) => block.kind === "tool" && block.id === event.id);
+		case "tool_call_stream": {
+			let index = state.blocks.findLastIndex(
+				(block) =>
+					block.kind === "tool" &&
+					(block.id === event.id || (event.previousId !== undefined && block.id === event.previousId)),
+			);
 			if (index >= 0) {
 				const blocks = [...state.blocks];
 				const block = blocks[index]!;
-				if (block.kind === "tool") blocks[index] = { ...block, name: event.name, args: event.args };
+				if (block.kind === "tool") {
+					if (block.status !== "pending" || block.streaming === undefined) return state;
+					blocks[index] = {
+						...block,
+						id: event.id,
+						name: event.name || block.name,
+						streaming: { rawArgs: event.rawArgs },
+					};
+					return { ...state, blocks };
+				}
+			}
+			return {
+				...state,
+				blocks: [
+					...state.blocks,
+					{
+						kind: "tool",
+						id: event.id,
+						name: event.name || "",
+						args: {},
+						startedAt: event.at,
+						status: "pending",
+						output: "",
+						expanded: state.defaultToolsExpanded,
+						streaming: { rawArgs: event.rawArgs },
+					},
+				],
+			};
+		}
+
+		case "tool_call": {
+			// Повторный tool_call с тем же id обновляет args (компакция
+			// присылает before/after уже после старта), а не дублирует блок.
+			let index = state.blocks.findLastIndex((block) => block.kind === "tool" && block.id === event.id);
+			if (index < 0) {
+				// omp мог не прислать id в partial toolcall_start: подхватываем
+				// последний composing-блок и превращаем его в реальный вызов.
+				index = state.blocks.findLastIndex(
+					(block) =>
+						block.kind === "tool" &&
+						block.status === "pending" &&
+						block.streaming !== undefined &&
+						(block.name === "" || block.name.toLowerCase() === event.name.toLowerCase()),
+				);
+			}
+			if (index >= 0) {
+				const blocks = [...state.blocks];
+				const block = blocks[index]!;
+				if (block.kind === "tool") {
+					blocks[index] = {
+						...block,
+						id: event.id,
+						name: event.name,
+						args: event.args,
+						streaming: undefined,
+					};
+				}
 				return { ...state, blocks };
 			}
 			return {
@@ -177,6 +246,7 @@ export function applyEvent(state: UiState, event: BackendEvent): UiState {
 				output: event.output,
 				details: compactToolDetails(event.details),
 				durationMs: event.durationMs,
+				streaming: undefined,
 			}));
 
 		case "todos_update":

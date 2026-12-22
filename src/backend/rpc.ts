@@ -203,6 +203,8 @@ export class OmpRpcBackend implements Backend {
 	private readonly options: RpcOptions;
 	private thinkingByIndex = new Map<number, string>();
 	private assistantByIndex = new Map<number, string>();
+	/** Стримящиеся аргументы tool call: ключ `messageId:contentIndex`. */
+	private toolStreams = new Map<string, { id: string; name: string; rawArgs: string }>();
 	private turnStartedAt?: number;
 	private lastAssistantId?: string;
 	private contextUsed?: number;
@@ -1236,10 +1238,7 @@ export class OmpRpcBackend implements Backend {
 			case "toolcall_start":
 			case "toolcall_delta":
 			case "toolcall_end":
-				// Аргументы tool call стримятся без отображаемых дельт; этот
-				// сигнал сбрасывает stall-таймер. Канонический tool_call придёт
-				// из tool_execution_start/end, поэтому блок здесь не создаём.
-				this.emit({ type: "stream_activity", at });
+				this.handleToolCallStream(event, messageId, index, at);
 				return;
 			default:
 				// Прочие message_update от провайдера — тоже валидная активность
@@ -1247,6 +1246,80 @@ export class OmpRpcBackend implements Backend {
 				this.emit({ type: "stream_activity", at });
 				return;
 		}
+	}
+
+	/**
+	 * `assistantMessageEvent` toolcall_start/delta/end → снимок partial JSON.
+	 * Блок в UI создаётся сразу, чтобы варианты 1–4 могли рисовать live-preview;
+	 * канонический `tool_call` из `tool_execution_start` затем закрывает composing.
+	 */
+	private handleToolCallStream(event: Record<string, unknown>, messageId: string, index: number, at: number): void {
+		const kind = String(event.type ?? "");
+		const partial = (event.partial && typeof event.partial === "object" ? event.partial : {}) as Frame;
+		const content = Array.isArray(partial.content) ? partial.content : [];
+		const rawBlock = content[index] ?? event.block ?? event.toolCall ?? {};
+		const block = (rawBlock && typeof rawBlock === "object" ? rawBlock : {}) as Frame;
+		const key = `${messageId}:${index}`;
+		let state = this.toolStreams.get(key);
+		const blockId = typeof block.id === "string" && block.id ? block.id : undefined;
+		const blockName = typeof block.name === "string" ? block.name : undefined;
+		const delta = typeof event.delta === "string" ? event.delta : undefined;
+
+		if (kind === "toolcall_start") {
+			const id = blockId ?? `${messageId}:tc:${index}`;
+			const name = blockName ?? "";
+			state = { id, name, rawArgs: delta ?? "" };
+			this.toolStreams.set(key, state);
+			this.emit({ type: "tool_call_stream", id, name, rawArgs: state.rawArgs, at });
+			this.emit({ type: "stream_activity", at });
+			return;
+		}
+
+		if (kind === "toolcall_delta") {
+			if (!state) {
+				const id = blockId ?? `${messageId}:tc:${index}`;
+				state = { id, name: blockName ?? "", rawArgs: "" };
+				this.toolStreams.set(key, state);
+			}
+			const previousId = state.id !== (blockId ?? state.id) ? state.id : undefined;
+			if (blockId) state.id = blockId;
+			if (blockName) state.name = blockName;
+			if (delta !== undefined) {
+				state.rawArgs += delta;
+			} else if (block.arguments !== undefined) {
+				state.rawArgs = JSON.stringify(block.arguments) ?? "";
+			}
+			this.emit({
+				type: "tool_call_stream",
+				id: state.id,
+				...(previousId ? { previousId } : {}),
+				name: state.name,
+				rawArgs: state.rawArgs,
+				at,
+			});
+			this.emit({ type: "stream_activity", at });
+			return;
+		}
+
+		if (kind !== "toolcall_end") return;
+		const toolCall = event.toolCall && typeof event.toolCall === "object" ? (event.toolCall as Frame) : block;
+		const finalId = (typeof toolCall.id === "string" && toolCall.id ? toolCall.id : undefined) ?? state?.id ?? `${messageId}:tc:${index}`;
+		const finalName = (typeof toolCall.name === "string" ? toolCall.name : undefined) ?? state?.name ?? "";
+		let rawArgs = state?.rawArgs ?? "";
+		if (rawArgs.length === 0 && toolCall.arguments !== undefined) {
+			rawArgs = typeof toolCall.arguments === "string" ? toolCall.arguments : (JSON.stringify(toolCall.arguments) ?? "");
+		}
+		const previousId = state && state.id !== finalId ? state.id : undefined;
+		this.toolStreams.delete(key);
+		this.emit({
+			type: "tool_call_stream",
+			id: finalId,
+			...(previousId ? { previousId } : {}),
+			name: finalName,
+			rawArgs,
+			at,
+		});
+		this.emit({ type: "stream_activity", at });
 	}
 
 	/** Начало ручной/авто-компакции: один стабильный id на весь прогон. */
@@ -1447,6 +1520,7 @@ export class OmpRpcBackend implements Backend {
 		this.thinkingByIndex.clear();
 		for (const id of this.assistantByIndex.values()) this.emit({ type: "assistant_end", id, at });
 		this.assistantByIndex.clear();
+		this.toolStreams.clear();
 		this.finishStream(at);
 		if (frame.type === "turn_end") {
 			const message = (frame.message ?? {}) as Frame;

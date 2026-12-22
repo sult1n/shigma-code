@@ -13,6 +13,11 @@ import {
 	normalizeTerminalTitleSpeed,
 	type TerminalTitlePresetId,
 } from "../../terminal/title.ts";
+import {
+	DEFAULT_TOOL_DISPLAY_VARIANT,
+	normalizeToolDisplayVariant,
+	type ToolDisplayVariant,
+} from "../../format/tool-display.ts";
 
 export type CliOptions = {
 	/** -c, --continue */
@@ -156,6 +161,8 @@ export type ShigmaConfig = {
 	collapseLongTurns: boolean;
 	/** `true` — обычный Esc отменяет генерацию; `false` — только Shift+Esc. */
 	cancelWithEsc: boolean;
+	/** Вариант отображения стримящихся tool call: 1..4 (по умолчанию 2). */
+	toolDisplayVariant: ToolDisplayVariant;
 };
 
 export const DEFAULT_CONFIG: ShigmaConfig = {
@@ -169,6 +176,7 @@ export const DEFAULT_CONFIG: ShigmaConfig = {
 	keepMenusOpen: false,
 	collapseLongTurns: true,
 	cancelWithEsc: false,
+	toolDisplayVariant: DEFAULT_TOOL_DISPLAY_VARIANT,
 };
 
 export type ConfigIO = {
@@ -218,6 +226,9 @@ function sanitize(raw: unknown): Partial<ShigmaConfig> {
 	}
 	for (const key of ["hideThinking", "autoCollapseThinking", "copyOnSelect", "dockExpanded", "keepMenusOpen", "collapseLongTurns", "cancelWithEsc"] as const) {
 		if (typeof record[key] === "boolean") out[key] = record[key] as boolean;
+	}
+	if (record.toolDisplayVariant !== undefined) {
+		out.toolDisplayVariant = normalizeToolDisplayVariant(record.toolDisplayVariant);
 	}
 	return out;
 }

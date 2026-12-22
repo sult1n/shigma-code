@@ -61,6 +61,7 @@ test("config: отсутствие файла → defaults", () => {
 	assert.deepEqual(loaded.config, DEFAULT_CONFIG);
 	assert.equal(loaded.config.terminalTitlePreset, "sparkle");
 	assert.equal(loaded.config.terminalTitleSpeed, 0.6);
+	assert.equal(loaded.config.toolDisplayVariant, 2);
 	assert.equal(loaded.exists, false);
 });
 
@@ -88,6 +89,7 @@ test("config: валидные поля применяются, мусор иг�
 				cancelWithEsc: true,
 				terminalTitlePreset: "4",
 				terminalTitleSpeed: 1.25,
+				toolDisplayVariant: "full-stream",
 				bogus: 1,
 			}),
 		writeFile: () => undefined,
@@ -103,6 +105,7 @@ test("config: валидные поля применяются, мусор иг�
 	assert.equal(loaded.config.cancelWithEsc, true);
 	assert.equal(loaded.config.terminalTitlePreset, "pulse");
 	assert.equal(loaded.config.terminalTitleSpeed, 1.25);
+	assert.equal(loaded.config.toolDisplayVariant, 3);
 });
 
 test("config: read-only/ошибка записи → warning, приложение живо", () => {
@@ -134,10 +137,11 @@ test("config: сохранение и повторная загрузка чер
 	try {
 		const path = join(root, "nested", "config.json");
 		const store = new ConfigStore({ path });
-		store.set({ theme: "tokyo-night", copyOnSelect: true });
+		store.set({ theme: "tokyo-night", copyOnSelect: true, toolDisplayVariant: 1 });
 		const loaded = loadConfig(path);
 		assert.equal(loaded.config.theme, "tokyo-night");
 		assert.equal(loaded.config.copyOnSelect, true);
+		assert.equal(loaded.config.toolDisplayVariant, 1);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

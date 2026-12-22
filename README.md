@@ -8,6 +8,7 @@
 ## Возможности
 
 - **Транскрипт**: markdown, блоки `Thinking` с раскрытием, однострочные карточки инструментов, раскрашенные diff'ы, сворачиваемые серии шагов длинного хода, футер с моделью, временем хода, `tok/s` и контекстом.
+- **Стриминг инструментов**: 4 варианта live-отображения аргументов tool call — `1` live 1-line, `2` auto-tail (последние 3 строки, по умолчанию), `3` full stream, `4` gen bar only. Настраивается полем `toolDisplayVariant` в `config.json` (`1`–`4` или id: `live-line`, `auto-tail`, `full-stream`, `gen-bar`) и в `/settings → Tool display`.
 - **Композер**: отправка, follow-up и steer во время стрима, очередь сообщений с edit/remove/promote, многострочный ввод, история промптов, `!cmd` / `!!cmd` для прямого shell, вложения-картинки (`Ctrl+V` из буфера, вставка пути к файлу или `/image <path>`; `Backspace` в начале ввода или клик по `×` убирает последнюю, не стирая текст).
 - **Автодополнение**: `/` — встроенные и динамические команды `omp` (скиллы, MCP-промпты), `@` — fuzzy-поиск файлов с учётом `.gitignore`.
 - **Навигация**: прокрутка колесом и `PageUp`/`PageDown` (полстраницы; `Shift` — полная страница), пауза автопрокрутки, поиск `Ctrl+F`, переходы между промптами, `Esc+Esc` → `/prompts`.
@@ -185,6 +186,7 @@ Plan, vibe и precise взаимно исключаются: включение 
   "copyOnSelect": false,
   "keepMenusOpen": false,
   "collapseLongTurns": true,
+  "toolDisplayVariant": 2,
   "cancelWithEsc": false
 }
 ```

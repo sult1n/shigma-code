@@ -442,6 +442,104 @@ function activityScript(): Step[] {
 }
 
 
+/**
+ * Сценарий для проверки четырёх вариантов отображения tool call:
+ * write/edit/bash стримятся через `tool_call_stream` (partial JSON), затем
+ * исполняются. `SHIGMA_MOCK_DELAY_SCALE` ускоряет/замедляет шаги.
+ */
+function toolStreamScript(): Step[] {
+	const raw = Number(process.env.SHIGMA_MOCK_DELAY_SCALE ?? 1);
+	const scale = Number.isFinite(raw) && raw >= 0 ? raw : 1;
+	const at = (ms: number) => Math.round(ms * scale);
+	const base = Date.now();
+	const steps: Step[] = [];
+	let elapsed = 0;
+	const push = (delay: number, event: BackendEvent) => {
+		elapsed += at(delay);
+		steps.push({ delay: elapsed, event });
+	};
+	const stream = (
+		id: string,
+		name: string,
+		args: Record<string, unknown>,
+		output: string,
+		details: Record<string, unknown> = {},
+	) => {
+		const full = JSON.stringify(args);
+		const chunk = 18;
+		push(120, { type: "tool_call_stream", id, name, rawArgs: "", at: base });
+		let value = "";
+		for (let index = 0; index < full.length; index += chunk) {
+			value += full.slice(index, index + chunk);
+			push(45, { type: "tool_call_stream", id, name, rawArgs: value, at: base });
+		}
+		// Небольшая пауза с полностью пришедшими аргументами: auto-tail удобно
+		// читать и проверять до перехода в executing.
+		push(300, { type: "tool_call", id, name, args });
+		push(260, { type: "tool_result", id, ok: true, output, details, durationMs: 260 });
+		push(260, {
+			type: "stream_activity",
+			at: Date.now(),
+		});
+	};
+
+	stream(
+		"stream-write",
+		"write",
+		{
+			path: "src/backend/partial-json.ts",
+			content: [
+				"export interface PartialToolPreview {",
+				"  path?: string;",
+				"  command?: string;",
+				"  content?: string;",
+				"}",
+				"",
+				"export function extractJsonString(raw: string, key: string): string | undefined {",
+				"  return raw.match(new RegExp(`\"\${key}\"\\\\s*:\\\\s*\"(.*)`))?.[1];",
+				"}",
+			].join("\n"),
+		},
+		"Wrote src/backend/partial-json.ts",
+		{ diff: "+1|export interface PartialToolPreview {\n+2|  path?: string;\n+3|  command?: string;\n+4|  content?: string;\n+5|}\n+6|\n+7|export function extractJsonString(raw: string, key: string): string | undefined {\n+8|  return raw.match(new RegExp(`\"${key}\"\\\\s*:\\\\s*\"(.*)`))?.[1];\n+9|}" },
+	);
+	stream(
+		"stream-edit",
+		"edit",
+		{
+			path: "src/ui/app.ts",
+			old_string: "case \"tool_execution_start\":\n  this.addToolBlock(event);",
+			new_string: "case \"toolcall_delta\":\n  this.updateComposingTool(event);\n  break;\ncase \"tool_execution_start\":\n  this.attachToolExecution(event);",
+		},
+		"Edited src/ui/app.ts",
+		{
+			diff: " 142| switch (event.type) {\n-143|   case \"tool_execution_start\": this.addToolBlock(event);\n+143|   case \"toolcall_delta\": this.updateComposingTool(event); break;\n+144|   case \"tool_execution_start\": this.attachToolExecution(event);\n 145| }",
+		},
+	);
+	stream(
+		"stream-bash",
+		"bash",
+		{ command: "node --experimental-strip-types --test tests/tool-display.test.ts && npm run typecheck" },
+		"✔ extracts partial path and content\nℹ tests 3 · pass 3 · fail 0\n(exit 0)",
+	);
+	push(120, { type: "assistant_start", id: "stream-answer", at: base });
+	push(60, { type: "assistant_text", id: "stream-answer", delta: "Streaming tool display complete." });
+	push(40, { type: "assistant_end", id: "stream-answer", at: Date.now() });
+	push(40, {
+		type: "turn_metrics",
+		assistantId: "stream-answer",
+		agent: "shigma code",
+		mode: "build",
+		model: "deepseek/deepseek-v4.1-flash-1017-free",
+		durationMs: elapsed,
+		streamMs: 900,
+		outputTokens: 21,
+		contextUsed: 2_400,
+		contextLimit: 128_000,
+	});
+	return steps;
+}
+
 /** 5 промежуточных шагов для проверки свёрнутой серии хода. */
 function stepsScript(): Step[] {
 	const raw = Number(process.env.SHIGMA_MOCK_DELAY_SCALE ?? 1);
@@ -1034,8 +1132,10 @@ export class MockBackend implements Backend {
 		const steps =
 			text.trim() === "retry-fail"
 				? retryFailureScript()
-				: process.env.SHIGMA_MOCK_STEPS === "1" && text.trim()
-					? stepsScript()
+				: process.env.SHIGMA_MOCK_TOOL_STREAM === "1" && text.trim()
+					? toolStreamScript()
+					: process.env.SHIGMA_MOCK_STEPS === "1" && text.trim()
+						? stepsScript()
 					: process.env.SHIGMA_MOCK_THINKING_REPLY === "1" && text.trim()
 						? thinkingReplyScript()
 						: process.env.SHIGMA_MOCK_LONG_TURN === "1" && text.trim()

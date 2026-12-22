@@ -85,6 +85,7 @@ import {
 import { BELL } from "./format/osc52.ts";
 import { pasteText } from "./format/paste.ts";
 import { isRealBackgroundJob } from "./format/dock.ts";
+import { parseComposingTool } from "./format/tool-display.ts";
 import { loadImageFile, resolvePastedImagePaths, splitPathArgs } from "./features/images/image-input.ts";
 import { readClipboardImageAsync, readClipboardText } from "./features/images/clipboard-image.ts";
 import type { GenerationRetry, GenerationStatus } from "./ui/generation-status.ts";
@@ -355,7 +356,11 @@ async function main(): Promise<void> {
 	backendRef = backend;
 	transportRef = transportProxy;
 
-	let state: UiState = { ...initialState(), collapseLongTurns: configStore.config.collapseLongTurns };
+	let state: UiState = {
+		...initialState(),
+		collapseLongTurns: configStore.config.collapseLongTurns,
+		toolDisplayVariant: configStore.config.toolDisplayVariant,
+	};
 	/** Картинки, прикреплённые к следующему prompt (Ctrl+V / /image). */
 	let pendingImages: PromptImage[] = [];
 	terminalTitleRef = createTerminalTitle({
@@ -679,6 +684,7 @@ async function main(): Promise<void> {
 			terminalTitlePreset: configStore.config.terminalTitlePreset,
 			terminalTitleSpeed: configStore.config.terminalTitleSpeed,
 			cancelWithEsc: configStore.config.cancelWithEsc,
+			toolDisplayVariant: configStore.config.toolDisplayVariant,
 		},
 		{
 			load: () => ({
@@ -688,6 +694,7 @@ async function main(): Promise<void> {
 				terminalTitlePreset: configStore.config.terminalTitlePreset,
 				terminalTitleSpeed: configStore.config.terminalTitleSpeed,
 				cancelWithEsc: configStore.config.cancelWithEsc,
+				toolDisplayVariant: configStore.config.toolDisplayVariant,
 			}),
 			save: (value) => {
 				configStore.set({
@@ -697,6 +704,7 @@ async function main(): Promise<void> {
 					terminalTitlePreset: value.terminalTitlePreset,
 					terminalTitleSpeed: value.terminalTitleSpeed,
 					cancelWithEsc: value.cancelWithEsc,
+					toolDisplayVariant: value.toolDisplayVariant,
 				});
 			},
 		},
@@ -711,6 +719,11 @@ async function main(): Promise<void> {
 		if ("collapseLongTurns" in changed) {
 			state = { ...state, collapseLongTurns: value.collapseLongTurns };
 			state = value.collapseLongTurns ? collapseCompletedTurns(state) : expandTurnGroups(state);
+			syncSearch();
+			app.setState(state);
+		}
+		if ("toolDisplayVariant" in changed) {
+			state = { ...state, toolDisplayVariant: value.toolDisplayVariant };
 			syncSearch();
 			app.setState(state);
 		}
@@ -844,6 +857,7 @@ async function main(): Promise<void> {
 		state = {
 			...initialState(),
 			collapseLongTurns,
+			toolDisplayVariant: state.toolDisplayVariant ?? configStore.config.toolDisplayVariant,
 			session: { ...previousSession, ...(summary ? { cwd: summary.cwd } : {}) },
 		};
 		syncSearch();
@@ -935,6 +949,7 @@ async function main(): Promise<void> {
 		state = collapseCompletedTurns({
 			...initialState(),
 			collapseLongTurns,
+			toolDisplayVariant: state.toolDisplayVariant ?? configStore.config.toolDisplayVariant,
 			session,
 			blocks,
 		});
@@ -1015,7 +1030,7 @@ async function main(): Promise<void> {
 	let generationTokens = 0;
 	/** Текущий стримящийся блок (thinking/assistant): токены = round(chars/4), как в заголовке. */
 	let generationChars = 0;
-	let generationStreamKind: "thinking" | "assistant" | undefined;
+	let generationStreamKind: "thinking" | "assistant" | "tool" | undefined;
 	let generationStreamId: string | undefined;
 	let generationAction = "Thinking";
 	let generationRetry: GenerationRetry | undefined;
@@ -1055,16 +1070,18 @@ async function main(): Promise<void> {
 	function isPureLlmStream(): boolean {
 		if (!generationActive || compacting || shellRunning || forwardingCommand) return false;
 		if (generationRetry && !stallRetryPending && !stallRetryLabel) return false;
+		const preparing = generationAction.startsWith("Preparing ") || generationAction.startsWith("Composing ");
 		if (
 			generationAction !== "Thinking" &&
 			generationAction !== "Generating" &&
+			!preparing &&
 			!((stallRetryPending || stallRetryLabel) && generationAction === "Retrying")
 		) {
 			return false;
 		}
 		if (state.subagents.some((agent) => agent.status === "running")) return false;
 		for (const block of flattenTurnGroups(state.blocks)) {
-			if (block.kind === "tool" && block.status === "pending") return false;
+			if (block.kind === "tool" && block.status === "pending" && !block.streaming) return false;
 		}
 		return true;
 	}
@@ -1100,6 +1117,7 @@ async function main(): Promise<void> {
 			case "assistant_end":
 			case "stream_activity":
 			case "tool_call":
+			case "tool_call_stream":
 			case "tool_result":
 			case "shell_result":
 			case "subagent_update":
@@ -1128,6 +1146,14 @@ async function main(): Promise<void> {
 			retry: generationRetry,
 			...(generationStalled ? { stalledMs: stallSilenceMs } : {}),
 		});
+	}
+
+	function composingGenerationAction(name: string, rawArgs: string): string {
+		const preview = parseComposingTool(name, rawArgs);
+		if (configStore.config.toolDisplayVariant === 4) {
+			return `Composing ${preview.label}${preview.meta ? ` (${preview.meta})` : ""}`;
+		}
+		return `Preparing ${name.trim() || "tool"}`;
 	}
 
 	function endGeneration(): void {
@@ -1973,9 +1999,10 @@ async function main(): Promise<void> {
 				try {
 					const previous = state.session;
 					const collapseLongTurns = state.collapseLongTurns;
+					const toolDisplayVariant = state.toolDisplayVariant ?? configStore.config.toolDisplayVariant;
 					const result = await actions.clearContext();
 					resetSessionModes();
-					state = { ...initialState(), collapseLongTurns, session: { ...previous } };
+					state = { ...initialState(), collapseLongTurns, toolDisplayVariant, session: { ...previous } };
 					syncSearch();
 					app.setState(state);
 					try {
@@ -3196,6 +3223,15 @@ async function main(): Promise<void> {
 					stallRetryLabel = false;
 					if (generationAction === "Retrying") generationAction = "Generating";
 					break;
+				case "tool_call_stream":
+					generationRetry = undefined;
+					stallRetryLabel = false;
+					generationAction = composingGenerationAction(event.name, event.rawArgs);
+					generationStreamKind = "tool";
+					generationStreamId = event.id;
+					generationChars = event.rawArgs.length;
+					generationTokens = Math.max(0, Math.round(generationChars / 4));
+					break;
 				case "tool_call":
 					generationRetry = undefined;
 					stallRetryLabel = false;
@@ -3207,7 +3243,11 @@ async function main(): Promise<void> {
 					break;
 				case "tool_result": {
 					const pending = [...state.blocks].reverse().find((block) => block.kind === "tool" && block.status === "pending");
-					generationAction = pending && pending.kind === "tool" ? `Running ${pending.name}` : "Thinking";
+					if (pending && pending.kind === "tool" && pending.streaming) {
+						generationAction = composingGenerationAction(pending.name, pending.streaming.rawArgs);
+					} else {
+						generationAction = pending && pending.kind === "tool" ? `Running ${pending.name}` : "Thinking";
+					}
 					break;
 				}
 				case "shell_result":
@@ -3689,6 +3729,7 @@ async function main(): Promise<void> {
 		process.env.SHIGMA_MOCK_TODO_TASK !== "1" &&
 		process.env.SHIGMA_MOCK_LONG_TURN !== "1" &&
 		process.env.SHIGMA_MOCK_STEPS !== "1" &&
+		process.env.SHIGMA_MOCK_TOOL_STREAM !== "1" &&
 		process.env.SHIGMA_MOCK_STALL !== "1" &&
 		process.env.SHIGMA_MOCK_TOKEN_SYNC !== "1" &&
 		process.env.SHIGMA_MOCK_STALL_TOOL !== "1" &&

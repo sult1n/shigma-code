@@ -8,6 +8,7 @@ It is not an `omp` fork: it is a standalone TypeScript/OpenTUI application that 
 ## Features
 
 - **Transcript**: markdown, expandable `Thinking` blocks, one-line tool cards, colored diffs, collapsible long-turn step groups, per-response footer with model, duration, `tok/s`, and context usage.
+- **Streaming tools**: 4 live display variants for tool-call arguments — `1` live 1-line, `2` auto-tail (last 3 lines, default), `3` full stream, `4` gen bar only. Configured via `toolDisplayVariant` in `config.json` (`1`–`4` or id: `live-line`, `auto-tail`, `full-stream`, `gen-bar`) and `/settings → Tool display`.
 - **Composer**: send, follow-up and steer while streaming, queued message editing/removal/promotion, multiline input, prompt history, `!cmd` / `!!cmd` direct shell, image attachments (`Ctrl+V` from the clipboard, paste an image path, or `/image <path>`; `Backspace` on empty input removes the last).
 - **Autocomplete**: `/` for built-in and dynamic `omp` commands (skills, MCP prompts), `@` for fuzzy file search honoring `.gitignore`.
 - **Navigation**: mouse wheel and `PageUp`/`PageDown` scrolling (half-page; `Shift` — full page), autoscroll pause, `Ctrl+F` transcript search, prompt jumps, `Esc+Esc` → `/prompts`.
@@ -183,6 +184,7 @@ Main fields:
   "copyOnSelect": false,
   "keepMenusOpen": false,
   "collapseLongTurns": true,
+  "toolDisplayVariant": 2,
   "cancelWithEsc": false
 }
 ```

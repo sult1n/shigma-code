@@ -10,6 +10,12 @@ import { turnGroupSummarySegments } from "../state/turn-groups.ts";
 import type { ThemeColors } from "../themes/index.ts";
 import { formatContext, formatDuration, formatRate, formatThinkingDuration, formatTokens, tokensPerSecond } from "../state/metrics.ts";
 import { contentRows, formatToolDuration, parseOmpDiff, summarizeTool } from "../format/tools.ts";
+import {
+	DEFAULT_TOOL_DISPLAY_VARIANT,
+	parseComposingTool,
+	type ComposingPreviewRow,
+	type ComposingToolPreview,
+} from "../format/tool-display.ts";
 import { mixHex } from "./styled.ts";
 import { STATIC_THINKING_STAR } from "./animation.ts";
 
@@ -1060,6 +1066,11 @@ export function buildTranscriptLines(
 				break;
 			}
 			case "tool": {
+				const displayVariant = state.toolDisplayVariant ?? DEFAULT_TOOL_DISPLAY_VARIANT;
+				const composingPreview = block.streaming ? parseComposingTool(block.name, block.streaming.rawArgs) : undefined;
+				// Вариант 4: composing-тул живёт только в Gen Bar, в ленте появляется
+				// после tool_execution_start (block.streaming очищается tool_call).
+				if (composingPreview && displayVariant === 4) break;
 				// task-тул возвращает «Spawned agent ... read proc://» мгновенно, а
 				// живой статус агента ведёт activity-блок. Не дублируем строку.
 				if (hasTaskActivity && ["task", "task_write", "subagent"].includes(block.name.toLowerCase())) break;
@@ -1069,6 +1080,12 @@ export function buildTranscriptLines(
 					startedAt: block.startedAt,
 					cancelHint: flags.cancelHint,
 				});
+				const label = composingPreview ? composingPreview.label : summary.label;
+				const detail = composingPreview
+					? composingPreview.meta
+						? `(${composingPreview.meta})`
+						: undefined
+					: summary.detail;
 				const todoTool = ["todo", "todo_write", "todowrite"].includes(block.name.toLowerCase());
 				const todoMatch = todoTool ? /^\((\d+)\/(\d+)/.exec(summary.detail ?? "") : null;
 				const todoIncomplete = Boolean(todoMatch && Number(todoMatch[1]) < Number(todoMatch[2]));
@@ -1087,11 +1104,11 @@ export function buildTranscriptLines(
 				lines.push({
 					parts: [
 						{ text: "● ", fg: dot },
-						{ text: summary.label, fg: labelFg, bold: true },
-						...(summary.detail ? [{ text: `  ${summary.detail}`, fg: colors.muted }] : []),
+						{ text: label, fg: labelFg, bold: true },
+						...(detail ? [{ text: `  ${detail}`, fg: colors.muted }] : []),
 						...(exclude ? [{ text: "  no-context", fg: colors.dim }] : []),
 					],
-					text: `● ${summary.label}${summary.detail ? `  ${summary.detail}` : ""}${exclude ? "  no-context" : ""}`,
+					text: `● ${label}${detail ? `  ${detail}` : ""}${exclude ? "  no-context" : ""}`,
 					gutter: 0,
 					selectable: true,
 					softWrap: false,
@@ -1099,14 +1116,16 @@ export function buildTranscriptLines(
 					kind: "tool",
 					click: { kind: "tool", id: block.id },
 				});
-				if (block.expanded) {
-					for (const detail of toolDetailLines(block, colors)) {
-						const total = detail.parts.reduce((sum, part) => sum + part.text.length, 0);
-						const prefix = clipParts(detail.parts, 0, detail.gutter);
-						const content = clipParts(detail.parts, detail.gutter, total);
+				if (composingPreview) {
+					appendComposingPreview(lines, composingPreview, displayVariant, colors, textWidth, block.id);
+				} else if (block.expanded) {
+					for (const detailLine of toolDetailLines(block, colors)) {
+						const total = detailLine.parts.reduce((sum, part) => sum + part.text.length, 0);
+						const prefix = clipParts(detailLine.parts, 0, detailLine.gutter);
+						const content = clipParts(detailLine.parts, detailLine.gutter, total);
 						addWrapped(lines, content, {
 							width: textWidth,
-							gutter: detail.gutter,
+							gutter: detailLine.gutter,
 							prefix,
 							blockId: block.id,
 							kind: "tool",
@@ -1217,6 +1236,64 @@ export function buildTranscriptLines(
 	// Ровно одна пустая строка внизу ленты перед Gen Bar / композером.
 	pushSpacer(lines);
 	return lines;
+}
+
+/**
+ * Body стримящегося tool call: вариант 2 — последние 3 строки, вариант 3 —
+ * весь поток. Оформление повторяет reference: `│`-гуттер, номера строк для
+ * Write, цветные +/- для Edit, курсор `▎` на последней строке.
+ */
+function appendComposingPreview(
+	target: ViewLine[],
+	preview: ComposingToolPreview,
+	variant: number,
+	colors: ThemeColors,
+	width: number,
+	blockId: string,
+): void {
+	if (!preview.supported || preview.rows.length === 0) return;
+	if (variant !== 2 && variant !== 3) return;
+	const tail = variant === 2;
+	const rows = tail ? preview.rows.slice(-3) : preview.rows;
+	const offset = tail ? preview.rows.length - rows.length : 0;
+	const bodyFg = tail ? colors.thinking : colors.muted;
+	const border: LinePart = { text: "  │ ", fg: colors.rule };
+	rows.forEach((row: ComposingPreviewRow, index: number) => {
+		const isLast = offset + index === preview.rows.length - 1;
+		const cursor: LinePart[] = isLast ? [{ text: "▎", fg: colors.accent }] : [];
+		if (row.kind === "diff") {
+			const fg = row.sign === "+" ? colors.success : colors.warn;
+			addWrapped(target, [{ text: `${row.sign} ${row.text}`, fg }, ...cursor], {
+				width,
+				prefix: [border],
+				blockId,
+				kind: "tool",
+				selectable: true,
+			});
+			return;
+		}
+		if (row.kind === "code") {
+			const numberText = `${String(row.line).padStart(4)} `;
+			const number: LinePart = { text: numberText, fg: colors.dim };
+			const numberPadding: LinePart = { text: " ".repeat(numberText.length), fg: colors.dim };
+			addWrapped(target, [{ text: row.text, fg: bodyFg }, ...cursor], {
+				width,
+				prefix: [border, number],
+				continuationPrefix: [border, numberPadding],
+				blockId,
+				kind: "tool",
+				selectable: true,
+			});
+			return;
+		}
+		addWrapped(target, [{ text: row.text, fg: bodyFg }, ...cursor], {
+			width,
+			prefix: [border],
+			blockId,
+			kind: "tool",
+			selectable: true,
+		});
+	});
 }
 
 type DetailLine = { parts: LinePart[]; text: string; gutter: number };

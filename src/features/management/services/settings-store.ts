@@ -14,6 +14,12 @@ import {
 	terminalTitlePresetLabel,
 	type TerminalTitlePresetId,
 } from "../../../terminal/title.ts";
+import {
+	DEFAULT_TOOL_DISPLAY_VARIANT,
+	normalizeToolDisplayVariant,
+	toolDisplayVariantLabel,
+	type ToolDisplayVariant,
+} from "../../../format/tool-display.ts";
 
 export type ManagementSettings = {
 	theme: string;
@@ -39,6 +45,8 @@ export type ManagementSettings = {
 	collapseLongTurns: boolean;
 	/** `true` — обычный Esc отменяет генерацию; `false` — только Shift+Esc. */
 	cancelWithEsc: boolean;
+	/** Вариант отображения стримящихся tool call: 1..4. */
+	toolDisplayVariant: ToolDisplayVariant;
 };
 
 export const DEFAULT_SETTINGS: ManagementSettings = {
@@ -55,6 +63,7 @@ export const DEFAULT_SETTINGS: ManagementSettings = {
 	keepMenusOpen: false,
 	collapseLongTurns: true,
 	cancelWithEsc: false,
+	toolDisplayVariant: DEFAULT_TOOL_DISPLAY_VARIANT,
 };
 
 export type SettingsStorage = {
@@ -82,6 +91,7 @@ export class SettingsStore {
 		this.value.animationSpeed = normalizeAnimationSpeed(this.value.animationSpeed);
 		this.value.terminalTitlePreset = normalizeTerminalTitlePreset(this.value.terminalTitlePreset);
 		this.value.terminalTitleSpeed = normalizeTerminalTitleSpeed(this.value.terminalTitleSpeed);
+		this.value.toolDisplayVariant = normalizeToolDisplayVariant(this.value.toolDisplayVariant);
 	}
 
 	get current(): ManagementSettings {
@@ -124,12 +134,13 @@ export const SETTING_ROWS: ReadonlyArray<{
 	key: keyof ManagementSettings;
 	label: string;
 	hint: string;
-	kind: "boolean" | "theme" | "speed" | "titlePreset" | "titleSpeed";
+	kind: "boolean" | "theme" | "speed" | "titlePreset" | "titleSpeed" | "toolDisplay";
 }> = [
 	{ key: "theme", label: "Theme", hint: "←/→ change theme", kind: "theme" },
 	{ key: "animationSpeed", label: "Animation speed", hint: "←/→ change speed", kind: "speed" },
 	{ key: "terminalTitlePreset", label: "Title preset", hint: "←/→ cycle 1–6 (default 2)", kind: "titlePreset" },
 	{ key: "terminalTitleSpeed", label: "Title speed", hint: "←/→ cycle speed (default 0.60x)", kind: "titleSpeed" },
+	{ key: "toolDisplayVariant", label: "Tool display", hint: "←/→ cycle streaming tool variants (default 2)", kind: "toolDisplay" },
 	{ key: "autoCompaction", label: "Auto-compaction", hint: "set_auto_compaction", kind: "boolean" },
 	{ key: "autoRetry", label: "Auto-retry", hint: "set_auto_retry", kind: "boolean" },
 	{ key: "keepMenusOpen", label: "Keep menus open", hint: "stay open after choosing", kind: "boolean" },
@@ -151,9 +162,11 @@ export function describeSettings(settings: ManagementSettings): SettingRow[] {
 						? terminalTitlePresetLabel(value)
 						: row.kind === "titleSpeed"
 							? formatTerminalTitleSpeed(Number(value))
-							: typeof value === "boolean"
-								? value ? "on" : "off"
-								: String(value),
+							: row.kind === "toolDisplay"
+								? toolDisplayVariantLabel(normalizeToolDisplayVariant(value))
+								: typeof value === "boolean"
+									? value ? "on" : "off"
+									: String(value),
 			hint: row.hint,
 		};
 	});

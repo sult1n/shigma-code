@@ -137,23 +137,31 @@ function handle(frame) {
 			message: { role: "user", content: [{ type: "text", text: String(frame.message ?? "") }] },
 		});
 		const mid = "m1";
+		const partial = () => ({
+			role: "assistant",
+			content: [{ type: "toolCall", id: "tc-stream", name: "bash", arguments: {} }],
+		});
 		out({ type: "message_start", messageId: mid, message: { role: "assistant", content: [] } });
 		out({
 			type: "message_update",
 			messageId: mid,
-			assistantMessageEvent: { type: "toolcall_start", contentIndex: 0, block: {} },
+			assistantMessageEvent: { type: "toolcall_start", contentIndex: 0, partial: partial() },
 		});
 		let sent = 0;
 		const tick = () => {
 			if (sent < deltaCount) {
 				sent += 1;
+				// Инкрементальные дельты: start даёт `{"command":"echo `, дальше x,
+				// последняя дельта закрывает строку и объект.
+				const delta = sent === 1 ? '{"command":"echo ' : sent === deltaCount ? '"}' : '"x"';
 				out({
 					type: "message_update",
 					messageId: mid,
 					assistantMessageEvent: {
 						type: "toolcall_delta",
 						contentIndex: 0,
-						delta: `{"command":"echo ${"x".repeat(sent)}"}`,
+						delta,
+						partial: partial(),
 					},
 				});
 				log(`delta:${sent}`);

@@ -600,6 +600,66 @@ test("omp message_update toolcall: стрим аргументов даёт stre
 	assert.equal(activity.length, 6, "message_start + start/2 delta/end + partial");
 	assert.equal(events.filter((event) => event.type === "tool_call").length, 0, "tool_call только из tool_execution_start");
 	assert.equal(events.filter((event) => event.type === "assistant_text").length, 0);
+	const streams = events.filter((event) => event.type === "tool_call_stream") as Extract<
+		BackendEvent,
+		{ type: "tool_call_stream" }
+	>[];
+	assert.equal(streams.length, 4, "start + 2 delta + end снимка");
+	assert.equal(streams[0]?.id, "m1:tc:0");
+	assert.equal(streams[0]?.rawArgs, "");
+	assert.equal(streams[1]?.rawArgs, '{"command":');
+	assert.equal(streams[2]?.rawArgs, '{"command":"echo hi"}');
+	assert.equal(streams[3]?.id, "tc-1");
+	assert.equal(streams[3]?.previousId, "m1:tc:0");
+	assert.equal(streams[3]?.name, "bash");
+	assert.equal(streams[3]?.rawArgs, '{"command":"echo hi"}');
+});
+
+test("omp message_update toolcall partial: id/name из partial и накопленные rawArgs", () => {
+	const { events, dispatch } = fakeBackend();
+	const partial = (name: string, id: string) => ({
+		role: "assistant",
+		content: [
+			{ type: "thinking", thinking: "plan" },
+			{ type: "text", text: "" },
+			{ type: "toolCall", id, name, arguments: {} },
+		],
+	});
+	dispatch({ type: "message_start", messageId: "m2", message: { role: "assistant", content: [] } });
+	dispatch({
+		type: "message_update",
+		messageId: "m2",
+		assistantMessageEvent: { type: "toolcall_start", contentIndex: 2, partial: partial("write", "tc-write") },
+	});
+	dispatch({
+		type: "message_update",
+		messageId: "m2",
+		assistantMessageEvent: {
+			type: "toolcall_delta",
+			contentIndex: 2,
+			delta: '{"path":"src/a.ts"',
+			partial: partial("write", "tc-write"),
+		},
+	});
+	dispatch({
+		type: "message_update",
+		messageId: "m2",
+		assistantMessageEvent: {
+			type: "toolcall_delta",
+			contentIndex: 2,
+			delta: ',"content":"hello"}',
+			partial: partial("write", "tc-write"),
+		},
+	});
+	const streams = events.filter((event) => event.type === "tool_call_stream") as Extract<
+		BackendEvent,
+		{ type: "tool_call_stream" }
+	>[];
+	assert.equal(streams.length, 3);
+	assert.equal(streams[0]?.id, "tc-write");
+	assert.equal(streams[0]?.name, "write");
+	assert.equal(streams.at(-1)?.rawArgs, '{"path":"src/a.ts","content":"hello"}');
+	assert.equal(events.filter((event) => event.type === "tool_call").length, 0);
 });
 
 test("omp message_update delta: стриминг работает без partial", () => {

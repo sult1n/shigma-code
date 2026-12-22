@@ -18,6 +18,10 @@ import {
 	nextTerminalTitleSpeed,
 	terminalTitlePresetLabel,
 } from "../../../terminal/title.ts";
+import {
+	nextToolDisplayVariant,
+	toolDisplayVariantLabel,
+} from "../../../format/tool-display.ts";
 import { ModalPicker } from "./modal-picker.ts";
 import type { Part } from "./styled.ts";
 
@@ -61,7 +65,8 @@ export class SettingsModal extends ModalPicker {
 				row?.kind === "theme" ||
 				row?.kind === "speed" ||
 				row?.kind === "titlePreset" ||
-				row?.kind === "titleSpeed"
+				row?.kind === "titleSpeed" ||
+				row?.kind === "toolDisplay"
 			) {
 				void this.apply(item, key.name === "right" ? 1 : -1);
 			}
@@ -102,6 +107,12 @@ export class SettingsModal extends ModalPicker {
 			const next = nextTerminalTitleSpeed(current.terminalTitleSpeed, direction);
 			this.update({ terminalTitleSpeed: next });
 			this.modalOptions.onNotice?.(`Title speed: ${formatTerminalTitleSpeed(next)}`);
+			return;
+		}
+		if (row.kind === "toolDisplay") {
+			const next = nextToolDisplayVariant(current.toolDisplayVariant, direction);
+			this.update({ toolDisplayVariant: next });
+			this.modalOptions.onNotice?.(`Tool display: ${toolDisplayVariantLabel(next)}`);
 			return;
 		}
 		const key = row.key as keyof ManagementSettings;
@@ -150,9 +161,11 @@ function itemsFor(settings: ManagementSettings): PickerItem[] {
 					? terminalTitlePresetLabel(value)
 					: row.kind === "titleSpeed"
 						? formatTerminalTitleSpeed(Number(value))
-						: isBoolean
-							? value ? "on" : "off"
-							: String(value);
+						: row.kind === "toolDisplay"
+							? toolDisplayVariantLabel(settings.toolDisplayVariant)
+							: isBoolean
+								? value ? "on" : "off"
+								: String(value);
 		return {
 			id: row.key,
 			title: row.label,
