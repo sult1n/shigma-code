@@ -72,13 +72,14 @@ export class SessionPickerModal extends ModalPicker {
 	private currentFile: string | undefined;
 	private busy = false;
 	private confirmingDelete: SessionSummary | undefined;
+	private expandedId: string | undefined;
 
 	constructor(renderer: CliRenderer, theme: ThemeTokens, options: SessionPickerModalOptions) {
 		super(renderer, theme, {
 			title: "Sessions",
 			items: [],
 			height: 26,
-			footer: `↑/↓ select · Enter open · n new · f fork · ${(options.allProjects ?? true) ? "a current project" : "a all projects"} · r refresh · d/Del delete · Esc`,
+			footer: `↑/↓ select · Enter open · n new · f fork · ${(options.allProjects ?? true) ? "a current project" : "a all projects"} · r refresh · d/Del delete · Tab expand · Esc`,
 			emptyText: "No sessions found",
 			split: true,
 			preview: previewSession,
@@ -94,7 +95,8 @@ export class SessionPickerModal extends ModalPicker {
 
 	private defaultFooter(): string {
 		const toggle = this.allProjects ? "a current project" : "a all projects";
-		return `↑/↓ select · Enter open · n new · f fork · ${toggle} · r refresh · d/Del delete · Esc`;
+		const expand = this.expandedId ? "Tab collapse" : "Tab expand";
+		return `↑/↓ select · Enter open · n new · f fork · ${toggle} · r refresh · d/Del delete · ${expand} · Esc`;
 	}
 
 	private async load(): Promise<void> {
@@ -129,6 +131,7 @@ export class SessionPickerModal extends ModalPicker {
 		}
 		this.mode = "sessions";
 		this.pendingFallback = undefined;
+		this.expandedId = undefined;
 		this.setItems(this.toItems(), { keepSelection: true });
 		const scope = this.allProjects ? "all projects" : "current project";
 		this.setTitle("Sessions", `${scope} · ${this.sessions.length}`);
@@ -138,9 +141,11 @@ export class SessionPickerModal extends ModalPicker {
 	private toItems(): PickerItem[] {
 		return this.sessions.map((session) => {
 			const { title, description } = formatSessionRow(session);
+			const expanded = this.expandedId === session.id;
+			const fullPrompt = session.prompt ?? session.preview;
 			return {
 				id: session.id,
-				title: session.title || session.prompt || session.preview || title,
+				title: expanded ? (fullPrompt || title) : title,
 				description,
 				current: Boolean(this.currentFile && session.path === this.currentFile),
 				payload: session,
@@ -169,6 +174,20 @@ export class SessionPickerModal extends ModalPicker {
 			if (deleteKey) {
 				this.askDelete(this.selectedItem);
 				return true;
+			}
+			if (key.name === "tab") {
+				const session = picker.selectedItem?.payload as SessionSummary | undefined;
+				if (session) {
+					this.expandedId = this.expandedId === session.id ? undefined : session.id;
+					this.setItems(this.toItems(), { keepSelection: true });
+					this.setFooter(this.defaultFooter());
+				}
+				return true;
+			}
+			if (this.expandedId && ["up", "down", "pageup", "pagedown", "home", "end"].includes(key.name)) {
+				this.expandedId = undefined;
+				this.setItems(this.toItems(), { keepSelection: true });
+				this.setFooter(this.defaultFooter());
 			}
 		}
 		if (this.mode === "fallback") {

@@ -78,6 +78,30 @@ test("/sessions 140x48: 20 items fill the sheet body without a blank hole", { ti
 	}
 });
 
+test("/sessions collapses long prompts and Tab expands/collapses the selected row", { timeout: 90_000 }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "shigma-modal-collapse-"));
+	const prompt = `Start ${"x".repeat(400)}\nTAIL-MARKER`;
+	session(root, "long", "2026-12-02T12:00:00.000Z", prompt);
+	const app = startPty({ cols: 90, rows: 24, cwd: CWD, delayScale: 0.1, extraEnv: { PI_CODING_AGENT_DIR: root } });
+	try {
+		await app.waitForText("MCP:", 20_000);
+		await app.type("/sessions");
+		await app.key("enter");
+		let screen = await app.waitForText("all projects · 1", 20_000);
+		assert.ok(screen.some((line) => line.includes("Start ")), screen.join("\n"));
+		assert.ok(!screen.some((line) => line.includes("TAIL-MARKER")), `long prompt must be collapsed:\n${screen.join("\n")}`);
+		await app.key("tab");
+		screen = await app.waitForText("TAIL-MARKER", 10_000);
+		assert.ok(screen.some((line) => line.includes("TAIL-MARKER")), screen.join("\n"));
+		await app.key("tab");
+		screen = await app.waitFor((lines) => !lines.some((line) => line.includes("TAIL-MARKER")), 10_000);
+		assert.ok(!screen.some((line) => line.includes("TAIL-MARKER")), screen.join("\n"));
+	} finally {
+		await app.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test("/sessions collapses continuation copies into one session", { timeout: 90_000 }, async () => {
 	const root = mkdtempSync(join(tmpdir(), "shigma-modal-cont-"));
 	session(root, "root", "2026-12-01T10:00:00.000Z", "Same conversation");
